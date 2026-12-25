@@ -40,7 +40,9 @@ const App = {
         const body = await response.json().catch(() => ({}))
         throw new Error(body.detail || body.title || `请求失败（${response.status}）`)
       }
-      return response.status === 204 ? null : response.json()
+      if (response.status === 204) return null
+      const body = await response.json()
+      return Object.prototype.hasOwnProperty.call(body, 'data') ? body.data : body
     }
 
     // 执行登录或注册，并在登录成功后加载工作空间上下文。

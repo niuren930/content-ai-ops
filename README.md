@@ -7,7 +7,7 @@
 - `server/`：Spring Boot 3.4、Java 21 API 骨架；
 - `web/`：Vue 3 + Vite 前端壳；
 - `contracts/openapi.yaml`：v1 基础 API 契约；
-- `db/migrations/`：PostgreSQL/Flyway 基线迁移；
+- `server/src/main/resources/db/migration/`：PostgreSQL/Flyway 基线迁移唯一来源；
 - `docker-compose.yml`：PostgreSQL、API 和 Web 本地环境；
 - `.github/workflows/ci.yml`：后端测试、前端构建和 Compose 配置检查；
 - `scripts/reset-test-db.ps1` / `scripts/reset-test-db.sh`：测试库重置和迁移入口。
@@ -28,6 +28,8 @@ docker compose up --build
 - API Actuator：`http://localhost:8080/actuator/health`
 - Web：`http://localhost:5173`
 - PostgreSQL：`localhost:5432`
+
+API 成功响应统一为 `{ code, message, data, requestId }`，业务结果位于 `data`；错误响应使用统一的 `type/title/status/detail/requestId` 结构。
 
 ## 后端开发
 

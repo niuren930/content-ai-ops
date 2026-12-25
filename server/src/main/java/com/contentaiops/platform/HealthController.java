@@ -1,6 +1,7 @@
 package com.contentaiops.platform;
 
 import java.time.OffsetDateTime;
+import com.contentaiops.platform.common.api.ApiResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -19,8 +20,8 @@ public class HealthController {
 
     /** 返回 API 服务名称、状态和版本，用于容器探针和发布检查。 */
     @GetMapping("/health")
-    public HealthResponse health() {
-        return new HealthResponse("content-ai-ops-api", "UP", version, OffsetDateTime.now());
+    public ApiResponse<HealthResponse> health() {
+        return ApiResponse.success(new HealthResponse("content-ai-ops-api", "UP", version, OffsetDateTime.now()));
     }
 
     /** 健康检查响应，时间使用带时区的 ISO-8601 格式。 */

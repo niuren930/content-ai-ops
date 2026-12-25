@@ -19,16 +19,16 @@ public class WorkspaceAccessService {
     }
 
     /** 要求用户是活跃成员，并且角色属于允许集合；拒绝时写入审计。 */
-    public WorkspaceMembership require(UUID workspaceId, UUID userId, Set<String> allowedRoles) {
+    public WorkspaceMembership require(UUID workspaceId, UUID userId, Set<WorkspaceRole> allowedRoles) {
         WorkspaceMembership membership = repository.findMembership(workspaceId, userId)
                 .filter(item -> "ACTIVE".equals(item.status()))
                 .orElse(null);
         if (membership == null) {
-            audit.record(workspaceId, userId, userId.toString(), "WORKSPACE_ACCESS", "Workspace", workspaceId, "DENIED");
+            audit.recordDenied(workspaceId, userId, userId.toString(), "WORKSPACE_ACCESS", "Workspace", workspaceId);
             throw new ApiExceptions.Forbidden("User is not an active member of this workspace");
         }
         if (allowedRoles != null && !allowedRoles.isEmpty() && !allowedRoles.contains(membership.roleCode())) {
-            audit.record(workspaceId, userId, membership.username(), "WORKSPACE_ACTION", "Workspace", workspaceId, "DENIED");
+            audit.recordDenied(workspaceId, userId, membership.username(), "WORKSPACE_ACTION", "Workspace", workspaceId);
             throw new ApiExceptions.Forbidden("Role is not allowed for this action");
         }
         return membership;

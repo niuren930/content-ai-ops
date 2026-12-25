@@ -1,0 +1,12 @@
+package com.contentaiops.platform.common.api;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.contentaiops.platform.security.RequestContext;
+
+/** 统一的成功响应体。所有业务接口通过 data 返回实际结果。 */
+@JsonInclude(JsonInclude.Include.ALWAYS)
+public record ApiResponse<T>(String code, String message, T data, String requestId) {
+    public static <T> ApiResponse<T> success(T data) {
+        return new ApiResponse<>("OK", "success", data, RequestContext.requestId());
+    }
+}

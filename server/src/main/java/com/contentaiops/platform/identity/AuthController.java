@@ -1,6 +1,7 @@
 package com.contentaiops.platform.identity;
 
 import java.util.UUID;
+import com.contentaiops.platform.common.api.ApiResponse;
 import com.contentaiops.platform.security.CurrentUser;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -29,27 +30,29 @@ public class AuthController {
     /** 注册账户并返回公开用户信息，不返回密码摘要。 */
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
-    public UserResponse register(@Valid @RequestBody RegisterRequest request) {
-        return UserResponse.from(authService.register(request.username(), request.password(), request.displayName()));
+    public ApiResponse<UserResponse> register(@Valid @RequestBody RegisterRequest request) {
+        return ApiResponse.success(UserResponse.from(
+                authService.register(request.username(), request.password(), request.displayName())));
     }
 
     /** 校验用户名和密码，返回 Sa-Token 会话令牌。 */
     @PostMapping("/login")
-    public LoginResponse login(@Valid @RequestBody LoginRequest request) {
+    public ApiResponse<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         AuthService.LoginResult result = authService.login(request.username(), request.password());
-        return new LoginResponse(result.token(), UserResponse.from(result.user()));
+        return ApiResponse.success(new LoginResponse(result.token(), UserResponse.from(result.user())));
     }
 
     /** 退出当前登录会话并记录审计事件。 */
     @PostMapping("/logout")
-    public void logout() {
+    public ApiResponse<Void> logout() {
         authService.logout(currentUser.requireId());
+        return ApiResponse.success(null);
     }
 
     /** 返回当前登录用户的公开信息。 */
     @GetMapping("/me")
-    public UserResponse me() {
-        return UserResponse.from(authService.current(currentUser.requireId()));
+    public ApiResponse<UserResponse> me() {
+        return ApiResponse.success(UserResponse.from(authService.current(currentUser.requireId())));
     }
 
     /** 注册请求参数。 */

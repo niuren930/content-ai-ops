@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Content AI Ops API
   version: 0.1.0
-  description: D1 identity, workspace isolation, asset scope and audit contract.
+  description: D1 identity, workspace isolation, asset scope, audit and unified response contract.
 servers:
   - url: http://localhost:8080
 tags:
@@ -10,7 +10,6 @@ tags:
   - name: auth
   - name: workspaces
   - name: assets
-  - name: uploads
 paths:
   /api/v1/health:
     get:
@@ -21,7 +20,7 @@ paths:
           description: Service health
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/HealthResponse' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
   /api/v1/auth/register:
     post:
       tags: [auth]
@@ -36,7 +35,7 @@ paths:
           description: User created
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/User' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
   /api/v1/auth/login:
     post:
       tags: [auth]
@@ -51,14 +50,18 @@ paths:
           description: Login session
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/LoginResponse' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
   /api/v1/auth/logout:
     post:
       security: [{ SaToken: [] }]
       tags: [auth]
       operationId: logout
       responses:
-        '200': { description: Logged out }
+        '200':
+          description: Logged out
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
   /api/v1/auth/me:
     get:
       security: [{ SaToken: [] }]
@@ -69,7 +72,7 @@ paths:
           description: Current user
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/User' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
   /api/v1/workspaces:
     get:
       security: [{ SaToken: [] }]
@@ -80,9 +83,7 @@ paths:
           description: Workspace list
           content:
             application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/Workspace' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
     post:
       security: [{ SaToken: [] }]
       tags: [workspaces]
@@ -97,7 +98,7 @@ paths:
           description: Workspace created
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Workspace' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
   /api/v1/workspaces/{workspaceId}/members:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
@@ -110,9 +111,7 @@ paths:
           description: Workspace members
           content:
             application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/Membership' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
     post:
       security: [{ SaToken: [] }]
       tags: [workspaces]
@@ -127,7 +126,7 @@ paths:
           description: Member added
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Membership' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
   /api/v1/workspaces/{workspaceId}/audit:
     get:
       security: [{ SaToken: [] }]
@@ -143,9 +142,7 @@ paths:
           description: Workspace audit events
           content:
             application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/AuditEvent' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
   /api/v1/assets:
     get:
       security: [{ SaToken: [] }]
@@ -158,9 +155,7 @@ paths:
           description: Workspace-scoped asset list
           content:
             application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/Asset' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
     post:
       security: [{ SaToken: [] }]
       tags: [assets]
@@ -177,7 +172,7 @@ paths:
           description: Asset created
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Asset' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
   /api/v1/assets/{assetId}:
     get:
       security: [{ SaToken: [] }]
@@ -194,30 +189,7 @@ paths:
           description: Asset
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Asset' }
-  /api/v1/file-uploads:
-    post:
-      security: [{ SaToken: [] }]
-      tags: [uploads]
-      operationId: createFileUpload
-      parameters:
-        - $ref: '#/components/parameters/WorkspaceId'
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              required: [file]
-              properties:
-                file: { type: string, format: binary }
-                batchId: { type: string, format: uuid }
-      responses:
-        '202':
-          description: Upload accepted
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/UploadJob' }
+              schema: { $ref: '#/components/schemas/ApiResponse' }
 components:
   securitySchemes:
     SaToken:
@@ -236,6 +208,24 @@ components:
       required: true
       schema: { type: string, format: uuid }
   schemas:
+    ApiResponse:
+      type: object
+      required: [code, message, requestId]
+      properties:
+        code: { type: string, example: OK }
+        message: { type: string, example: success }
+        requestId: { type: string }
+        data:
+          description: Endpoint-specific result. Lists and resources are returned here.
+    ApiError:
+      type: object
+      required: [type, title, status, detail, requestId]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer, format: int32 }
+        detail: { type: string }
+        requestId: { type: string }
     HealthResponse:
       type: object
       required: [service, status, version]
@@ -292,14 +282,14 @@ components:
         userId: { type: string, format: uuid }
         username: { type: string }
         displayName: { type: string }
-        roleCode: { type: string }
+        roleCode: { type: string, enum: [OWNER, ADMIN, OPERATOR, PRODUCER, REVIEWER, VIEWER] }
         status: { type: string }
     AddMemberRequest:
       type: object
       required: [username, role]
       properties:
         username: { type: string }
-        role: { type: string }
+        role: { type: string, enum: [ADMIN, OPERATOR, PRODUCER, REVIEWER, VIEWER] }
     Asset:
       type: object
       required: [id, workspaceId, title, status]
@@ -325,11 +315,3 @@ components:
         objectType: { type: string }
         createdAt: { type: string, format: date-time }
         requestId: { type: string }
-    UploadJob:
-      type: object
-      required: [id, status]
-      properties:
-        id: { type: string, format: uuid }
-        status: { type: string }
-        fileName: { type: string }
-        sha256: { type: string }

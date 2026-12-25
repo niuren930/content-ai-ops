@@ -18,9 +18,10 @@ class HealthControllerTest {
     void returnsApiHealth() throws Exception {
         mockMvc.perform(get("/api/v1/health"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.service").value("content-ai-ops-api"))
-                .andExpect(jsonPath("$.status").value("UP"))
-                .andExpect(jsonPath("$.version").value("0.1.0-SNAPSHOT"));
+                .andExpect(jsonPath("$.code").value("OK"))
+                .andExpect(jsonPath("$.data.service").value("content-ai-ops-api"))
+                .andExpect(jsonPath("$.data.status").value("UP"))
+                .andExpect(jsonPath("$.data.version").value("0.1.0-SNAPSHOT"));
     }
 }
 

@@ -3,6 +3,8 @@ package com.contentaiops.platform.audit;
 import java.util.UUID;
 import com.contentaiops.platform.security.RequestContext;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 /** 统一生成带请求上下文的审计记录。 */
@@ -19,6 +21,13 @@ public class AuditService {
             UUID objectId, String outcome) {
         repository.record(workspaceId, actorUserId, subject, action, objectType, objectId, outcome,
                 RequestContext.requestId(), RequestContext.traceId());
+    }
+
+    /** 拒绝事件必须独立提交，不能被业务权限异常回滚。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordDenied(UUID workspaceId, UUID actorUserId, String subject, String action, String objectType,
+            UUID objectId) {
+        record(workspaceId, actorUserId, subject, action, objectType, objectId, "DENIED");
     }
 }
 

@@ -6,10 +6,13 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 @Component("contentAiOpsRequestContextFilter")
+@Order(Ordered.HIGHEST_PRECEDENCE)
 /** 为每个请求补充并回写 request_id 和 trace_id。 */
 public class RequestContextFilter extends OncePerRequestFilter {
     /** 绑定请求上下文、执行后续过滤器并在结束时清理线程变量。 */

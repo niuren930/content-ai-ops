@@ -46,7 +46,8 @@ public class AssetRepository {
     /** 将数据库行映射为资产对象。 */
     private Asset map(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new Asset(rs.getObject("id", UUID.class), rs.getObject("workspace_id", UUID.class),
-                rs.getString("title"), rs.getString("status"), rs.getObject("created_at", OffsetDateTime.class));
+                rs.getString("title"), AssetStatus.valueOf(rs.getString("status")),
+                rs.getObject("created_at", OffsetDateTime.class));
     }
 }
 

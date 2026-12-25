@@ -31,12 +31,12 @@ class WorkspaceAccessServiceTest {
     void allowsActiveMemberWithAllowedRole() {
         UUID workspaceId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
-        WorkspaceMembership membership = new WorkspaceMembership(workspaceId, userId, "alice", "Alice", "ADMIN", "ACTIVE");
+        WorkspaceMembership membership = new WorkspaceMembership(workspaceId, userId, "alice", "Alice", WorkspaceRole.ADMIN, "ACTIVE");
         when(repository.findMembership(workspaceId, userId)).thenReturn(Optional.of(membership));
 
-        WorkspaceMembership result = service.require(workspaceId, userId, Set.of("ADMIN"));
+        WorkspaceMembership result = service.require(workspaceId, userId, Set.of(WorkspaceRole.ADMIN));
 
-        assertEquals("ADMIN", result.roleCode());
+        assertEquals(WorkspaceRole.ADMIN, result.roleCode());
     }
 
     @Test
@@ -45,19 +45,19 @@ class WorkspaceAccessServiceTest {
         UUID userId = UUID.randomUUID();
         when(repository.findMembership(workspaceId, userId)).thenReturn(Optional.empty());
 
-        assertThrows(ApiExceptions.Forbidden.class, () -> service.require(workspaceId, userId, Set.of("VIEWER")));
-        verify(audit).record(workspaceId, userId, userId.toString(), "WORKSPACE_ACCESS", "Workspace", workspaceId, "DENIED");
+        assertThrows(ApiExceptions.Forbidden.class, () -> service.require(workspaceId, userId, Set.of(WorkspaceRole.VIEWER)));
+        verify(audit).recordDenied(workspaceId, userId, userId.toString(), "WORKSPACE_ACCESS", "Workspace", workspaceId);
     }
 
     @Test
     void rejectsActiveMemberWithWrongRole() {
         UUID workspaceId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
-        WorkspaceMembership membership = new WorkspaceMembership(workspaceId, userId, "viewer", "Viewer", "VIEWER", "ACTIVE");
+        WorkspaceMembership membership = new WorkspaceMembership(workspaceId, userId, "viewer", "Viewer", WorkspaceRole.VIEWER, "ACTIVE");
         when(repository.findMembership(workspaceId, userId)).thenReturn(Optional.of(membership));
 
-        assertThrows(ApiExceptions.Forbidden.class, () -> service.require(workspaceId, userId, Set.of("ADMIN")));
-        verify(audit).record(workspaceId, userId, "viewer", "WORKSPACE_ACTION", "Workspace", workspaceId, "DENIED");
+        assertThrows(ApiExceptions.Forbidden.class, () -> service.require(workspaceId, userId, Set.of(WorkspaceRole.ADMIN)));
+        verify(audit).recordDenied(workspaceId, userId, "viewer", "WORKSPACE_ACTION", "Workspace", workspaceId);
     }
 }
 

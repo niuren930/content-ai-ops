@@ -1,9 +1,11 @@
 package com.contentaiops.platform.identity;
 
+import java.util.Locale;
 import java.util.UUID;
 import cn.dev33.satoken.stp.StpUtil;
 import com.contentaiops.platform.audit.AuditService;
 import com.contentaiops.platform.common.ApiExceptions;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,18 +27,23 @@ public class AuthService {
     /** 创建新账户，用户名归一化并以 BCrypt 保存密码摘要。 */
     @Transactional
     public UserAccount register(String username, String password, String displayName) {
-        String normalized = username.trim().toLowerCase();
+        String normalized = username.trim().toLowerCase(Locale.ROOT);
         if (users.findByUsername(normalized).isPresent()) {
             throw new ApiExceptions.Conflict("Username already exists");
         }
-        UserAccount user = users.create(normalized, passwordEncoder.encode(password), displayName.trim());
+        UserAccount user;
+        try {
+            user = users.create(normalized, passwordEncoder.encode(password), displayName.trim());
+        } catch (DataIntegrityViolationException exception) {
+            throw new ApiExceptions.Conflict("Username already exists");
+        }
         audit.record(null, user.id(), user.username(), "AUTH_REGISTER", "User", user.id(), "SUCCESS");
         return user;
     }
 
     /** 校验凭据、建立 Sa-Token 会话并返回登录结果。 */
     public LoginResult login(String username, String password) {
-        UserAccount user = users.findByUsername(username.trim().toLowerCase())
+        UserAccount user = users.findByUsername(username.trim().toLowerCase(Locale.ROOT))
                 .orElseThrow(() -> new ApiExceptions.BadRequest("Invalid username or password"));
         if (!"ACTIVE".equals(user.status()) || !passwordEncoder.matches(password, user.passwordHash())) {
             audit.record(null, user.id(), user.username(), "AUTH_LOGIN", "User", user.id(), "DENIED");

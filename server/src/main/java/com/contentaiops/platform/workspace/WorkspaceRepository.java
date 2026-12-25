@@ -60,7 +60,7 @@ public class WorkspaceRepository {
                 WHERE m.workspace_id = ? AND m.user_id = ?
                 """, (rs, rowNum) -> new WorkspaceMembership(rs.getObject("workspace_id", UUID.class),
                 rs.getObject("user_id", UUID.class), rs.getString("username"), rs.getString("display_name"),
-                rs.getString("role_code"), rs.getString("status")), workspaceId, userId).stream().findFirst();
+                WorkspaceRole.fromDatabase(rs.getString("role_code")), rs.getString("status")), workspaceId, userId).stream().findFirst();
     }
 
     /** 返回工作空间成员列表。 */
@@ -73,15 +73,16 @@ public class WorkspaceRepository {
                 ORDER BY m.created_at ASC
                 """, (rs, rowNum) -> new WorkspaceMembership(rs.getObject("workspace_id", UUID.class),
                 rs.getObject("user_id", UUID.class), rs.getString("username"), rs.getString("display_name"),
-                rs.getString("role_code"), rs.getString("status")), workspaceId);
+                WorkspaceRole.fromDatabase(rs.getString("role_code")), rs.getString("status")), workspaceId);
     }
 
     /** 将已有用户加入工作空间并赋予指定角色。 */
-    public WorkspaceMembership addMember(UUID workspaceId, UUID userId, String username, String displayName, String role) {
+    public WorkspaceMembership addMember(UUID workspaceId, UUID userId, String username, String displayName,
+            WorkspaceRole role) {
         jdbc.update("""
                 INSERT INTO membership(workspace_id, user_id, subject, role_code, status)
                 VALUES (?, ?, ?, ?, 'ACTIVE')
-                """, workspaceId, userId, userId.toString(), role);
+                """, workspaceId, userId, userId.toString(), role.name());
         return new WorkspaceMembership(workspaceId, userId, username, displayName, role, "ACTIVE");
     }
 }
