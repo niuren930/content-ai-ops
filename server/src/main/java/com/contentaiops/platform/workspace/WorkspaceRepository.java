@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 @Repository
+/** 负责工作空间和成员关系的持久化查询。 */
 public class WorkspaceRepository {
     private final JdbcTemplate jdbc;
 
@@ -14,6 +15,7 @@ public class WorkspaceRepository {
         this.jdbc = jdbc;
     }
 
+    /** 创建工作空间并自动为创建者建立 OWNER 成员关系。 */
     public Workspace create(String name, String timezone, UUID actorUserId) {
         Workspace workspace = jdbc.queryForObject("""
                 INSERT INTO workspace(name, timezone, created_by, updated_by)
@@ -29,6 +31,7 @@ public class WorkspaceRepository {
         return workspace;
     }
 
+    /** 返回用户当前所属的活跃工作空间。 */
     public List<Workspace> findForUser(UUID userId) {
         return jdbc.query("""
                 SELECT w.id, w.name, w.timezone, w.created_at
@@ -40,6 +43,7 @@ public class WorkspaceRepository {
                 rs.getString("timezone"), rs.getObject("created_at", java.time.OffsetDateTime.class)), userId);
     }
 
+    /** 按 ID 查询工作空间。 */
     public Optional<Workspace> findById(UUID id) {
         return jdbc.query("SELECT id, name, timezone, created_at FROM workspace WHERE id = ?",
                 (rs, rowNum) -> new Workspace(rs.getObject("id", UUID.class), rs.getString("name"),
@@ -47,6 +51,7 @@ public class WorkspaceRepository {
                 .stream().findFirst();
     }
 
+    /** 查询用户在工作空间中的成员关系。 */
     public Optional<WorkspaceMembership> findMembership(UUID workspaceId, UUID userId) {
         return jdbc.query("""
                 SELECT m.workspace_id, m.user_id, u.username, u.display_name, m.role_code, m.status
@@ -58,6 +63,7 @@ public class WorkspaceRepository {
                 rs.getString("role_code"), rs.getString("status")), workspaceId, userId).stream().findFirst();
     }
 
+    /** 返回工作空间成员列表。 */
     public List<WorkspaceMembership> findMembers(UUID workspaceId) {
         return jdbc.query("""
                 SELECT m.workspace_id, m.user_id, u.username, u.display_name, m.role_code, m.status
@@ -70,6 +76,7 @@ public class WorkspaceRepository {
                 rs.getString("role_code"), rs.getString("status")), workspaceId);
     }
 
+    /** 将已有用户加入工作空间并赋予指定角色。 */
     public WorkspaceMembership addMember(UUID workspaceId, UUID userId, String username, String displayName, String role) {
         jdbc.update("""
                 INSERT INTO membership(workspace_id, user_id, subject, role_code, status)

@@ -9,17 +9,20 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
+/** 实现注册、登录、登出和当前用户查询。 */
 public class AuthService {
     private final UserRepository users;
     private final PasswordEncoder passwordEncoder;
     private final AuditService audit;
 
+    /** 创建认证服务并注入用户仓储、密码编码器和审计服务。 */
     public AuthService(UserRepository users, PasswordEncoder passwordEncoder, AuditService audit) {
         this.users = users;
         this.passwordEncoder = passwordEncoder;
         this.audit = audit;
     }
 
+    /** 创建新账户，用户名归一化并以 BCrypt 保存密码摘要。 */
     @Transactional
     public UserAccount register(String username, String password, String displayName) {
         String normalized = username.trim().toLowerCase();
@@ -31,6 +34,7 @@ public class AuthService {
         return user;
     }
 
+    /** 校验凭据、建立 Sa-Token 会话并返回登录结果。 */
     public LoginResult login(String username, String password) {
         UserAccount user = users.findByUsername(username.trim().toLowerCase())
                 .orElseThrow(() -> new ApiExceptions.BadRequest("Invalid username or password"));
@@ -43,16 +47,19 @@ public class AuthService {
         return new LoginResult(StpUtil.getTokenInfo().getTokenValue(), user);
     }
 
+    /** 记录登出事件并销毁当前 Sa-Token 会话。 */
     public void logout(UUID userId) {
         UserAccount user = current(userId);
         audit.record(null, user.id(), user.username(), "AUTH_LOGOUT", "User", user.id(), "SUCCESS");
         StpUtil.logout();
     }
 
+    /** 根据用户 ID 返回账户，不存在时抛出统一资源错误。 */
     public UserAccount current(UUID userId) {
         return users.findById(userId).orElseThrow(() -> new ApiExceptions.NotFound("User not found"));
     }
 
+    /** 登录结果，包含会话令牌和脱敏用户信息。 */
     public record LoginResult(String token, UserAccount user) {
     }
 }

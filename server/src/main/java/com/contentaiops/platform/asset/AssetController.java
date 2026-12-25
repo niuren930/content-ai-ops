@@ -21,12 +21,14 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/assets")
+/** 提供工作空间范围内的资产查询和创建接口。 */
 public class AssetController {
     private final AssetRepository assets;
     private final WorkspaceAccessService access;
     private final CurrentUser currentUser;
     private final AuditService audit;
 
+    /** 创建资产控制器并注入权限、仓储和审计服务。 */
     public AssetController(AssetRepository assets, WorkspaceAccessService access, CurrentUser currentUser, AuditService audit) {
         this.assets = assets;
         this.access = access;
@@ -34,6 +36,7 @@ public class AssetController {
         this.audit = audit;
     }
 
+    /** 返回当前工作空间的资产列表，所有查询先执行成员权限校验。 */
     @GetMapping
     public List<Asset> list(@RequestHeader("X-Workspace-Id") UUID workspaceId) {
         UUID userId = currentUser.requireId();
@@ -42,6 +45,7 @@ public class AssetController {
         return assets.findByWorkspace(workspaceId);
     }
 
+    /** 在当前工作空间创建一条草稿资产。 */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public Asset create(@RequestHeader("X-Workspace-Id") UUID workspaceId, @Valid @RequestBody CreateAssetRequest request) {
@@ -52,6 +56,7 @@ public class AssetController {
         return asset;
     }
 
+    /** 读取当前工作空间中的单条资产，阻止借用其他空间的资产 ID。 */
     @GetMapping("/{assetId}")
     public Asset get(@RequestHeader("X-Workspace-Id") UUID workspaceId, @PathVariable UUID assetId) {
         UUID userId = currentUser.requireId();
@@ -62,6 +67,7 @@ public class AssetController {
         return asset;
     }
 
+    /** 资产创建请求，只接受展示标题。 */
     public record CreateAssetRequest(@NotBlank @Size(max = 512) String title) {
     }
 }

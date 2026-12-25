@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/workspaces")
+/** 提供工作空间列表、创建、成员管理和审计查询接口。 */
 public class WorkspaceController {
     private final WorkspaceRepository workspaces;
     private final WorkspaceAccessService access;
@@ -34,6 +35,7 @@ public class WorkspaceController {
     private final AuditService audit;
     private final AuditEventRepository auditEvents;
 
+    /** 创建工作空间控制器并注入访问、用户和审计服务。 */
     public WorkspaceController(WorkspaceRepository workspaces, WorkspaceAccessService access, UserRepository users,
             CurrentUser currentUser, AuditService audit, AuditEventRepository auditEvents) {
         this.workspaces = workspaces;
@@ -44,6 +46,7 @@ public class WorkspaceController {
         this.auditEvents = auditEvents;
     }
 
+    /** 返回当前用户有权访问的活跃工作空间。 */
     @GetMapping
     public List<Workspace> list() {
         UUID userId = currentUser.requireId();
@@ -51,6 +54,7 @@ public class WorkspaceController {
         return workspaces.findForUser(userId);
     }
 
+    /** 创建工作空间，并让当前用户成为 OWNER。 */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public Workspace create(@Valid @RequestBody CreateWorkspaceRequest request) {
@@ -60,6 +64,7 @@ public class WorkspaceController {
         return workspace;
     }
 
+    /** 返回工作空间成员；仅 OWNER 和 ADMIN 可查看。 */
     @GetMapping("/{workspaceId}/members")
     public List<WorkspaceMembership> members(@PathVariable UUID workspaceId) {
         UUID userId = currentUser.requireId();
@@ -68,6 +73,7 @@ public class WorkspaceController {
         return workspaces.findMembers(workspaceId);
     }
 
+    /** 将已有账户加入工作空间；仅 OWNER 和 ADMIN 可操作。 */
     @PostMapping("/{workspaceId}/members")
     @ResponseStatus(HttpStatus.CREATED)
     public WorkspaceMembership addMember(@PathVariable UUID workspaceId, @Valid @RequestBody AddMemberRequest request) {
@@ -83,6 +89,7 @@ public class WorkspaceController {
         return membership;
     }
 
+    /** 返回工作空间最近的审计事件；仅 OWNER 和 ADMIN 可查看。 */
     @GetMapping("/{workspaceId}/audit")
     public List<AuditEvent> audit(@PathVariable UUID workspaceId, @RequestParam(defaultValue = "50") int limit) {
         UUID userId = currentUser.requireId();
@@ -90,10 +97,12 @@ public class WorkspaceController {
         return auditEvents.findByWorkspace(workspaceId, limit);
     }
 
+    /** 创建工作空间请求参数。 */
     public record CreateWorkspaceRequest(@NotBlank @Size(max = 160) String name,
             @NotBlank @Size(max = 64) String timezone) {
     }
 
+    /** 添加成员请求参数。 */
     public record AddMemberRequest(@NotBlank String username,
             @NotBlank @Size(max = 32) String role) {
     }

@@ -29,6 +29,7 @@ const App = {
     const selectedWorkspace = computed(() => workspaces.value.find(item => item.id === selectedWorkspaceId.value) || null)
     const isLoggedIn = computed(() => Boolean(token.value && user.value))
 
+    // 统一附加 Sa-Token 和当前工作空间请求头，并将后端问题转换成可读错误。
     async function api(path: string, options: RequestInit = {}) {
       const headers = new Headers(options.headers || {})
       headers.set('Content-Type', 'application/json')
@@ -42,6 +43,7 @@ const App = {
       return response.status === 204 ? null : response.json()
     }
 
+    // 执行登录或注册，并在登录成功后加载工作空间上下文。
     async function authenticate() {
       errorMessage.value = ''
       busy.value = true
@@ -67,6 +69,7 @@ const App = {
       }
     }
 
+    // 刷新当前用户可访问的工作空间，并恢复上次选择的空间。
     async function refreshWorkspaces() {
       workspaces.value = await api('/api/v1/workspaces')
       if (!workspaces.value.some(item => item.id === selectedWorkspaceId.value)) {
@@ -78,6 +81,7 @@ const App = {
       }
     }
 
+    // 并行读取当前空间的资产、成员和审计数据。
     async function loadWorkspace() {
       if (!selectedWorkspaceId.value) return
       const [assetData, memberData, auditData] = await Promise.all([
@@ -90,6 +94,7 @@ const App = {
       auditEvents.value = auditData
     }
 
+    // 创建工作空间后重新加载空间列表和默认工作台数据。
     async function createWorkspace() {
       if (!newWorkspaceName.value.trim()) return
       try {
@@ -104,6 +109,7 @@ const App = {
       }
     }
 
+    // 在当前工作空间创建一条草稿资产。
     async function createAsset() {
       if (!newAssetTitle.value.trim()) return
       try {
@@ -115,6 +121,7 @@ const App = {
       }
     }
 
+    // 注销 Sa-Token 会话并清理浏览器中的本地上下文。
     async function logout() {
       await api('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined)
       token.value = ''
@@ -125,6 +132,7 @@ const App = {
       localStorage.removeItem('content-ai-ops.workspace')
     }
 
+    // 切换工作空间并重新读取所有工作空间范围数据。
     async function switchWorkspace() {
       localStorage.setItem('content-ai-ops.workspace', selectedWorkspaceId.value)
       await loadWorkspace()
