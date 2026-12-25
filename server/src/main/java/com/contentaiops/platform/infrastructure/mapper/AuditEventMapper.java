@@ -16,8 +16,9 @@ public interface AuditEventMapper extends BaseMapper<AuditEventEntity> {
                    outcome, request_id, trace_id, created_at
             FROM audit_event
             WHERE workspace_id = #{workspaceId}
-            ORDER BY created_at DESC
-            LIMIT #{limit}
+            ORDER BY created_at DESC, id DESC
+            LIMIT #{limit} OFFSET #{offset}
             """)
-    List<AuditEventEntity> selectRecentByWorkspace(@Param("workspaceId") UUID workspaceId, @Param("limit") int limit);
+    List<AuditEventEntity> selectRecentByWorkspace(
+            @Param("workspaceId") UUID workspaceId, @Param("offset") long offset, @Param("limit") int limit);
 }

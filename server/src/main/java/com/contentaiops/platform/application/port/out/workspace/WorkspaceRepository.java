@@ -16,13 +16,13 @@ import java.util.UUID;
 public interface WorkspaceRepository {
     Workspace create(String name, String timezone, UUID actorUserId);
 
-    List<Workspace> findForUser(UUID userId);
+    List<Workspace> findForUser(UUID userId, long offset, int limit);
 
     Optional<Workspace> findById(UUID id);
 
     Optional<WorkspaceMembership> findMembership(UUID workspaceId, UUID userId);
 
-    List<WorkspaceMembership> findMembers(UUID workspaceId);
+    List<WorkspaceMembership> findMembers(UUID workspaceId, long offset, int limit);
 
     WorkspaceMembership addMember(
             UUID workspaceId,

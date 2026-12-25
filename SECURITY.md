@@ -8,6 +8,6 @@
 
 ## 报告漏洞
 
-请通过 GitHub 私有漏洞报告（Private Vulnerability Reporting）或邮件联系维护者，不要在公开 Issue 中披露。
+请通过 GitHub 私有漏洞报告（Private Vulnerability Reporting）联系维护者，不要在公开 Issue 中披露。提交报告时请说明受影响版本、复现步骤和潜在影响。
 
 我们会在 3 个工作日内确认收到，并在修复后发布安全公告。

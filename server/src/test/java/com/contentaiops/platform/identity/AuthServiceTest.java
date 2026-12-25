@@ -8,11 +8,13 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.context.RequestMetadata;
+import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.identity.AuthService;
 import com.contentaiops.platform.application.port.out.identity.SessionPort;
 import com.contentaiops.platform.application.port.out.identity.UserAccountRepository;
-import com.contentaiops.platform.common.ApiExceptions;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.identity.UserAccount;
 import com.contentaiops.platform.domain.identity.UserStatus;
@@ -31,6 +33,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 @ExtendWith(MockitoExtension.class)
 class AuthServiceTest {
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+    private static final RequestMetadata REQUEST = new RequestMetadata("request-1", "trace-1");
 
     @Mock
     private UserAccountRepository users;
@@ -63,12 +66,17 @@ class AuthServiceTest {
         });
         AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
 
-        var summary = service.register("Alice", "password123", "Alice");
+        var summary = service.register("Alice", "password123", "Alice", REQUEST);
 
         assertEquals("alice", summary.username());
         assertEquals(UserStatus.ACTIVE, summary.status());
         assertFalse(summary.toString().contains("encoded-hash"));
-        verify(audit).recordSuccess(null, summary.id(), "alice", AuditAction.AUTH_REGISTER, "User", summary.id());
+        verify(audit)
+                .recordSuccess(
+                        AuditContext.subject(null, summary.id(), "alice", REQUEST),
+                        AuditAction.AUTH_REGISTER,
+                        "User",
+                        summary.id());
     }
 
     @Test
@@ -80,9 +88,11 @@ class AuthServiceTest {
         when(passwordEncoder.matches("wrong", "stored-hash")).thenReturn(false);
         AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
 
-        assertThrows(ApiExceptions.BadRequest.class, () -> service.login("alice", "wrong"));
+        assertThrows(ApplicationExceptions.BadRequest.class, () -> service.login("alice", "wrong", REQUEST));
         verify(sessions, never()).login(any());
-        verify(audit).recordDenied(null, userId, "alice", AuditAction.AUTH_LOGIN, "User", userId);
+        verify(audit)
+                .recordDenied(
+                        AuditContext.subject(null, userId, "alice", REQUEST), AuditAction.AUTH_LOGIN, "User", userId);
     }
 
     @Test
@@ -93,7 +103,7 @@ class AuthServiceTest {
         when(users.findByUsername("alice")).thenReturn(Optional.of(account));
         AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
 
-        assertThrows(ApiExceptions.BadRequest.class, () -> service.login("alice", "password123"));
+        assertThrows(ApplicationExceptions.BadRequest.class, () -> service.login("alice", "password123", REQUEST));
         verify(sessions, never()).login(any());
     }
 
@@ -107,10 +117,37 @@ class AuthServiceTest {
         when(sessions.login(userId)).thenReturn("token-123");
         AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
 
-        AuthService.LoginResult result = service.login("alice", "password123");
+        AuthService.LoginResult result = service.login("alice", "password123", REQUEST);
 
         assertEquals("token-123", result.token());
         assertEquals("alice", result.user().username());
-        verify(audit).recordSuccess(null, userId, "alice", AuditAction.AUTH_LOGIN, "User", userId);
+        verify(audit)
+                .recordSuccess(
+                        AuditContext.subject(null, userId, "alice", REQUEST), AuditAction.AUTH_LOGIN, "User", userId);
+    }
+
+    @Test
+    void rejectsPasswordsLongerThanBcryptLimit() {
+        AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
+        String tooLong = "x".repeat(73);
+
+        assertThrows(
+                ApplicationExceptions.BadRequest.class, () -> service.register("alice", tooLong, "Alice", REQUEST));
+        assertThrows(ApplicationExceptions.BadRequest.class, () -> service.login("alice", tooLong, REQUEST));
+        verify(passwordEncoder, never()).encode(any());
+        verify(passwordEncoder, never()).matches(any(), any());
+    }
+
+    @Test
+    void accountToStringNeverContainsPasswordHash() {
+        UserAccount account = new UserAccount(
+                UUID.randomUUID(),
+                "alice",
+                "sensitive-hash",
+                "Alice",
+                UserStatus.ACTIVE,
+                java.time.OffsetDateTime.now(CLOCK));
+
+        assertFalse(account.toString().contains("sensitive-hash"));
     }
 }

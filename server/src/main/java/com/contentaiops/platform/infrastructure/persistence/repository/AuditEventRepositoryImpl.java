@@ -37,8 +37,8 @@ public class AuditEventRepositoryImpl implements AuditEventRepository {
     }
 
     @Override
-    public List<AuditEvent> findByWorkspace(UUID workspaceId, int limit) {
-        return mapper.selectRecentByWorkspace(workspaceId, limit).stream()
+    public List<AuditEvent> findByWorkspace(UUID workspaceId, long offset, int limit) {
+        return mapper.selectRecentByWorkspace(workspaceId, offset, limit).stream()
                 .map(this::toDomain)
                 .toList();
     }

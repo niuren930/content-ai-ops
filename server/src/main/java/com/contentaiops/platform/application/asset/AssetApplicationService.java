@@ -1,15 +1,19 @@
 package com.contentaiops.platform.application.asset;
 
+import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.context.RequestMetadata;
+import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.pagination.PageRequest;
+import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
-import com.contentaiops.platform.common.ApiExceptions;
+import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import java.time.Clock;
 import java.time.OffsetDateTime;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,53 +36,74 @@ public class AssetApplicationService {
 
     /** 列出工作空间内全部资产。 */
     @Transactional(readOnly = true)
-    public List<Asset> list(UUID workspaceId, UUID actorId) {
-        access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ);
-        audit.recordSuccess(workspaceId, actorId, actorId.toString(), AuditAction.ASSET_LIST, "Asset", null);
-        return assets.findByWorkspace(workspaceId);
+    public PageResult<Asset> list(UUID workspaceId, PageRequest page, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, request);
+        audit.recordReadSuccess(
+                AuditContext.actor(context.workspaceId(), context.actorId(), request),
+                AuditAction.ASSET_LIST,
+                "Asset",
+                null);
+        return PageResult.fromFetched(
+                assets.findByWorkspace(context.workspaceId(), page.offset(), page.fetchSize()), page);
     }
 
     /** 在工作空间内创建草稿资产。 */
     @Transactional
-    public Asset create(UUID workspaceId, String title, UUID actorId) {
-        access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE);
-        Asset asset = Asset.create(workspaceId, title, OffsetDateTime.now(clock));
-        Asset saved = assets.save(asset);
-        audit.recordSuccess(workspaceId, actorId, actorId.toString(), AuditAction.ASSET_CREATE, "Asset", saved.id());
+    public Asset create(UUID workspaceId, String title, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        Asset asset = Asset.create(context.workspaceId(), title, OffsetDateTime.now(clock));
+        Asset saved = assets.create(asset);
+        audit.recordSuccess(
+                AuditContext.actor(context.workspaceId(), context.actorId(), request),
+                AuditAction.ASSET_CREATE,
+                "Asset",
+                saved.id());
         return saved;
     }
 
     /** 读取单个资产；查询条件始终携带 workspaceId，防止跨工作空间读取。 */
     @Transactional(readOnly = true)
-    public Asset get(UUID workspaceId, UUID assetId, UUID actorId) {
-        access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ);
-        Asset asset =
-                assets.findById(workspaceId, assetId).orElseThrow(() -> new ApiExceptions.NotFound("Asset not found"));
-        audit.recordSuccess(workspaceId, actorId, actorId.toString(), AuditAction.ASSET_READ, "Asset", asset.id());
+    public Asset get(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, request);
+        Asset asset = assets.findById(context.workspaceId(), assetId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("Asset not found"));
+        audit.recordReadSuccess(
+                AuditContext.actor(context.workspaceId(), context.actorId(), request),
+                AuditAction.ASSET_READ,
+                "Asset",
+                asset.id());
         return asset;
     }
 
     /** 发布草稿资产。 */
     @Transactional
-    public Asset publish(UUID workspaceId, UUID assetId, UUID actorId) {
-        access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE);
-        Asset asset =
-                assets.findById(workspaceId, assetId).orElseThrow(() -> new ApiExceptions.NotFound("Asset not found"));
-        asset.publish();
-        Asset saved = assets.save(asset);
-        audit.recordSuccess(workspaceId, actorId, actorId.toString(), AuditAction.ASSET_UPDATE, "Asset", saved.id());
+    public Asset publish(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        Asset asset = assets.findById(context.workspaceId(), assetId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("Asset not found"));
+        asset.publish(OffsetDateTime.now(clock));
+        Asset saved = assets.update(asset);
+        audit.recordSuccess(
+                AuditContext.actor(context.workspaceId(), context.actorId(), request),
+                AuditAction.ASSET_PUBLISH,
+                "Asset",
+                saved.id());
         return saved;
     }
 
     /** 下架已发布资产。 */
     @Transactional
-    public Asset withdraw(UUID workspaceId, UUID assetId, UUID actorId) {
-        access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE);
-        Asset asset =
-                assets.findById(workspaceId, assetId).orElseThrow(() -> new ApiExceptions.NotFound("Asset not found"));
-        asset.withdraw();
-        Asset saved = assets.save(asset);
-        audit.recordSuccess(workspaceId, actorId, actorId.toString(), AuditAction.ASSET_UPDATE, "Asset", saved.id());
+    public Asset withdraw(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        Asset asset = assets.findById(context.workspaceId(), assetId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("Asset not found"));
+        asset.withdraw(OffsetDateTime.now(clock));
+        Asset saved = assets.update(asset);
+        audit.recordSuccess(
+                AuditContext.actor(context.workspaceId(), context.actorId(), request),
+                AuditAction.ASSET_WITHDRAW,
+                "Asset",
+                saved.id());
         return saved;
     }
 }

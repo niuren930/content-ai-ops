@@ -30,4 +30,10 @@ public record UserAccount(
     public UserSummary toSummary() {
         return new UserSummary(id, username, displayName, status);
     }
+
+    @Override
+    public String toString() {
+        return "UserAccount[id=" + id + ", username=" + username + ", displayName=" + displayName + ", status=" + status
+                + "]";
+    }
 }

@@ -16,6 +16,7 @@ public final class Asset {
     private AssetStatus status;
     private final OffsetDateTime createdAt;
     private OffsetDateTime updatedAt;
+    private final long lockVersion;
 
     private Asset(
             UUID id,
@@ -23,18 +24,20 @@ public final class Asset {
             String title,
             AssetStatus status,
             OffsetDateTime createdAt,
-            OffsetDateTime updatedAt) {
+            OffsetDateTime updatedAt,
+            long lockVersion) {
         this.id = Objects.requireNonNull(id, "id");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
         this.title = requireTitle(title);
         this.status = Objects.requireNonNull(status, "status");
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
         this.updatedAt = Objects.requireNonNull(updatedAt, "updatedAt");
+        this.lockVersion = lockVersion;
     }
 
     /** 创建一个处于草稿状态的新资产。 */
     public static Asset create(UUID workspaceId, String title, OffsetDateTime now) {
-        return new Asset(UUID.randomUUID(), workspaceId, title, AssetStatus.DRAFT, now, now);
+        return new Asset(UUID.randomUUID(), workspaceId, title, AssetStatus.DRAFT, now, now, 0L);
     }
 
     /** 从持久化数据重建资产。 */
@@ -44,8 +47,9 @@ public final class Asset {
             String title,
             AssetStatus status,
             OffsetDateTime createdAt,
-            OffsetDateTime updatedAt) {
-        return new Asset(id, workspaceId, title, status, createdAt, updatedAt);
+            OffsetDateTime updatedAt,
+            long lockVersion) {
+        return new Asset(id, workspaceId, title, status, createdAt, updatedAt, lockVersion);
     }
 
     /** 校验并规范化标题：去除首尾空白，不得为空且不超过 512 个字符。 */
@@ -61,25 +65,28 @@ public final class Asset {
     }
 
     /** 发布草稿；非草稿状态不允许发布。 */
-    public void publish() {
+    public void publish(OffsetDateTime now) {
         requireStatus(AssetStatus.DRAFT, "publish");
         status = AssetStatus.PUBLISHED;
+        updatedAt = Objects.requireNonNull(now, "now");
     }
 
     /** 下架已发布资产；非已发布状态不允许下架。 */
-    public void withdraw() {
+    public void withdraw(OffsetDateTime now) {
         requireStatus(AssetStatus.PUBLISHED, "withdraw");
         status = AssetStatus.WITHDRAWN;
+        updatedAt = Objects.requireNonNull(now, "now");
     }
 
     /** 重命名资产。 */
-    public void rename(String newTitle) {
+    public void rename(String newTitle, OffsetDateTime now) {
         this.title = requireTitle(newTitle);
+        this.updatedAt = Objects.requireNonNull(now, "now");
     }
 
     private void requireStatus(AssetStatus expected, String action) {
         if (status != expected) {
-            throw new IllegalStateException("Cannot " + action + " asset in status " + status);
+            throw new AssetStateException("Cannot " + action + " asset in status " + status);
         }
     }
 
@@ -105,6 +112,10 @@ public final class Asset {
 
     public OffsetDateTime updatedAt() {
         return updatedAt;
+    }
+
+    public long lockVersion() {
+        return lockVersion;
     }
 
     @Override

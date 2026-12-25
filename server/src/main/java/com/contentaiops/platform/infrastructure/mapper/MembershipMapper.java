@@ -27,7 +27,9 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             FROM membership m
             JOIN user_account u ON u.id = m.user_id
             WHERE m.workspace_id = #{workspaceId}
-            ORDER BY m.created_at ASC
+            ORDER BY m.created_at ASC, m.id ASC
+            LIMIT #{limit} OFFSET #{offset}
             """)
-    List<MembershipEntity> selectMembers(@Param("workspaceId") UUID workspaceId);
+    List<MembershipEntity> selectMembers(
+            @Param("workspaceId") UUID workspaceId, @Param("offset") long offset, @Param("limit") int limit);
 }

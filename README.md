@@ -9,13 +9,13 @@
 - `contracts/openapi.yaml`：v1 基础 API 契约；
 - `server/src/main/resources/db/migration/`：PostgreSQL/Flyway 基线迁移唯一来源；
 - `docker-compose.yml`：PostgreSQL、API 和 Web 本地环境；
-- `.github/workflows/ci.yml`：后端测试、前端构建和 Compose 配置检查；
+- `.github/workflows/ci.yml`：后端单测与 PostgreSQL 集成测试、前端 lint/类型检查/测试/构建、OpenAPI 校验和容器构建；
 - `scripts/reset-test-db.ps1` / `scripts/reset-test-db.sh`：测试库重置和迁移入口。
 - D1：Sa-Token 登录、注册、工作空间、成员角色、资产空间隔离和审计记录。
 
 ## 本地启动
 
-要求：Docker Desktop、JDK 21、Maven 3.9+、Node.js 22+。
+要求：Docker Desktop、JDK 21、Maven 3.9+、Node.js 22.13+。
 
 ```powershell
 Copy-Item .env.example .env
@@ -29,22 +29,27 @@ docker compose up --build
 - Web：`http://localhost:5173`
 - PostgreSQL：`localhost:5432`
 
-API 成功响应统一为 `{ code, message, data, requestId }`，业务结果位于 `data`；错误响应使用统一的 `type/title/status/detail/requestId` 结构。
+API 成功响应统一为 `{ code, message, data, requestId }`，业务结果位于 `data`；错误响应使用统一的 `type/title/status/detail/requestId` 结构，类型为 `application/problem+json`。
 
 ## 后端开发
 
 ```powershell
 Set-Location server
 mvn test
+mvn -Pintegration verify
 mvn spring-boot:run
 ```
+
+`mvn verify` 运行单元测试、Spotless 和 ArchUnit；`mvn -Pintegration verify` 额外启动 Testcontainers PostgreSQL，执行 Flyway 迁移、认证、租户隔离和乐观锁集成测试，要求本机 Docker 可用。
 
 后端采用模块化单体、六边形架构（端口与适配器）：
 
 - `interfaces/rest` — HTTP 适配器：`*Controller` + `dto`，只做协议转换，不含业务逻辑；
 - `application` — 应用层：`*Service` 编排用例与事务边界；
-  - `application/port/in` — 入站端口：`CurrentUser`、`RequestContext`，由接口层/基础设施实现；
+  - `application/port/in` — 入站依赖：`CurrentUser`；
   - `application/port/out` — 出站端口：`*Repository`、`SessionPort`，由基础设施层实现；
+  - `application/context` — 显式请求元数据 `RequestMetadata`；
+  - `application/error` — 应用失败类型，由 REST 异常处理器映射为 HTTP 问题响应；
 - `domain` — 领域层：聚合根（如 `Asset` 含状态机）、值对象、枚举，不依赖任何框架；
 - `infrastructure` — 基础设施层：
   - `persistence/entity` — MyBatis-Plus 持久化实体（`*Entity`）；
@@ -54,7 +59,16 @@ mvn spring-boot:run
 
 依赖方向只能向内：`interfaces → application → domain`，`infrastructure` 实现端口后注入。Controller 不得直接依赖 Mapper 或持久化实体。上述规则由 `ArchitectureTest` 中的 ArchUnit 规则强制校验（显式调用 `rule.check()`，不依赖 ArchUnit 的 JUnit 引擎）。
 
+请求 ID 与 trace ID 只在 HTTP 边界通过 `RequestContextFilter` 进入线程上下文，应用用例显式接收 `RequestMetadata`；权限校验返回 `WorkspaceContext`，后续仓储访问与审计都从该上下文取 `workspaceId` 和操作人，避免隐式租户状态。
+
 权限矩阵集中在 `domain/workspace/WorkspaceRole`：新增资源类型时，在 `WorkspacePermission` 登记权限并在对应角色上声明即可，无需复制角色集合。
+
+### API 约定
+
+- 工作空间资源统一嵌套在 `/api/v1/workspaces/{workspaceId}/...` 下；
+- 所有列表接口统一接收 `page`（从 0 开始）与 `size`（1–100），返回 `{ items, page, size, hasMore }`；
+- 业务错误统一返回 RFC 9457 Problem Details，错误码位于 `code` 字段；
+- 修改 API 时必须同步更新 `contracts/openapi.yaml`，CI 会执行 Redocly 校验。
 
 ### 代码风格
 
@@ -70,8 +84,14 @@ mvn spotless:apply
 ```powershell
 Set-Location web
 npm install
+npm run lint
+npm run typecheck
+npm run test
+npm run lint:openapi
 npm run dev
 ```
+
+前端按 `components / composables / api / types` 拆分，`npm run build` 会先执行严格 TypeScript 检查。
 
 ## 重置测试库
 
@@ -91,5 +111,5 @@ $env:CONFIRM_RESET = 'YES'
 
 ## 当前边界
 
-D1 仍不包含文件上传实现、AI 解析、向量索引、教育规则或真实渠道连接器。后续开发以 `contracts/openapi.yaml` 和 MVP 需求规格书为准。
+D1 仍不包含文件上传实现、AI 解析、向量索引、教育规则或真实渠道连接器。后续开发以 `contracts/openapi.yaml`、`docs/architecture.md` 和 ADR 为准。
 

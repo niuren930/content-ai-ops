@@ -8,5 +8,5 @@ import java.util.UUID;
 public interface AuditEventRepository {
     void record(AuditEvent event);
 
-    List<AuditEvent> findByWorkspace(UUID workspaceId, int limit);
+    List<AuditEvent> findByWorkspace(UUID workspaceId, long offset, int limit);
 }

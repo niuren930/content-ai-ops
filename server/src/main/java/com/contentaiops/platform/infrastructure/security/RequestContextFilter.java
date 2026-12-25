@@ -1,6 +1,6 @@
 package com.contentaiops.platform.infrastructure.security;
 
-import com.contentaiops.platform.application.port.in.RequestContext;
+import com.contentaiops.platform.common.context.RequestContext;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;

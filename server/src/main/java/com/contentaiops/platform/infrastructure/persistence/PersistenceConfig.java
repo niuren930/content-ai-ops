@@ -1,7 +1,17 @@
 package com.contentaiops.platform.infrastructure.persistence;
 
+import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
+import com.baomidou.mybatisplus.extension.plugins.inner.OptimisticLockerInnerInterceptor;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/** MyBatis-Plus 持久化基础设施配置。Mapper 由 starter 自动扫描 @Mapper 接口。 */
+/** MyBatis-Plus 持久化基础设施配置，注册乐观锁等通用拦截器。 */
 @Configuration
-public class PersistenceConfig {}
+public class PersistenceConfig {
+    @Bean
+    public MybatisPlusInterceptor mybatisPlusInterceptor() {
+        MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
+        interceptor.addInnerInterceptor(new OptimisticLockerInnerInterceptor());
+        return interceptor;
+    }
+}

@@ -1,6 +1,6 @@
-package com.contentaiops.platform.application.port.in;
+package com.contentaiops.platform.common.context;
 
-/** 请求上下文持有者：保存 request_id 与 trace_id，供应用层与接口层共享。 */
+/** HTTP 请求上下文持有者，仅由接口层与基础设施层写入和读取。 */
 public final class RequestContext {
     private static final ThreadLocal<String> REQUEST_ID = new ThreadLocal<>();
     private static final ThreadLocal<String> TRACE_ID = new ThreadLocal<>();

@@ -1,6 +1,6 @@
 package com.contentaiops.platform.interfaces.rest.system;
 
-import com.contentaiops.platform.common.api.ApiResponse;
+import com.contentaiops.platform.interfaces.rest.common.ApiResponse;
 import com.contentaiops.platform.interfaces.rest.system.dto.HealthResponse;
 import java.time.OffsetDateTime;
 import org.springframework.beans.factory.annotation.Value;

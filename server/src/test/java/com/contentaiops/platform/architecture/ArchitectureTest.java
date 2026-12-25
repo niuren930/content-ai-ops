@@ -2,6 +2,7 @@ package com.contentaiops.platform.architecture;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -64,6 +65,31 @@ class ArchitectureTest {
     }
 
     @Test
+    void applicationDoesNotDependOnCommonWebUtilitiesOrErrors() {
+        noClasses()
+                .that()
+                .resideInAnyPackage(ROOT + ".application..")
+                .should()
+                .dependOnClassesThat()
+                .resideInAnyPackage(ROOT + ".common..", ROOT + ".interfaces..")
+                .because("应用用例必须显式接收请求、租户和审计上下文，不能依赖 Web 层的线程变量或错误模型")
+                .check(classes);
+    }
+
+    @Test
+    void commonDoesNotDependOnInnerLayers() {
+        noClasses()
+                .that()
+                .resideInAnyPackage(ROOT + ".common..")
+                .should()
+                .dependOnClassesThat()
+                .resideInAnyPackage(
+                        ROOT + ".application..", ROOT + ".domain..", ROOT + ".infrastructure..", ROOT + ".interfaces..")
+                .because("公共上下文必须是所有层都可安全依赖的共享内核")
+                .check(classes);
+    }
+
+    @Test
     void infrastructureDoesNotDependOnRest() {
         noClasses()
                 .that()
@@ -116,6 +142,24 @@ class ArchitectureTest {
                 .should()
                 .dependOnClassesThat()
                 .resideInAnyPackage(ROOT + ".infrastructure..", ROOT + ".interfaces..")
+                .check(classes);
+    }
+
+    @Test
+    void applicationFeatureSlicesAreFreeOfCycles() {
+        slices().matching(ROOT + ".application.(*)..")
+                .should()
+                .beFreeOfCycles()
+                .because("应用模块只能沿用例依赖方向组合，不能形成跨模块循环")
+                .check(classes);
+    }
+
+    @Test
+    void domainSlicesAreFreeOfCycles() {
+        slices().matching(ROOT + ".domain.(*)..")
+                .should()
+                .beFreeOfCycles()
+                .because("领域概念之间不应形成实现层面的循环依赖")
                 .check(classes);
     }
 

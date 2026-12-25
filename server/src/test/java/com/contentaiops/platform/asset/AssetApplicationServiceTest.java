@@ -3,24 +3,31 @@ package com.contentaiops.platform.asset;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.contentaiops.platform.application.asset.AssetApplicationService;
+import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.context.RequestMetadata;
+import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
-import com.contentaiops.platform.common.ApiExceptions;
+import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.asset.AssetStatus;
 import com.contentaiops.platform.domain.audit.AuditAction;
+import com.contentaiops.platform.domain.workspace.MembershipStatus;
+import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
+import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,6 +41,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class AssetApplicationServiceTest {
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+    private static final RequestMetadata REQUEST = new RequestMetadata("request-1", "trace-1");
 
     @Mock
     private AssetRepository assets;
@@ -49,6 +57,11 @@ class AssetApplicationServiceTest {
 
     private final UUID workspaceId = UUID.randomUUID();
     private final UUID actorId = UUID.randomUUID();
+    private final WorkspaceContext workspaceContext = new WorkspaceContext(
+            workspaceId,
+            actorId,
+            new WorkspaceMembership(
+                    workspaceId, actorId, "actor", "Actor", WorkspaceRole.OWNER, MembershipStatus.ACTIVE));
 
     @BeforeEach
     void useFixedClock() {
@@ -63,37 +76,53 @@ class AssetApplicationServiceTest {
                 "Lesson",
                 AssetStatus.DRAFT,
                 OffsetDateTime.now(CLOCK),
-                OffsetDateTime.now(CLOCK));
-        when(assets.save(any(Asset.class))).thenReturn(saved);
+                OffsetDateTime.now(CLOCK),
+                0L);
+        when(assets.create(any(Asset.class))).thenReturn(saved);
+        when(access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, REQUEST))
+                .thenReturn(workspaceContext);
 
-        Asset result = service.create(workspaceId, " Lesson ", actorId);
+        Asset result = service.create(workspaceId, " Lesson ", actorId, REQUEST);
 
         assertEquals(saved, result);
-        verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE);
+        verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, REQUEST);
         ArgumentCaptor<Asset> captor = ArgumentCaptor.forClass(Asset.class);
-        verify(assets).save(captor.capture());
+        verify(assets).create(captor.capture());
         assertEquals("Lesson", captor.getValue().title());
         assertEquals(AssetStatus.DRAFT, captor.getValue().status());
         verify(audit)
-                .recordSuccess(workspaceId, actorId, actorId.toString(), AuditAction.ASSET_CREATE, "Asset", saved.id());
+                .recordSuccess(
+                        AuditContext.actor(workspaceId, actorId, REQUEST),
+                        AuditAction.ASSET_CREATE,
+                        "Asset",
+                        saved.id());
     }
 
     @Test
     void publishRejectsAssetOutsideWorkspace() {
         UUID assetId = UUID.randomUUID();
         when(assets.findById(workspaceId, assetId)).thenReturn(Optional.empty());
+        when(access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, REQUEST))
+                .thenReturn(workspaceContext);
 
-        assertThrows(ApiExceptions.NotFound.class, () -> service.publish(workspaceId, assetId, actorId));
-        verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE);
-        verify(assets, never()).save(any());
+        assertThrows(
+                ApplicationExceptions.NotFound.class, () -> service.publish(workspaceId, assetId, actorId, REQUEST));
+        verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, REQUEST);
+        verify(assets, never()).update(any());
     }
 
     @Test
     void listRecordsAuditEvent() {
-        service.list(workspaceId, actorId);
+        when(assets.findByWorkspace(workspaceId, 0L, 21)).thenReturn(List.of());
+        when(access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, REQUEST))
+                .thenReturn(workspaceContext);
 
-        verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_READ);
+        service.list(workspaceId, new PageRequest(0, 20), actorId, REQUEST);
+
+        verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_READ, REQUEST);
+        verify(assets).findByWorkspace(workspaceId, 0L, 21);
         verify(audit)
-                .recordSuccess(eq(workspaceId), eq(actorId), any(), eq(AuditAction.ASSET_LIST), eq("Asset"), eq(null));
+                .recordReadSuccess(
+                        AuditContext.actor(workspaceId, actorId, REQUEST), AuditAction.ASSET_LIST, "Asset", null);
     }
 }

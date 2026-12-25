@@ -5,10 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.context.RequestMetadata;
+import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
-import com.contentaiops.platform.common.ApiExceptions;
+import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
@@ -24,6 +27,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class WorkspaceAccessServiceTest {
+    private static final RequestMetadata REQUEST = new RequestMetadata("request-1", "trace-1");
+
     @Mock
     private WorkspaceRepository repository;
 
@@ -41,9 +46,10 @@ class WorkspaceAccessServiceTest {
                 workspaceId, userId, "alice", "Alice", WorkspaceRole.ADMIN, MembershipStatus.ACTIVE);
         when(repository.findMembership(workspaceId, userId)).thenReturn(Optional.of(membership));
 
-        WorkspaceMembership result = service.require(workspaceId, userId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS);
+        WorkspaceContext result =
+                service.require(workspaceId, userId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, REQUEST);
 
-        assertEquals(WorkspaceRole.ADMIN, result.roleCode());
+        assertEquals(WorkspaceRole.ADMIN, result.membership().roleCode());
     }
 
     @Test
@@ -53,11 +59,14 @@ class WorkspaceAccessServiceTest {
         when(repository.findMembership(workspaceId, userId)).thenReturn(Optional.empty());
 
         assertThrows(
-                ApiExceptions.Forbidden.class,
-                () -> service.require(workspaceId, userId, WorkspacePermission.ASSET_READ));
+                ApplicationExceptions.Forbidden.class,
+                () -> service.require(workspaceId, userId, WorkspacePermission.ASSET_READ, REQUEST));
         verify(audit)
                 .recordDenied(
-                        workspaceId, userId, userId.toString(), AuditAction.WORKSPACE_ACCESS, "Workspace", workspaceId);
+                        AuditContext.actor(workspaceId, userId, REQUEST),
+                        AuditAction.WORKSPACE_ACCESS,
+                        "Workspace",
+                        workspaceId);
     }
 
     @Test
@@ -69,8 +78,8 @@ class WorkspaceAccessServiceTest {
         when(repository.findMembership(workspaceId, userId)).thenReturn(Optional.of(membership));
 
         assertThrows(
-                ApiExceptions.Forbidden.class,
-                () -> service.require(workspaceId, userId, WorkspacePermission.ASSET_READ));
+                ApplicationExceptions.Forbidden.class,
+                () -> service.require(workspaceId, userId, WorkspacePermission.ASSET_READ, REQUEST));
     }
 
     @Test
@@ -82,9 +91,13 @@ class WorkspaceAccessServiceTest {
         when(repository.findMembership(workspaceId, userId)).thenReturn(Optional.of(membership));
 
         assertThrows(
-                ApiExceptions.Forbidden.class,
-                () -> service.require(workspaceId, userId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS));
+                ApplicationExceptions.Forbidden.class,
+                () -> service.require(workspaceId, userId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, REQUEST));
         verify(audit)
-                .recordDenied(workspaceId, userId, "viewer", AuditAction.WORKSPACE_ACTION, "Workspace", workspaceId);
+                .recordDenied(
+                        AuditContext.subject(workspaceId, userId, "viewer", REQUEST),
+                        AuditAction.WORKSPACE_ACTION,
+                        "Workspace",
+                        workspaceId);
     }
 }

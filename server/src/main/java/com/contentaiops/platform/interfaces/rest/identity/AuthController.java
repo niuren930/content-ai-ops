@@ -2,8 +2,9 @@ package com.contentaiops.platform.interfaces.rest.identity;
 
 import com.contentaiops.platform.application.identity.AuthService;
 import com.contentaiops.platform.application.port.in.CurrentUser;
-import com.contentaiops.platform.common.api.ApiResponse;
 import com.contentaiops.platform.domain.identity.UserSummary;
+import com.contentaiops.platform.interfaces.rest.common.ApiResponse;
+import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
 import com.contentaiops.platform.interfaces.rest.identity.dto.LoginRequest;
 import com.contentaiops.platform.interfaces.rest.identity.dto.LoginResponse;
 import com.contentaiops.platform.interfaces.rest.identity.dto.RegisterRequest;
@@ -32,19 +33,20 @@ public class AuthController {
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<UserResponse> register(@Valid @RequestBody RegisterRequest request) {
-        return ApiResponse.success(
-                UserResponse.from(authService.register(request.username(), request.password(), request.displayName())));
+        return ApiResponse.success(UserResponse.from(authService.register(
+                request.username(), request.password(), request.displayName(), RequestMetadataFactory.current())));
     }
 
     @PostMapping("/login")
     public ApiResponse<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
-        AuthService.LoginResult result = authService.login(request.username(), request.password());
+        AuthService.LoginResult result =
+                authService.login(request.username(), request.password(), RequestMetadataFactory.current());
         return ApiResponse.success(new LoginResponse(result.token(), UserResponse.from(result.user())));
     }
 
     @PostMapping("/logout")
     public ApiResponse<Void> logout() {
-        authService.logout(currentUser.requireId());
+        authService.logout(currentUser.requireId(), RequestMetadataFactory.current());
         return ApiResponse.success(null);
     }
 

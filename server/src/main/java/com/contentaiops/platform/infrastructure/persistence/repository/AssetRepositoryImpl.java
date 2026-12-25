@@ -1,6 +1,7 @@
 package com.contentaiops.platform.infrastructure.persistence.repository;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.asset.AssetStatus;
@@ -21,34 +22,46 @@ public class AssetRepositoryImpl implements AssetRepository {
     }
 
     @Override
-    public Asset save(Asset asset) {
-        AssetEntity entity = mapper.selectById(asset.id());
-        boolean isNew = entity == null;
-        if (isNew) {
-            entity = new AssetEntity();
-            entity.setId(asset.id());
-            entity.setWorkspaceId(asset.workspaceId());
-            entity.setCreatedAt(asset.createdAt());
-            entity.setLockVersion(0L);
-        }
+    public Asset create(Asset asset) {
+        AssetEntity entity = new AssetEntity();
+        entity.setId(asset.id());
+        entity.setWorkspaceId(asset.workspaceId());
+        entity.setCreatedAt(asset.createdAt());
+        entity.setLockVersion(0L);
         entity.setTitle(asset.title());
         entity.setStatus(asset.status().name());
         entity.setUpdatedAt(asset.updatedAt());
-        if (isNew) {
-            mapper.insert(entity);
-        } else {
-            mapper.updateById(entity);
+        if (mapper.insert(entity) != 1) {
+            throw new ApplicationExceptions.Conflict("Asset could not be created");
         }
         return toDomain(entity);
     }
 
     @Override
-    public List<Asset> findByWorkspace(UUID workspaceId) {
-        return mapper
-                .selectList(new LambdaQueryWrapper<AssetEntity>()
-                        .eq(AssetEntity::getWorkspaceId, workspaceId)
-                        .orderByDesc(AssetEntity::getCreatedAt))
-                .stream()
+    public Asset update(Asset asset) {
+        int updated = mapper.updateWithVersion(
+                asset.id(),
+                asset.workspaceId(),
+                asset.title(),
+                asset.status().name(),
+                asset.updatedAt(),
+                asset.lockVersion());
+        if (updated != 1) {
+            throw new ApplicationExceptions.Conflict("Asset was modified or removed by another request");
+        }
+        return Asset.reconstitute(
+                asset.id(),
+                asset.workspaceId(),
+                asset.title(),
+                asset.status(),
+                asset.createdAt(),
+                asset.updatedAt(),
+                asset.lockVersion() + 1);
+    }
+
+    @Override
+    public List<Asset> findByWorkspace(UUID workspaceId, long offset, int limit) {
+        return mapper.selectPageByWorkspace(workspaceId, offset, limit).stream()
                 .map(this::toDomain)
                 .toList();
     }
@@ -68,6 +81,7 @@ public class AssetRepositoryImpl implements AssetRepository {
                 entity.getTitle(),
                 AssetStatus.valueOf(entity.getStatus()),
                 entity.getCreatedAt(),
-                entity.getUpdatedAt());
+                entity.getUpdatedAt(),
+                entity.getLockVersion());
     }
 }

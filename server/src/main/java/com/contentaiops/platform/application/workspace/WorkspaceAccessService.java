@@ -1,8 +1,10 @@
 package com.contentaiops.platform.application.workspace;
 
+import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.context.RequestMetadata;
+import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
-import com.contentaiops.platform.common.ApiExceptions;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
@@ -22,21 +24,28 @@ public class WorkspaceAccessService {
     }
 
     /** 要求用户是活跃成员，并且角色拥有指定权限；拒绝时写入独立提交的审计。 */
-    public WorkspaceMembership require(UUID workspaceId, UUID userId, WorkspacePermission permission) {
+    public WorkspaceContext require(
+            UUID workspaceId, UUID userId, WorkspacePermission permission, RequestMetadata request) {
         WorkspaceMembership membership = repository
                 .findMembership(workspaceId, userId)
                 .filter(WorkspaceMembership::isActive)
                 .orElse(null);
         if (membership == null) {
             audit.recordDenied(
-                    workspaceId, userId, userId.toString(), AuditAction.WORKSPACE_ACCESS, "Workspace", workspaceId);
-            throw new ApiExceptions.Forbidden("User is not an active member of this workspace");
+                    AuditContext.actor(workspaceId, userId, request),
+                    AuditAction.WORKSPACE_ACCESS,
+                    "Workspace",
+                    workspaceId);
+            throw new ApplicationExceptions.Forbidden("User is not an active member of this workspace");
         }
         if (!membership.roleCode().allows(permission)) {
             audit.recordDenied(
-                    workspaceId, userId, membership.username(), AuditAction.WORKSPACE_ACTION, "Workspace", workspaceId);
-            throw new ApiExceptions.Forbidden("Role is not allowed for this action");
+                    AuditContext.subject(workspaceId, userId, membership.username(), request),
+                    AuditAction.WORKSPACE_ACTION,
+                    "Workspace",
+                    workspaceId);
+            throw new ApplicationExceptions.Forbidden("Role is not allowed for this action");
         }
-        return membership;
+        return new WorkspaceContext(workspaceId, userId, membership);
     }
 }

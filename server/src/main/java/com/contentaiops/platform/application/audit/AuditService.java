@@ -1,6 +1,5 @@
 package com.contentaiops.platform.application.audit;
 
-import com.contentaiops.platform.application.port.in.RequestContext;
 import com.contentaiops.platform.application.port.out.audit.AuditEventRepository;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.audit.AuditEvent;
@@ -28,38 +27,40 @@ public class AuditService {
         this.clock = clock;
     }
 
-    /** 记录成功事件。 */
-    public void recordSuccess(
-            UUID workspaceId, UUID actorUserId, String subject, AuditAction action, String objectType, UUID objectId) {
-        repository.record(event(workspaceId, actorUserId, subject, action, objectType, objectId, AuditOutcome.SUCCESS));
+    /** 记录随业务事务提交的成功事件。 */
+    public void recordSuccess(AuditContext context, AuditAction action, String objectType, UUID objectId) {
+        repository.record(event(context, action, objectType, objectId, AuditOutcome.SUCCESS));
+    }
+
+    /**
+     * 记录只读用例的成功事件。
+     *
+     * <p>只读查询与审计写入使用独立事务，避免在只读事务中插入数据库，也避免审计写入把查询事务升级为读写事务。
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordReadSuccess(AuditContext context, AuditAction action, String objectType, UUID objectId) {
+        repository.record(event(context, action, objectType, objectId, AuditOutcome.SUCCESS));
     }
 
     /** 拒绝事件必须独立提交，不能被业务权限异常回滚。 */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void recordDenied(
-            UUID workspaceId, UUID actorUserId, String subject, AuditAction action, String objectType, UUID objectId) {
-        repository.record(event(workspaceId, actorUserId, subject, action, objectType, objectId, AuditOutcome.DENIED));
+    public void recordDenied(AuditContext context, AuditAction action, String objectType, UUID objectId) {
+        repository.record(event(context, action, objectType, objectId, AuditOutcome.DENIED));
     }
 
     private AuditEvent event(
-            UUID workspaceId,
-            UUID actorUserId,
-            String subject,
-            AuditAction action,
-            String objectType,
-            UUID objectId,
-            AuditOutcome outcome) {
+            AuditContext context, AuditAction action, String objectType, UUID objectId, AuditOutcome outcome) {
         return new AuditEvent(
                 UUID.randomUUID(),
-                workspaceId,
-                actorUserId,
-                subject,
+                context.workspaceId(),
+                context.actorUserId(),
+                context.subject(),
                 action,
                 objectType,
                 objectId,
                 outcome,
-                RequestContext.requestId(),
-                RequestContext.traceId(),
+                context.request().requestId(),
+                context.request().traceId(),
                 OffsetDateTime.now(clock));
     }
 }

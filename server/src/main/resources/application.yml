@@ -10,7 +10,10 @@ spring:
     locations: classpath:db/migration
   jackson:
     default-property-inclusion: non_null
+    deserialization:
+      fail-on-unknown-properties: true
 mybatis-plus:
+  type-handlers-package: com.contentaiops.platform.infrastructure.persistence.typehandler
   configuration:
     map-underscore-to-camel-case: true
     call-setters-on-nulls: true

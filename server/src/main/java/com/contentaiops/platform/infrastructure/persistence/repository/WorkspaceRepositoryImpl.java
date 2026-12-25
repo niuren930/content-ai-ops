@@ -56,8 +56,8 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     }
 
     @Override
-    public List<Workspace> findForUser(UUID userId) {
-        return workspaceMapper.selectForUser(userId).stream()
+    public List<Workspace> findForUser(UUID userId, long offset, int limit) {
+        return workspaceMapper.selectForUser(userId, offset, limit).stream()
                 .map(this::toDomain)
                 .toList();
     }
@@ -75,8 +75,8 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     }
 
     @Override
-    public List<WorkspaceMembership> findMembers(UUID workspaceId) {
-        return membershipMapper.selectMembers(workspaceId).stream()
+    public List<WorkspaceMembership> findMembers(UUID workspaceId, long offset, int limit) {
+        return membershipMapper.selectMembers(workspaceId, offset, limit).stream()
                 .map(this::toMembership)
                 .toList();
     }

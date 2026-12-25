@@ -11,9 +11,11 @@ import java.util.UUID;
  * <p>多租户约束：所有按 ID 的查询必须同时携带 workspaceId，禁止仅凭资源 ID 定位。
  */
 public interface AssetRepository {
-    Asset save(Asset asset);
+    Asset create(Asset asset);
 
-    List<Asset> findByWorkspace(UUID workspaceId);
+    Asset update(Asset asset);
+
+    List<Asset> findByWorkspace(UUID workspaceId, long offset, int limit);
 
     Optional<Asset> findById(UUID workspaceId, UUID id);
 }

@@ -11,6 +11,7 @@ permissions:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: server
@@ -22,10 +23,11 @@ jobs:
           java-version: '21'
           cache: maven
       - name: Verify formatting, architecture rules and tests
-        run: mvn -B verify
+        run: mvn -B -Pintegration verify
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: web
@@ -37,13 +39,20 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
       - run: npm run build
+      - run: npm run lint:openapi
 
-  compose:
+  containers:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: docker compose config
+      - run: docker compose build api web
 
   dependency-audit:
     runs-on: ubuntu-latest

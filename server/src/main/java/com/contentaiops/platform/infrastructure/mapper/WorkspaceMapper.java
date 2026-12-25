@@ -16,7 +16,9 @@ public interface WorkspaceMapper extends BaseMapper<WorkspaceEntity> {
             FROM workspace w
             JOIN membership m ON m.workspace_id = w.id
             WHERE m.user_id = #{userId} AND m.status = 'ACTIVE'
-            ORDER BY w.created_at DESC
+            ORDER BY w.created_at DESC, w.id DESC
+            LIMIT #{limit} OFFSET #{offset}
             """)
-    List<WorkspaceEntity> selectForUser(@Param("userId") UUID userId);
+    List<WorkspaceEntity> selectForUser(
+            @Param("userId") UUID userId, @Param("offset") long offset, @Param("limit") int limit);
 }

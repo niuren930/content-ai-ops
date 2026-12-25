@@ -1,0 +1,22 @@
+name: Feature request
+description: 提议新的能力或改进
+title: "[Feature] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: 模块边界与兼容性影响
+      placeholder: 是否影响现有 API、数据库或工作空间隔离约束

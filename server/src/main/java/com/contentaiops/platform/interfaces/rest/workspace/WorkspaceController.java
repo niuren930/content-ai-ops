@@ -1,8 +1,11 @@
 package com.contentaiops.platform.interfaces.rest.workspace;
 
+import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.in.CurrentUser;
 import com.contentaiops.platform.application.workspace.WorkspaceApplicationService;
-import com.contentaiops.platform.common.api.ApiResponse;
+import com.contentaiops.platform.interfaces.rest.common.ApiResponse;
+import com.contentaiops.platform.interfaces.rest.common.PageResponse;
+import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.AddMemberRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.AuditEventResponse;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.CreateWorkspaceRequest;
@@ -11,7 +14,6 @@ import com.contentaiops.platform.interfaces.rest.workspace.dto.WorkspaceResponse
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.validation.annotation.Validated;
@@ -38,39 +40,50 @@ public class WorkspaceController {
     }
 
     @GetMapping
-    public ApiResponse<List<WorkspaceResponse>> list() {
-        return ApiResponse.success(workspaces.list(currentUser.requireId()).stream()
-                .map(WorkspaceResponse::from)
-                .toList());
+    public ApiResponse<PageResponse<WorkspaceResponse>> list(
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        var result =
+                workspaces.list(currentUser.requireId(), new PageRequest(page, size), RequestMetadataFactory.current());
+        return ApiResponse.success(PageResponse.from(result, WorkspaceResponse::from));
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<WorkspaceResponse> create(@Valid @RequestBody CreateWorkspaceRequest request) {
-        return ApiResponse.success(
-                WorkspaceResponse.from(workspaces.create(request.name(), request.timezone(), currentUser.requireId())));
+        return ApiResponse.success(WorkspaceResponse.from(workspaces.create(
+                request.name(), request.timezone(), currentUser.requireId(), RequestMetadataFactory.current())));
     }
 
     @GetMapping("/{workspaceId}/members")
-    public ApiResponse<List<WorkspaceMemberResponse>> members(@PathVariable UUID workspaceId) {
-        return ApiResponse.success(workspaces.members(workspaceId, currentUser.requireId()).stream()
-                .map(WorkspaceMemberResponse::from)
-                .toList());
+    public ApiResponse<PageResponse<WorkspaceMemberResponse>> members(
+            @PathVariable UUID workspaceId,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        var result = workspaces.members(
+                workspaceId, new PageRequest(page, size), currentUser.requireId(), RequestMetadataFactory.current());
+        return ApiResponse.success(PageResponse.from(result, WorkspaceMemberResponse::from));
     }
 
     @PostMapping("/{workspaceId}/members")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<WorkspaceMemberResponse> addMember(
             @PathVariable UUID workspaceId, @Valid @RequestBody AddMemberRequest request) {
-        return ApiResponse.success(WorkspaceMemberResponse.from(
-                workspaces.addMember(workspaceId, request.username(), request.role(), currentUser.requireId())));
+        return ApiResponse.success(WorkspaceMemberResponse.from(workspaces.addMember(
+                workspaceId,
+                request.username(),
+                request.role(),
+                currentUser.requireId(),
+                RequestMetadataFactory.current())));
     }
 
     @GetMapping("/{workspaceId}/audit")
-    public ApiResponse<List<AuditEventResponse>> audit(
-            @PathVariable UUID workspaceId, @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit) {
-        return ApiResponse.success(workspaces.audit(workspaceId, limit, currentUser.requireId()).stream()
-                .map(AuditEventResponse::from)
-                .toList());
+    public ApiResponse<PageResponse<AuditEventResponse>> audit(
+            @PathVariable UUID workspaceId,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        var result = workspaces.audit(
+                workspaceId, new PageRequest(page, size), currentUser.requireId(), RequestMetadataFactory.current());
+        return ApiResponse.success(PageResponse.from(result, AuditEventResponse::from));
     }
 }

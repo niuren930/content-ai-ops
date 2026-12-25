@@ -14,5 +14,7 @@ public enum AuditAction {
     ASSET_LIST,
     ASSET_CREATE,
     ASSET_READ,
-    ASSET_UPDATE
+    ASSET_UPDATE,
+    ASSET_PUBLISH,
+    ASSET_WITHDRAW
 }
