@@ -29,10 +29,12 @@ public final class ContentFile {
     private final String sha256;
     private final String objectKey;
     private final UploadStatus uploadStatus;
-    private final SecurityStatus securityStatus;
+    private SecurityStatus securityStatus;
     private final ContentProcessingStatus contentProcessingStatus;
     private final int storageRevision;
     private final OffsetDateTime createdAt;
+    private OffsetDateTime updatedAt;
+    private final long lockVersion;
 
     /** 仅通过工厂或持久化重建入口创建文件，确保所有元数据经过统一校验。 */
     private ContentFile(
@@ -47,7 +49,9 @@ public final class ContentFile {
             SecurityStatus securityStatus,
             ContentProcessingStatus contentProcessingStatus,
             int storageRevision,
-            OffsetDateTime createdAt) {
+            OffsetDateTime createdAt,
+            OffsetDateTime updatedAt,
+            long lockVersion) {
         this.id = Objects.requireNonNull(id, "id");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
         this.originalName = normalizeOriginalName(originalName);
@@ -66,6 +70,8 @@ public final class ContentFile {
         }
         this.storageRevision = storageRevision;
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
+        this.updatedAt = Objects.requireNonNull(updatedAt, "updatedAt");
+        this.lockVersion = lockVersion;
     }
 
     /** 创建一个刚上传成功、尚未进行安全扫描和内容处理的新文件对象。 */
@@ -90,10 +96,12 @@ public final class ContentFile {
                 SecurityStatus.NOT_SCANNED,
                 ContentProcessingStatus.NOT_STARTED,
                 1,
-                now);
+                now,
+                now,
+                0L);
     }
 
-    /** 从持久化数据还原文件对象。 */
+    /** 从持久化数据还原文件对象；兼容旧调用方，将更新时间视为创建时间。 */
     public static ContentFile reconstitute(
             UUID id,
             UUID workspaceId,
@@ -107,6 +115,39 @@ public final class ContentFile {
             ContentProcessingStatus contentProcessingStatus,
             int storageRevision,
             OffsetDateTime createdAt) {
+        return reconstitute(
+                id,
+                workspaceId,
+                originalName,
+                sizeBytes,
+                mimeType,
+                sha256,
+                objectKey,
+                uploadStatus,
+                securityStatus,
+                contentProcessingStatus,
+                storageRevision,
+                createdAt,
+                createdAt,
+                0L);
+    }
+
+    /** 从持久化数据还原完整文件对象，包含安全状态更新元数据。 */
+    public static ContentFile reconstitute(
+            UUID id,
+            UUID workspaceId,
+            String originalName,
+            long sizeBytes,
+            String mimeType,
+            String sha256,
+            String objectKey,
+            UploadStatus uploadStatus,
+            SecurityStatus securityStatus,
+            ContentProcessingStatus contentProcessingStatus,
+            int storageRevision,
+            OffsetDateTime createdAt,
+            OffsetDateTime updatedAt,
+            long lockVersion) {
         return new ContentFile(
                 id,
                 workspaceId,
@@ -119,7 +160,51 @@ public final class ContentFile {
                 securityStatus,
                 contentProcessingStatus,
                 storageRevision,
-                createdAt);
+                createdAt,
+                updatedAt,
+                lockVersion);
+    }
+
+    /** 将文件置为扫描中；允许初始、失败重试或僵死任务重新领取。 */
+    public void beginSecurityScan(OffsetDateTime now) {
+        if (securityStatus != SecurityStatus.NOT_SCANNED
+                && securityStatus != SecurityStatus.SCAN_FAILED
+                && securityStatus != SecurityStatus.SCANNING) {
+            throw new IllegalStateException(DomainMessages.FILE_SECURITY_TRANSITION_INVALID);
+        }
+        securityStatus = SecurityStatus.SCANNING;
+        updatedAt = Objects.requireNonNull(now, "now");
+    }
+
+    /** 完成扫描并记录 CLEAN 或 INFECTED 判定。 */
+    public void completeSecurityScan(SecurityStatus result, OffsetDateTime now) {
+        if (securityStatus != SecurityStatus.SCANNING) {
+            throw new IllegalStateException(DomainMessages.FILE_SECURITY_TRANSITION_INVALID);
+        }
+        if (result != SecurityStatus.CLEAN && result != SecurityStatus.INFECTED) {
+            throw new IllegalArgumentException("扫描结果只能是 CLEAN 或 INFECTED");
+        }
+        securityStatus = result;
+        updatedAt = Objects.requireNonNull(now, "now");
+    }
+
+    /** 将扫描失败文件置为 SCAN_FAILED。 */
+    public void failSecurityScan(OffsetDateTime now) {
+        if (securityStatus != SecurityStatus.SCANNING) {
+            throw new IllegalStateException(DomainMessages.FILE_SECURITY_TRANSITION_INVALID);
+        }
+        securityStatus = SecurityStatus.SCAN_FAILED;
+        updatedAt = Objects.requireNonNull(now, "now");
+    }
+
+    /** 返回最近更新时间。 */
+    public OffsetDateTime updatedAt() {
+        return updatedAt;
+    }
+
+    /** 返回安全状态更新使用的乐观锁版本号。 */
+    public long lockVersion() {
+        return lockVersion;
     }
 
     /** 去除客户端路径、控制字符与首尾空白，并限制文件名长度。 */

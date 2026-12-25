@@ -125,8 +125,23 @@ public final class ErrorMessages {
     /** 文件内容不可读取提示。 */
     public static final String FILE_CONTENT_UNAVAILABLE = "文件内容不可用，请稍后重试";
 
+    /** 文件安全状态并发更新冲突提示。 */
+    public static final String FILE_UPDATE_CONFLICT = "文件安全状态已被其他处理更新，请稍后重试";
+
+    /** 处理任务创建失败提示。 */
+    public static final String PROCESSING_TASK_CREATE_FAILED = "文件处理任务创建失败，请稍后重试";
+
     /** 读取上传临时内容失败提示。 */
     public static final String FILE_READ_FAILED = "读取上传文件失败，请稍后重试";
+
+    /** 风险文件禁止下载提示。 */
+    public static final String FILE_QUARANTINED = "文件存在安全风险，禁止下载";
+
+    /** 文件尚未通过安全扫描提示。 */
+    public static final String FILE_SECURITY_PENDING = "文件尚未通过安全扫描，请稍后再试";
+
+    /** 安全扫描最终失败后禁止下载提示。 */
+    public static final String FILE_SCAN_FAILED_BLOCKED = "文件安全扫描未通过，禁止下载";
 
     /** 用户名重复提示。 */
     public static final String USERNAME_ALREADY_EXISTS = "用户名已存在";

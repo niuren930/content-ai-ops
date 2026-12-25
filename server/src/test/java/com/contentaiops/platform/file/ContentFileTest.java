@@ -7,6 +7,7 @@ import com.contentaiops.platform.domain.DomainMessages;
 import com.contentaiops.platform.domain.file.AssetFile;
 import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.file.InvalidFileException;
+import com.contentaiops.platform.domain.file.SecurityStatus;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.UUID;
@@ -73,5 +74,29 @@ class ContentFileTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> AssetFile.create(UUID.randomUUID(), UUID.randomUUID(), file, UUID.randomUUID(), CREATED_AT));
+    }
+
+    @Test
+    void enforcesSecurityScanStateTransitions() {
+        ContentFile file = ContentFile.create(
+                UUID.randomUUID(), UUID.randomUUID(), "lesson.txt", 5, "text/plain", SHA256, "object-key", CREATED_AT);
+
+        file.beginSecurityScan(CREATED_AT.plusSeconds(1));
+        assertEquals(SecurityStatus.SCANNING, file.securityStatus());
+        assertEquals(CREATED_AT.plusSeconds(1), file.updatedAt());
+
+        file.completeSecurityScan(SecurityStatus.CLEAN, CREATED_AT.plusSeconds(2));
+        assertEquals(SecurityStatus.CLEAN, file.securityStatus());
+        assertThrows(
+                IllegalStateException.class,
+                () -> file.completeSecurityScan(SecurityStatus.INFECTED, CREATED_AT.plusSeconds(3)));
+
+        ContentFile failed = ContentFile.create(
+                UUID.randomUUID(), UUID.randomUUID(), "retry.txt", 5, "text/plain", SHA256, "object-key-2", CREATED_AT);
+        failed.beginSecurityScan(CREATED_AT.plusSeconds(1));
+        failed.failSecurityScan(CREATED_AT.plusSeconds(2));
+        assertEquals(SecurityStatus.SCAN_FAILED, failed.securityStatus());
+        failed.beginSecurityScan(CREATED_AT.plusSeconds(3));
+        assertEquals(SecurityStatus.SCANNING, failed.securityStatus());
     }
 }

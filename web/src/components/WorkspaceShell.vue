@@ -31,6 +31,7 @@ const emit = defineEmits<{
   (event: 'createWorkspace', name: string): void
   (event: 'createAsset', title: string): void
   (event: 'selectAsset', assetId: string): void
+  (event: 'refreshAssetFiles'): void
   (event: 'uploadAssetFile', assetId: string, file: File): void
   (event: 'loadMoreAssetFiles'): void
   (event: 'downloadAssetFile', file: AssetFile): void
@@ -106,6 +107,7 @@ function forwardUploadAssetFile(assetId: string, file: File) {
         :file-busy="props.fileBusy"
         @create-asset="emit('createAsset', $event)"
         @select-asset="emit('selectAsset', $event)"
+        @refresh-asset-files="emit('refreshAssetFiles')"
         @upload-asset-file="forwardUploadAssetFile"
         @load-more-asset-files="emit('loadMoreAssetFiles')"
         @download-asset-file="emit('downloadAssetFile', $event)"

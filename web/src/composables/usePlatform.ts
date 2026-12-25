@@ -273,6 +273,13 @@ export function usePlatform() {
     }
   }
 
+  /** 重新加载当前资产文件列表，以获取 Worker 写入的最新安全状态。 */
+  async function refreshAssetFiles() {
+    if (selectedAssetId.value) {
+      await selectAsset(selectedAssetId.value)
+    }
+  }
+
   /** 上传文件到指定资产，并刷新该资产的文件列表。 */
   async function uploadAssetFile(assetId: string, file: File) {
     const workspaceId = selectedWorkspaceId.value
@@ -429,6 +436,7 @@ export function usePlatform() {
     createWorkspace,
     createAsset,
     selectAsset,
+    refreshAssetFiles,
     uploadAssetFile,
     loadMoreAssetFiles,
     downloadAssetFile,

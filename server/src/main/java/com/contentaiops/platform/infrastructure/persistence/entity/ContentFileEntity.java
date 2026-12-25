@@ -34,6 +34,10 @@ public class ContentFileEntity {
     private int storageRevision;
     /** 创建时间。 */
     private OffsetDateTime createdAt;
+    /** 最近更新时间。 */
+    private OffsetDateTime updatedAt;
+    /** 乐观锁版本号。 */
+    private long lockVersion;
 
     /** 获取主键。 */
     public UUID getId() {
@@ -153,5 +157,25 @@ public class ContentFileEntity {
     /** 设置创建时间。 */
     public void setCreatedAt(OffsetDateTime createdAt) {
         this.createdAt = createdAt;
+    }
+
+    /** 获取最近更新时间。 */
+    public OffsetDateTime getUpdatedAt() {
+        return updatedAt;
+    }
+
+    /** 设置最近更新时间。 */
+    public void setUpdatedAt(OffsetDateTime updatedAt) {
+        this.updatedAt = updatedAt;
+    }
+
+    /** 获取乐观锁版本号。 */
+    public long getLockVersion() {
+        return lockVersion;
+    }
+
+    /** 设置乐观锁版本号。 */
+    public void setLockVersion(long lockVersion) {
+        this.lockVersion = lockVersion;
     }
 }

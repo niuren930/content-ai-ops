@@ -1,6 +1,6 @@
 # Content AI Ops
 
-开源内容资产 AI 运营平台。当前已完成 D0 基础骨架、D1 身份/工作空间/权限/审计基线，以及 D2 资产文件上传与存储基线。
+开源内容资产 AI 运营平台。当前已完成 D0 基础骨架、D1 身份/工作空间/权限/审计基线、D2 资产文件上传与存储基线，以及 D3 文件安全扫描与异步处理基线。
 
 ## D0 已包含
 
@@ -13,6 +13,7 @@
 - `scripts/reset-test-db.ps1` / `scripts/reset-test-db.sh`：测试库重置和迁移入口。
 - D1：Sa-Token 登录、注册、工作空间、成员角色、资产空间隔离和审计记录。
 - D2：工作空间内文件上传、SHA-256 自动去重、资产文件关联、租户隔离下载、权限与审计，以及本地文件存储适配器。
+- D3：事务性 Outbox、幂等处理任务、定时 Worker、文件安全状态机、恶意内容扫描端口与感染文件下载隔离。
 
 ## 本地启动
 
@@ -37,6 +38,11 @@ docker compose up --build
 - `CONTENT_AI_OPS_MAX_FILE_SIZE`：单文件上限，默认 `25MB`；
 - `CONTENT_AI_OPS_MAX_REQUEST_SIZE`：multipart 请求上限，默认 `26MB`。
 - `NGINX_CLIENT_MAX_BODY_SIZE`：Web 容器 Nginx 请求体上限，默认 `26m`，不得小于 `CONTENT_AI_OPS_MAX_REQUEST_SIZE`。
+- `CONTENT_AI_OPS_PROCESSING_ENABLED`：是否启用后台异步处理调度，默认 `true`；
+- `CONTENT_AI_OPS_PROCESSING_POLL_INTERVAL_MS`：Worker 轮询间隔，默认 `1000`；
+- `CONTENT_AI_OPS_TASK_LEASE_SECONDS`：任务租约时间，用于回收僵死任务，默认 `300`；
+- `CONTENT_AI_OPS_MALWARE_SCANNER`：扫描器实现，默认 `signature`（仅识别 EICAR 测试签名）；生产可设为 `clamav`；
+- `CONTENT_AI_OPS_CLAMAV_HOST` / `CONTENT_AI_OPS_CLAMAV_PORT` / `CONTENT_AI_OPS_CLAMAV_TIMEOUT_MS`：`clamav` 模式下的 clamd 连接参数。
 
 API 成功响应统一为 `{ code, message, data, requestId }`，业务结果位于 `data`；错误响应使用统一的 `type/title/status/detail/requestId` 结构，类型为 `application/problem+json`。
 
@@ -85,7 +91,16 @@ mvn spring-boot:run
 - `GET /api/v1/workspaces/{workspaceId}/assets/{assetId}/files`：分页查询资产关联文件；
 - `GET /api/v1/workspaces/{workspaceId}/files/{fileId}/content`：鉴权下载文件，强制以附件和 `nosniff` 返回；
 - 同一工作空间内文件按 SHA-256 去重；同一资产重复关联同一文件保持幂等；
-- 文件对象暂时只保存内容元数据与存储状态，安全扫描、内容解析和向量处理状态保持初始值，供后续阶段推进。
+- 文件对象保存内容元数据与处理状态；上传后的安全扫描由 D3 异步 Worker 推进，正文解析和向量处理留待后续阶段。
+
+### D3 文件安全处理
+
+- 文件上传事务同时写入 `outbox_event`，由后台 Worker 原子领取并幂等创建 `SECURITY_SCAN` 任务；
+- 文件安全状态按 `NOT_SCANNED → SCANNING → CLEAN/INFECTED` 流转，扫描异常进入 `SCAN_FAILED` 并按退避策略重试，最多 3 次；
+- 默认 `signature` 扫描器只用于开发和测试，识别 EICAR 标准测试签名；设置 `CONTENT_AI_OPS_MALWARE_SCANNER=clamav` 后通过 clamd `INSTREAM` 协议扫描；
+- 扫描结果写入系统审计 `FILE_SECURITY_SCAN`；仅 `CLEAN` 文件允许下载，扫描中返回 `409`，`INFECTED`/`SCAN_FAILED` 返回 `403`；
+- 因扫描器故障进入终态失败的任务，在新上传事件到达时会重置并以新配置重新入队扫描；
+- 前端文件表展示安全状态，并提供“刷新状态”按钮获取 Worker 处理后的最新结果。
 
 ### 代码风格
 
@@ -128,5 +143,5 @@ $env:CONFIRM_RESET = 'YES'
 
 ## 当前边界
 
-D2 仍不包含恶意文件扫描、AI 解析、向量索引、教育规则或真实渠道连接器；本地文件存储面向单实例部署，后续可经 `FileStorage` 端口替换为对象存储。后续开发以 `contracts/openapi.yaml`、`docs/architecture.md` 和 ADR 为准。
+D3 已完成恶意内容扫描与异步任务基线，但仍不包含正文抽取、AI 结构化解析、向量索引、教育规则或真实渠道连接器；默认签名扫描器不是生产级病毒库，生产部署应切换 ClamAV 或其他安全引擎。本地文件存储面向单实例部署，后续可经 `FileStorage` 端口替换为对象存储。后续开发以 `contracts/openapi.yaml`、`docs/architecture.md` 和 ADR 为准。
 

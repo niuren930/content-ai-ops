@@ -43,5 +43,10 @@ public final class ApplicationExceptions {
         public StorageFailure(String message) {
             super(message);
         }
+
+        /** 使用中文提示和底层原因创建存储失败异常。 */
+        public StorageFailure(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 }

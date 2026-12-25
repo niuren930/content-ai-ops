@@ -50,6 +50,31 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
         return toDomain(persisted);
     }
 
+    /** 使用乐观锁更新文件安全状态，并返回版本号递增后的领域对象。 */
+    @Override
+    public ContentFile updateSecurityStatus(ContentFile file) {
+        int updated = mapper.updateSecurityStatus(
+                file.workspaceId(), file.id(), file.securityStatus().name(), file.updatedAt(), file.lockVersion());
+        if (updated != 1) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_UPDATE_CONFLICT);
+        }
+        return ContentFile.reconstitute(
+                file.id(),
+                file.workspaceId(),
+                file.originalName(),
+                file.sizeBytes(),
+                file.mimeType(),
+                file.sha256(),
+                file.objectKey(),
+                file.uploadStatus(),
+                file.securityStatus(),
+                file.contentProcessingStatus(),
+                file.storageRevision(),
+                file.createdAt(),
+                file.updatedAt(),
+                file.lockVersion() + 1);
+    }
+
     /** 将领域文件对象转换为持久化实体。 */
     private ContentFileEntity toEntity(ContentFile file) {
         ContentFileEntity entity = new ContentFileEntity();
@@ -65,6 +90,8 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
         entity.setContentProcessingStatus(file.contentProcessingStatus().name());
         entity.setStorageRevision(file.storageRevision());
         entity.setCreatedAt(file.createdAt());
+        entity.setUpdatedAt(file.updatedAt());
+        entity.setLockVersion(file.lockVersion());
         return entity;
     }
 
@@ -82,6 +109,8 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
                 SecurityStatus.valueOf(entity.getSecurityStatus()),
                 ContentProcessingStatus.valueOf(entity.getContentProcessingStatus()),
                 entity.getStorageRevision(),
-                entity.getCreatedAt());
+                entity.getCreatedAt(),
+                entity.getUpdatedAt(),
+                entity.getLockVersion());
     }
 }

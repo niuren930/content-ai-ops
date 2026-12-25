@@ -20,7 +20,7 @@ const file: AssetFile = {
   mimeType: 'application/pdf',
   sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
   uploadStatus: 'UPLOADED',
-  securityStatus: 'NOT_SCANNED',
+  securityStatus: 'CLEAN',
   contentProcessingStatus: 'NOT_STARTED',
   storageRevision: 1,
   createdAt: '2026-01-01T00:00:00Z',
@@ -44,6 +44,10 @@ describe('AssetsPanel', () => {
     expect(wrapper.emitted('selectAsset')?.[0]).toEqual(['asset-1'])
 
     await wrapper.setProps({ selectedAssetId: 'asset-1' })
+    const refreshButton = wrapper.findAll('button').find((button) => button.text() === '刷新状态')
+    await refreshButton?.trigger('click')
+    expect(wrapper.emitted('refreshAssetFiles'))?.toHaveLength(1)
+
     const downloadButton = wrapper.findAll('button').find((button) => button.text() === '下载')
     await downloadButton?.trigger('click')
     expect(wrapper.emitted('downloadAssetFile')?.[0]).toEqual([file])

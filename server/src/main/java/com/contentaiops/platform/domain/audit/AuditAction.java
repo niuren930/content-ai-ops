@@ -37,5 +37,7 @@ public enum AuditAction {
     /** 查询资产关联文件列表。 */
     FILE_LIST,
     /** 下载文件内容。 */
-    FILE_DOWNLOAD
+    FILE_DOWNLOAD,
+    /** 完成文件恶意内容扫描。 */
+    FILE_SECURITY_SCAN
 }

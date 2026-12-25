@@ -11,11 +11,14 @@ import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.port.out.file.AssetFileRepository;
 import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
 import com.contentaiops.platform.application.port.out.file.FileStorage;
+import com.contentaiops.platform.application.port.out.processing.OutboxEventRepository;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.file.AssetFile;
 import com.contentaiops.platform.domain.file.ContentFile;
+import com.contentaiops.platform.domain.file.SecurityStatus;
+import com.contentaiops.platform.domain.processing.OutboxEvent;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import java.io.IOException;
 import java.io.InputStream;
@@ -41,6 +44,7 @@ public class AssetFileApplicationService {
 
     private final ContentFileRepository files;
     private final AssetFileRepository assetFiles;
+    private final OutboxEventRepository outbox;
     private final AssetRepository assets;
     private final FileStorage storage;
     private final WorkspaceAccessService access;
@@ -52,6 +56,7 @@ public class AssetFileApplicationService {
     public AssetFileApplicationService(
             ContentFileRepository files,
             AssetFileRepository assetFiles,
+            OutboxEventRepository outbox,
             AssetRepository assets,
             FileStorage storage,
             WorkspaceAccessService access,
@@ -60,6 +65,7 @@ public class AssetFileApplicationService {
             Clock clock) {
         this.files = files;
         this.assetFiles = assetFiles;
+        this.outbox = outbox;
         this.assets = assets;
         this.storage = storage;
         this.access = access;
@@ -75,7 +81,7 @@ public class AssetFileApplicationService {
         try (InputStream content = command.content()) {
             return uploadWithContent(workspaceId, assetId, command, content, actorId, request);
         } catch (IOException exception) {
-            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_STORAGE_FAILED);
+            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_STORAGE_FAILED, exception);
         }
     }
 
@@ -102,6 +108,7 @@ public class AssetFileApplicationService {
             OffsetDateTime now = OffsetDateTime.now(clock);
             AssetFile attachment = assetFiles.createOrGet(
                     AssetFile.create(context.workspaceId(), assetId, file, context.actorId(), now));
+            outbox.append(OutboxEvent.fileUploaded(context.workspaceId(), file.id(), now));
             audit.recordSuccess(
                     AuditContext.actor(context.workspaceId(), context.actorId(), request),
                     AuditAction.FILE_UPLOAD,
@@ -109,7 +116,7 @@ public class AssetFileApplicationService {
                     file.id());
             return attachment;
         } catch (IOException exception) {
-            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_STORAGE_FAILED);
+            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_STORAGE_FAILED, exception);
         } finally {
             deleteQuietly(temporaryFile);
         }
@@ -136,6 +143,15 @@ public class AssetFileApplicationService {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, request);
         ContentFile file = files.findById(context.workspaceId(), fileId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.FILE_NOT_FOUND));
+        if (file.securityStatus() == SecurityStatus.INFECTED) {
+            throw new ApplicationExceptions.Forbidden(ErrorMessages.FILE_QUARANTINED);
+        }
+        if (file.securityStatus() == SecurityStatus.SCAN_FAILED) {
+            throw new ApplicationExceptions.Forbidden(ErrorMessages.FILE_SCAN_FAILED_BLOCKED);
+        }
+        if (file.securityStatus() != SecurityStatus.CLEAN) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_SECURITY_PENDING);
+        }
         try {
             InputStream content = storage.open(file.objectKey());
             audit.recordReadSuccess(
@@ -145,7 +161,7 @@ public class AssetFileApplicationService {
                     file.id());
             return new DownloadedFile(file, content);
         } catch (IOException exception) {
-            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_CONTENT_UNAVAILABLE);
+            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_CONTENT_UNAVAILABLE, exception);
         }
     }
 

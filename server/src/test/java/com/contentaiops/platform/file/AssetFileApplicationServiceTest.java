@@ -14,6 +14,7 @@ import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.file.AssetFileApplicationService;
 import com.contentaiops.platform.application.file.FileUploadCommand;
 import com.contentaiops.platform.application.file.FileUploadPolicy;
@@ -22,6 +23,7 @@ import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.port.out.file.AssetFileRepository;
 import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
 import com.contentaiops.platform.application.port.out.file.FileStorage;
+import com.contentaiops.platform.application.port.out.processing.OutboxEventRepository;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.Asset;
@@ -32,6 +34,7 @@ import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.file.ContentProcessingStatus;
 import com.contentaiops.platform.domain.file.SecurityStatus;
 import com.contentaiops.platform.domain.file.UploadStatus;
+import com.contentaiops.platform.domain.processing.OutboxEvent;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
@@ -68,6 +71,9 @@ class AssetFileApplicationServiceTest {
     private AssetFileRepository assetFiles;
 
     @Mock
+    private OutboxEventRepository outbox;
+
+    @Mock
     private AssetRepository assets;
 
     @Mock
@@ -100,7 +106,7 @@ class AssetFileApplicationServiceTest {
     @BeforeEach
     void createService() {
         service = new AssetFileApplicationService(
-                files, assetFiles, assets, storage, access, audit, new FileUploadPolicy(1024), CLOCK);
+                files, assetFiles, outbox, assets, storage, access, audit, new FileUploadPolicy(1024), CLOCK);
     }
 
     @Test
@@ -131,6 +137,7 @@ class AssetFileApplicationServiceTest {
         assertEquals(workspaceId, uploaded.workspaceId());
         assertEquals(assetId, uploaded.assetId());
         verify(storage).put(anyString(), any(Path.class));
+        verify(outbox).append(any(OutboxEvent.class));
         verify(audit)
                 .recordSuccess(
                         AuditContext.actor(workspaceId, actorId, REQUEST),
@@ -275,6 +282,60 @@ class AssetFileApplicationServiceTest {
                         existing.id());
     }
 
+    @Test
+    void downloadRejectsInfectedFile() throws Exception {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, REQUEST))
+                .thenReturn(workspaceContext);
+        ContentFile infected = ContentFile.reconstitute(
+                UUID.randomUUID(),
+                workspaceId,
+                "infected.txt",
+                5,
+                "text/plain",
+                SHA256,
+                "workspaces/" + workspaceId + "/objects/infected.bin",
+                UploadStatus.UPLOADED,
+                SecurityStatus.INFECTED,
+                ContentProcessingStatus.NOT_STARTED,
+                1,
+                OffsetDateTime.now(CLOCK));
+        when(files.findById(workspaceId, infected.id())).thenReturn(Optional.of(infected));
+
+        ApplicationExceptions.Forbidden exception = assertThrows(
+                ApplicationExceptions.Forbidden.class,
+                () -> service.download(workspaceId, infected.id(), actorId, REQUEST));
+
+        assertEquals(ErrorMessages.FILE_QUARANTINED, exception.getMessage());
+        verify(storage, never()).open(anyString());
+    }
+
+    @Test
+    void downloadRejectsFileThatHasNotPassedSecurityScan() throws Exception {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, REQUEST))
+                .thenReturn(workspaceContext);
+        ContentFile pending = ContentFile.reconstitute(
+                UUID.randomUUID(),
+                workspaceId,
+                "pending.txt",
+                5,
+                "text/plain",
+                SHA256,
+                "workspaces/" + workspaceId + "/objects/pending.bin",
+                UploadStatus.UPLOADED,
+                SecurityStatus.SCANNING,
+                ContentProcessingStatus.NOT_STARTED,
+                1,
+                OffsetDateTime.now(CLOCK));
+        when(files.findById(workspaceId, pending.id())).thenReturn(Optional.of(pending));
+
+        ApplicationExceptions.Conflict exception = assertThrows(
+                ApplicationExceptions.Conflict.class,
+                () -> service.download(workspaceId, pending.id(), actorId, REQUEST));
+
+        assertEquals(ErrorMessages.FILE_SECURITY_PENDING, exception.getMessage());
+        verify(storage, never()).open(anyString());
+    }
+
     private ContentFile seededFile() {
         return ContentFile.reconstitute(
                 UUID.randomUUID(),
@@ -285,7 +346,7 @@ class AssetFileApplicationServiceTest {
                 SHA256,
                 "workspaces/" + workspaceId + "/objects/lesson.bin",
                 UploadStatus.UPLOADED,
-                SecurityStatus.NOT_SCANNED,
+                SecurityStatus.CLEAN,
                 ContentProcessingStatus.NOT_STARTED,
                 1,
                 OffsetDateTime.now(CLOCK));

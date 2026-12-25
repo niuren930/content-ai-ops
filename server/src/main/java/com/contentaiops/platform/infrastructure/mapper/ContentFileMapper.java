@@ -7,6 +7,7 @@ import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
@@ -14,7 +15,8 @@ public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
     @Select(
             """
             SELECT id, workspace_id, original_name, size_bytes, mime_type, sha256, object_key,
-                   upload_status, security_status, content_processing_status, storage_revision, created_at
+                   upload_status, security_status, content_processing_status, storage_revision,
+                   created_at, updated_at, lock_version
             FROM file_object
             WHERE workspace_id = #{workspaceId} AND id = #{fileId}
             """)
@@ -24,7 +26,8 @@ public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
     @Select(
             """
             SELECT id, workspace_id, original_name, size_bytes, mime_type, sha256, object_key,
-                   upload_status, security_status, content_processing_status, storage_revision, created_at
+                   upload_status, security_status, content_processing_status, storage_revision,
+                   created_at, updated_at, lock_version
             FROM file_object
             WHERE workspace_id = #{workspaceId}
               AND sha256 = #{sha256}
@@ -41,12 +44,32 @@ public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
             """
             INSERT INTO file_object (
                 id, workspace_id, original_name, size_bytes, mime_type, sha256, object_key,
-                upload_status, security_status, content_processing_status, storage_revision, created_at
+                upload_status, security_status, content_processing_status, storage_revision,
+                created_at, updated_at, lock_version
             ) VALUES (
                 #{id}, #{workspaceId}, #{originalName}, #{sizeBytes}, #{mimeType}, #{sha256}, #{objectKey},
-                #{uploadStatus}, #{securityStatus}, #{contentProcessingStatus}, #{storageRevision}, #{createdAt}
+                #{uploadStatus}, #{securityStatus}, #{contentProcessingStatus}, #{storageRevision},
+                #{createdAt}, #{updatedAt}, #{lockVersion}
             )
             ON CONFLICT (workspace_id, sha256, storage_revision) DO NOTHING
             """)
     int insertIgnoreConflict(ContentFileEntity entity);
+
+    /** 使用工作空间、文件 ID 与乐观锁版本号更新安全状态。 */
+    @Update(
+            """
+            UPDATE file_object
+            SET security_status = #{securityStatus},
+                updated_at = #{updatedAt},
+                lock_version = lock_version + 1
+            WHERE workspace_id = #{workspaceId}
+              AND id = #{id}
+              AND lock_version = #{lockVersion}
+            """)
+    int updateSecurityStatus(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("id") UUID id,
+            @Param("securityStatus") String securityStatus,
+            @Param("updatedAt") java.time.OffsetDateTime updatedAt,
+            @Param("lockVersion") long lockVersion);
 }

@@ -25,6 +25,9 @@ Application use cases receive `RequestMetadata` explicitly. `WorkspaceAccessServ
 - File uploads stream through a bounded temporary file, compute SHA-256 while copying, and persist one file object per `(workspace_id, sha256, storage_revision)`.
 - File content is written through the outbound `FileStorage` port before the database unique-key race is resolved. Candidate objects use unique keys and register transaction-rollback cleanup, so losing or rolled-back uploads cannot remove a committed object.
 - Asset-to-file links are stored separately in `asset_file`; composite workspace foreign keys prevent cross-tenant relationships at the database boundary.
+- File upload transactions append `outbox_event` rows instead of performing scans inline. A relay transaction claims events with `SKIP LOCKED` and idempotently creates `file_processing_task` rows keyed by workspace, file and task type.
+- Task claim and result commit use separate short transactions; content scanning runs outside database transactions. Expired processing leases are reclaimable, failed tasks back off and stop after their configured attempt limit.
+- Security transitions use optimistic locking on `file_object`; only `CLEAN` files may be downloaded. Pending scans return a state conflict, while `INFECTED` and terminal `SCAN_FAILED` files are rejected before storage content is opened.
 
 ## HTTP conventions
 

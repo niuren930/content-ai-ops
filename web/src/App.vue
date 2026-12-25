@@ -29,6 +29,7 @@ const {
   createWorkspace,
   createAsset,
   selectAsset,
+  refreshAssetFiles,
   uploadAssetFile,
   loadMoreAssetFiles,
   downloadAssetFile,
@@ -78,6 +79,7 @@ onMounted(() => {
     @create-workspace="createWorkspace"
     @create-asset="createAsset"
     @select-asset="selectAsset"
+    @refresh-asset-files="refreshAssetFiles"
     @upload-asset-file="uploadAssetFile"
     @load-more-asset-files="loadMoreAssetFiles"
     @download-asset-file="downloadAssetFile"

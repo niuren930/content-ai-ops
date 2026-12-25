@@ -18,4 +18,7 @@ public interface ContentFileRepository {
 
     /** 幂等写入文件对象；并发摘要冲突时返回已经存在的记录。 */
     ContentFile createOrGet(ContentFile file);
+
+    /** 使用乐观锁更新文件安全状态与更新时间。 */
+    ContentFile updateSecurityStatus(ContentFile file);
 }

@@ -20,6 +20,18 @@ content-ai-ops:
   storage:
     root: ${CONTENT_AI_OPS_STORAGE_ROOT:./data/files}
     max-file-size: ${CONTENT_AI_OPS_MAX_FILE_SIZE:25MB}
+  processing:
+    scheduling-enabled: ${CONTENT_AI_OPS_PROCESSING_ENABLED:true}
+    poll-interval-ms: ${CONTENT_AI_OPS_PROCESSING_POLL_INTERVAL_MS:1000}
+    task-lease-seconds: ${CONTENT_AI_OPS_TASK_LEASE_SECONDS:300}
+    outbox-max-attempts: ${CONTENT_AI_OPS_OUTBOX_MAX_ATTEMPTS:5}
+    task-max-attempts: ${CONTENT_AI_OPS_TASK_MAX_ATTEMPTS:3}
+  security:
+    scanner: ${CONTENT_AI_OPS_MALWARE_SCANNER:signature}
+    clamav:
+      host: ${CONTENT_AI_OPS_CLAMAV_HOST:localhost}
+      port: ${CONTENT_AI_OPS_CLAMAV_PORT:3310}
+      timeout-ms: ${CONTENT_AI_OPS_CLAMAV_TIMEOUT_MS:5000}
 mybatis-plus:
   type-handlers-package: com.contentaiops.platform.infrastructure.persistence.typehandler
   configuration:

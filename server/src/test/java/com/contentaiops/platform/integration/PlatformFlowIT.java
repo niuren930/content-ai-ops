@@ -13,6 +13,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
+import com.contentaiops.platform.application.port.out.security.MalwareScanResult;
+import com.contentaiops.platform.application.port.out.security.MalwareScanner;
+import com.contentaiops.platform.application.port.out.security.MalwareVerdict;
+import com.contentaiops.platform.application.processing.FileProcessingCoordinator;
 import com.contentaiops.platform.domain.asset.Asset;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,6 +28,7 @@ import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
@@ -31,6 +36,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -45,6 +54,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @SpringBootTest
 @AutoConfigureMockMvc
 @Testcontainers
+@Import(PlatformFlowIT.ScannerConfig.class)
 class PlatformFlowIT {
     private static final Path STORAGE_ROOT = createStorageRoot();
 
@@ -57,6 +67,7 @@ class PlatformFlowIT {
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("content-ai-ops.storage.root", () -> STORAGE_ROOT.toString());
+        registry.add("content-ai-ops.processing.scheduling-enabled", () -> "false");
     }
 
     @Autowired
@@ -70,6 +81,9 @@ class PlatformFlowIT {
 
     @Autowired
     private AssetRepository assets;
+
+    @Autowired
+    private FileProcessingCoordinator processing;
 
     @Autowired
     private Clock clock;
@@ -100,7 +114,7 @@ class PlatformFlowIT {
         Boolean validated = jdbcTemplate.queryForObject(
                 "SELECT convalidated FROM pg_constraint WHERE conname = 'asset_status_check'", Boolean.class);
 
-        assertThat(applied).isGreaterThanOrEqualTo(5);
+        assertThat(applied).isGreaterThanOrEqualTo(6);
         assertThat(flyway.info().pending()).isEmpty();
         assertThat(validated).isTrue();
 
@@ -274,13 +288,15 @@ class PlatformFlowIT {
         Integer storedObjects = jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM file_object WHERE workspace_id = ?", Integer.class, UUID.fromString(workspaceId));
         assertThat(storedObjects).isEqualTo(1);
+        processing.runBatch(100);
 
         mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets/{assetId}/files", workspaceId, firstAssetId)
                         .header("satoken", token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items.length()").value(1))
                 .andExpect(jsonPath("$.data.items[0].fileId").value(fileId))
-                .andExpect(jsonPath("$.data.items[0].originalName").value("lesson.txt"));
+                .andExpect(jsonPath("$.data.items[0].originalName").value("lesson.txt"))
+                .andExpect(jsonPath("$.data.items[0].securityStatus").value("CLEAN"));
 
         MvcResult download = mockMvc.perform(
                         get("/api/v1/workspaces/{workspaceId}/files/{fileId}/content", workspaceId, fileId)
@@ -341,6 +357,203 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.detail").value(ErrorMessages.FILE_REQUIRED));
     }
 
+    @Test
+    void uploadedFilesAreScannedAsynchronouslyAndInfectedFilesAreQuarantined() throws Exception {
+        String token = registerAndLogin("scanner");
+        String workspaceId = createWorkspace(token, "Scanner workspace");
+        String cleanAssetId = createAsset(token, workspaceId, "Clean lesson");
+        String infectedAssetId = createAsset(token, workspaceId, "Infected lesson");
+        byte[] cleanContent = "safe lesson".getBytes(StandardCharsets.UTF_8);
+        byte[] infectedContent = "SIMULATED_MALWARE_PAYLOAD".getBytes(StandardCharsets.UTF_8);
+
+        MvcResult cleanUpload = uploadFile(token, workspaceId, cleanAssetId, "safe.txt", "text/plain", cleanContent)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.securityStatus").value("NOT_SCANNED"))
+                .andReturn();
+        String cleanFileId = dataValue(cleanUpload, "fileId");
+        MvcResult infectedUpload = uploadFile(
+                        token, workspaceId, infectedAssetId, "eicar.txt", "text/plain", infectedContent)
+                .andExpect(status().isCreated())
+                .andReturn();
+        String infectedFileId = dataValue(infectedUpload, "fileId");
+
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/files/{fileId}/content", workspaceId, cleanFileId)
+                        .header("satoken", token))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value(ErrorMessages.FILE_SECURITY_PENDING));
+
+        assertThat(processing.runBatch(100)).isGreaterThanOrEqualTo(2);
+
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets/{assetId}/files", workspaceId, cleanAssetId)
+                        .header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].securityStatus").value("CLEAN"));
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets/{assetId}/files", workspaceId, infectedAssetId)
+                        .header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].securityStatus").value("INFECTED"));
+
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/files/{fileId}/content", workspaceId, cleanFileId)
+                        .header("satoken", token))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/files/{fileId}/content", workspaceId, infectedFileId)
+                        .header("satoken", token))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.detail").value(ErrorMessages.FILE_QUARANTINED));
+
+        Integer completedTasks = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM file_processing_task WHERE workspace_id = ? AND status = 'COMPLETED'",
+                Integer.class,
+                UUID.fromString(workspaceId));
+        Integer publishedEvents = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM outbox_event WHERE workspace_id = ? AND status = 'PUBLISHED'",
+                Integer.class,
+                UUID.fromString(workspaceId));
+        assertThat(completedTasks).isEqualTo(2);
+        assertThat(publishedEvents).isEqualTo(2);
+
+        MvcResult auditResult = mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/audit", workspaceId)
+                        .header("satoken", token)
+                        .param("page", "0")
+                        .param("size", "100"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode events = objectMapper
+                .readTree(auditResult.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data")
+                .path("items");
+        assertThat(events.findValuesAsText("action")).contains("FILE_SECURITY_SCAN");
+    }
+
+    @Test
+    void failedScanTaskIsResetByNewUploadEvent() throws Exception {
+        String token = registerAndLogin("scan-retry");
+        String workspaceId = createWorkspace(token, "Scan retry workspace");
+        String assetId = createAsset(token, workspaceId, "Retry lesson");
+        byte[] content = "retryable content".getBytes(StandardCharsets.UTF_8);
+
+        MvcResult firstUpload = uploadFile(token, workspaceId, assetId, "retry.txt", "text/plain", content)
+                .andExpect(status().isCreated())
+                .andReturn();
+        String fileId = dataValue(firstUpload, "fileId");
+        processing.runBatch(100);
+
+        jdbcTemplate.update(
+                """
+                UPDATE file_processing_task
+                SET status = 'FAILED', attempts = max_attempts, last_error = 'simulated failure',
+                    finished_at = now(), updated_at = now()
+                WHERE workspace_id = ? AND file_object_id = ?
+                """,
+                UUID.fromString(workspaceId),
+                UUID.fromString(fileId));
+        jdbcTemplate.update(
+                """
+                UPDATE file_object
+                SET security_status = 'SCAN_FAILED', updated_at = now()
+                WHERE workspace_id = ? AND id = ?
+                """,
+                UUID.fromString(workspaceId),
+                UUID.fromString(fileId));
+
+        uploadFile(token, workspaceId, assetId, "retry-again.txt", "text/plain", content)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.fileId").value(fileId));
+        processing.runBatch(100);
+
+        String taskStatus = jdbcTemplate.queryForObject(
+                "SELECT status FROM file_processing_task WHERE workspace_id = ? AND file_object_id = ?",
+                String.class,
+                UUID.fromString(workspaceId),
+                UUID.fromString(fileId));
+        Integer attempts = jdbcTemplate.queryForObject(
+                "SELECT attempts FROM file_processing_task WHERE workspace_id = ? AND file_object_id = ?",
+                Integer.class,
+                UUID.fromString(workspaceId),
+                UUID.fromString(fileId));
+        String securityStatus = jdbcTemplate.queryForObject(
+                "SELECT security_status FROM file_object WHERE workspace_id = ? AND id = ?",
+                String.class,
+                UUID.fromString(workspaceId),
+                UUID.fromString(fileId));
+
+        assertThat(taskStatus).isEqualTo("COMPLETED");
+        assertThat(attempts).isEqualTo(1);
+        assertThat(securityStatus).isEqualTo("CLEAN");
+    }
+
+    @Test
+    void outboxFailurePersistsAttemptAndBackoff() throws Exception {
+        String token = registerAndLogin("outbox-retry");
+        String workspaceId = createWorkspace(token, "Outbox retry workspace");
+        UUID eventId = UUID.randomUUID();
+        jdbcTemplate.update(
+                """
+                INSERT INTO outbox_event (
+                    id, workspace_id, aggregate_type, aggregate_id, event_type, payload,
+                    status, attempts, available_at, created_at
+                ) VALUES (?, ?, 'Unsupported', ?, 'UNKNOWN_EVENT', '{}'::jsonb, 'PENDING', 0, now(), now())
+                """,
+                eventId,
+                UUID.fromString(workspaceId),
+                UUID.randomUUID());
+
+        processing.runBatch(100);
+
+        Map<String, Object> row =
+                jdbcTemplate.queryForMap("SELECT status, attempts, last_error FROM outbox_event WHERE id = ?", eventId);
+        assertThat(row.get("status")).isEqualTo("PENDING");
+        assertThat(((Number) row.get("attempts")).intValue()).isEqualTo(1);
+        assertThat(row.get("last_error")).asString().contains("不支持的 Outbox 事件类型");
+    }
+
+    @Test
+    void expiredExhaustedTaskIsFailedInsteadOfReclaimed() throws Exception {
+        String token = registerAndLogin("lease-expired");
+        String workspaceId = createWorkspace(token, "Lease workspace");
+        String assetId = createAsset(token, workspaceId, "Lease lesson");
+        MvcResult upload = uploadFile(
+                        token,
+                        workspaceId,
+                        assetId,
+                        "lease.txt",
+                        "text/plain",
+                        "lease content".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String fileId = dataValue(upload, "fileId");
+        processing.runBatch(100);
+
+        jdbcTemplate.update(
+                """
+                UPDATE file_processing_task
+                SET status = 'PROCESSING', attempts = max_attempts, started_at = now() - interval '10 minutes',
+                    finished_at = NULL, last_error = NULL, updated_at = now()
+                WHERE workspace_id = ? AND file_object_id = ?
+                """,
+                UUID.fromString(workspaceId),
+                UUID.fromString(fileId));
+        jdbcTemplate.update(
+                "UPDATE file_object SET security_status = 'SCANNING' WHERE workspace_id = ? AND id = ?",
+                UUID.fromString(workspaceId),
+                UUID.fromString(fileId));
+
+        processing.runBatch(100);
+
+        String taskStatus = jdbcTemplate.queryForObject(
+                "SELECT status FROM file_processing_task WHERE workspace_id = ? AND file_object_id = ?",
+                String.class,
+                UUID.fromString(workspaceId),
+                UUID.fromString(fileId));
+        String securityStatus = jdbcTemplate.queryForObject(
+                "SELECT security_status FROM file_object WHERE workspace_id = ? AND id = ?",
+                String.class,
+                UUID.fromString(workspaceId),
+                UUID.fromString(fileId));
+        assertThat(taskStatus).isEqualTo("FAILED");
+        assertThat(securityStatus).isEqualTo("SCAN_FAILED");
+    }
+
     private org.springframework.test.web.servlet.ResultActions uploadFile(
             String token, String workspaceId, String assetId, String originalName, String contentType, byte[] content)
             throws Exception {
@@ -367,6 +580,22 @@ class PlatformFlowIT {
                 .path("data")
                 .path(field)
                 .asText();
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class ScannerConfig {
+        /** 集成测试使用无害标记模拟感染内容，避免宿主杀毒软件锁定 EICAR 临时文件。 */
+        @Bean
+        @Primary
+        MalwareScanner integrationMalwareScanner() {
+            return input -> {
+                String content = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+                if (content.contains("SIMULATED_MALWARE_PAYLOAD")) {
+                    return new MalwareScanResult(MalwareVerdict.INFECTED, "integration-test", "模拟感染内容");
+                }
+                return new MalwareScanResult(MalwareVerdict.CLEAN, "integration-test", "未发现模拟感染内容");
+            };
+        }
     }
 
     private static Path createStorageRoot() {

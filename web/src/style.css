@@ -62,6 +62,7 @@ th, td { padding: 13px 16px; border-bottom: 1px solid #edf0f2; text-align: left;
 th { color: #6b7280; background: #fafbfc; font-size: 12px; font-weight: 700; }
 .status-tag { display: inline-block; padding: 3px 8px; border-radius: 999px; color: #176448; background: #e7f6ef; font-size: 12px; font-weight: 700; }
 .status-tag.danger { color: #b42318; background: #fdeceb; }
+.status-tag.pending { color: #8a5a14; background: #fff7e8; }
 .empty { padding: 34px 16px; color: #9aa4af; text-align: center; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #6b7280; font-size: 12px; }
 .page-notice { margin-bottom: 18px; }

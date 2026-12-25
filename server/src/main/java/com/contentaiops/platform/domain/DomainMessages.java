@@ -32,6 +32,9 @@ public final class DomainMessages {
     /** 存储修订号非法提示。 */
     public static final String FILE_STORAGE_REVISION_INVALID = "文件存储修订号必须大于 0";
 
+    /** 文件安全状态流转非法提示。 */
+    public static final String FILE_SECURITY_TRANSITION_INVALID = "文件当前安全状态不允许执行目标操作";
+
     /** 未知工作空间角色提示前缀。 */
     public static final String UNKNOWN_WORKSPACE_ROLE_PREFIX = "未知的工作空间角色：";
 

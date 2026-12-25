@@ -14,6 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'createAsset', title: string): void
   (event: 'selectAsset', assetId: string): void
+  (event: 'refreshAssetFiles'): void
   (event: 'uploadAssetFile', assetId: string, file: File): void
   (event: 'loadMoreAssetFiles'): void
   (event: 'downloadAssetFile', file: AssetFile): void
@@ -54,6 +55,20 @@ function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/** 为安全状态选择区分风险、完成与处理中状态的标签样式。 */
+function securityTagClass(status: AssetFile['securityStatus']) {
+  if (status === 'INFECTED' || status === 'SCAN_FAILED') return 'danger'
+  if (status === 'CLEAN') return ''
+  return 'pending'
+}
+
+/** 根据安全状态决定下载按钮文案。 */
+function downloadLabel(status: AssetFile['securityStatus']) {
+  if (status === 'CLEAN') return '下载'
+  if (status === 'INFECTED' || status === 'SCAN_FAILED') return '不可下载'
+  return '待扫描'
 }
 </script>
 
@@ -123,34 +138,49 @@ function formatBytes(bytes: number) {
           >
             {{ props.fileBusy ? '处理中…' : '上传文件' }}
           </button>
+          <button
+            class="secondary"
+            type="button"
+            :disabled="props.fileBusy"
+            @click="emit('refreshAssetFiles')"
+          >
+            刷新状态
+          </button>
         </div>
       </div>
 
       <div v-if="selectedAsset" class="file-table">
         <table>
           <thead>
-            <tr><th>文件名</th><th>大小</th><th>类型</th><th>处理状态</th><th>关联时间</th><th>操作</th></tr>
+            <tr>
+              <th>文件名</th><th>大小</th><th>类型</th><th>安全状态</th><th>处理状态</th><th>关联时间</th><th>操作</th>
+            </tr>
           </thead>
           <tbody>
             <tr v-for="file in props.assetFiles" :key="file.fileId">
               <td>{{ file.originalName }}</td>
               <td>{{ formatBytes(file.sizeBytes) }}</td>
               <td class="mono">{{ file.mimeType }}</td>
+              <td>
+                <span class="status-tag" :class="securityTagClass(file.securityStatus)">
+                  {{ file.securityStatus }}
+                </span>
+              </td>
               <td><span class="status-tag">{{ file.contentProcessingStatus }}</span></td>
               <td>{{ new Date(file.createdAt).toLocaleString() }}</td>
               <td>
                 <button
                   class="secondary"
                   type="button"
-                  :disabled="props.fileBusy"
+                  :disabled="props.fileBusy || file.securityStatus !== 'CLEAN'"
                   @click="emit('downloadAssetFile', file)"
                 >
-                  下载
+                  {{ downloadLabel(file.securityStatus) }}
                 </button>
               </td>
             </tr>
             <tr v-if="props.assetFiles.length === 0">
-              <td colspan="6" class="empty">该资产尚未上传文件</td>
+              <td colspan="7" class="empty">该资产尚未上传文件</td>
             </tr>
           </tbody>
         </table>

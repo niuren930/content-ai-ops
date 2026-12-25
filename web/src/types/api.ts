@@ -84,7 +84,7 @@ export interface AssetFile {
   mimeType: string
   sha256: string
   uploadStatus: 'UPLOADED'
-  securityStatus: 'NOT_SCANNED' | 'CLEAN' | 'INFECTED'
+  securityStatus: 'NOT_SCANNED' | 'SCANNING' | 'CLEAN' | 'INFECTED' | 'SCAN_FAILED'
   contentProcessingStatus: 'NOT_STARTED' | 'PROCESSING' | 'COMPLETED' | 'FAILED'
   storageRevision: number
   createdAt: string

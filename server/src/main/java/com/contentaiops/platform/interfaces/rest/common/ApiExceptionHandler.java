@@ -74,6 +74,7 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ApplicationExceptions.StorageFailure.class)
     public ResponseEntity<ApiError> handleStorageFailure(
             ApplicationExceptions.StorageFailure exception, HttpServletRequest request) {
+        log.error("文件存储操作失败 requestId={} path={}", RequestContext.requestId(), request.getRequestURI(), exception);
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "FILE_STORAGE_ERROR", exception.getMessage(), request);
     }
 
