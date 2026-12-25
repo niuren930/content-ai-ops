@@ -8,18 +8,28 @@ import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
+/** MyBatis-Plus 工作空间成员持久化实体，对应 membership 表。 */
 @TableName("membership")
 public class MembershipEntity {
+    /** 主键。 */
     @TableId(type = IdType.ASSIGN_UUID)
     private UUID id;
+    /** 所属工作空间 ID。 */
     private UUID workspaceId;
+    /** 成员用户账户 ID。 */
     private UUID userId;
+    /** 成员主体标识，当前写入用户 ID 字符串。 */
     private String subject;
+    /** 角色代码：OWNER/ADMIN/OPERATOR/PRODUCER/REVIEWER/VIEWER。 */
     private String roleCode;
+    /** 成员状态，ACTIVE 表示有效成员。 */
     private String status;
+    /** 创建时间。 */
     private OffsetDateTime createdAt;
+    /** 成员登录名（非表字段，由成员查询关联 user_account 表填充）。 */
     @TableField(exist = false)
     private String username;
+    /** 成员展示名称（非表字段，由成员查询关联 user_account 表填充）。 */
     @TableField(exist = false)
     private String displayName;
 

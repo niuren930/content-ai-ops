@@ -7,16 +7,25 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
+/** MyBatis-Plus 工作空间持久化实体，对应 workspace 表。 */
 @TableName("workspace")
 public class WorkspaceEntity {
+    /** 主键。 */
     @TableId(type = IdType.ASSIGN_UUID)
     private UUID id;
+    /** 工作空间名称。 */
     private String name;
+    /** 默认时区（IANA 时区名，如 Asia/Shanghai）。 */
     private String timezone;
+    /** 创建时间。 */
     private OffsetDateTime createdAt;
+    /** 创建人标识（通常为用户 ID 字符串）。 */
     private String createdBy;
+    /** 最近更新时间。 */
     private OffsetDateTime updatedAt;
+    /** 最近更新人标识（通常为用户 ID 字符串）。 */
     private String updatedBy;
+    /** 乐观锁版本号，用于并发更新控制。 */
     private Long lockVersion;
 
     public UUID getId() { return id; }

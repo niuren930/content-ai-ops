@@ -7,15 +7,23 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
+/** MyBatis-Plus 用户账户持久化实体，对应 user_account 表。 */
 @TableName("user_account")
 public class UserAccountEntity {
+    /** 主键。 */
     @TableId(type = IdType.ASSIGN_UUID)
     private UUID id;
+    /** 登录名，全局唯一。 */
     private String username;
+    /** 密码摘要，不保存明文密码。 */
     private String passwordHash;
+    /** 展示名称。 */
     private String displayName;
+    /** 账户状态，ACTIVE 表示可登录。 */
     private String status;
+    /** 创建时间。 */
     private OffsetDateTime createdAt;
+    /** 最近更新时间。 */
     private OffsetDateTime updatedAt;
 
     public UUID getId() { return id; }
