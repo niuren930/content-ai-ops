@@ -26,3 +26,12 @@ info:
     name: content-ai-ops-api
     version: ${APP_VERSION:0.1.0-SNAPSHOT}
 
+sa-token:
+  token-name: satoken
+  timeout: 86400
+  active-timeout: -1
+  is-concurrent: true
+  is-share: false
+  token-style: uuid
+  is-log: false
+

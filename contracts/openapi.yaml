@@ -2,11 +2,12 @@ openapi: 3.1.0
 info:
   title: Content AI Ops API
   version: 0.1.0
-  description: D0 foundation contract for the Content AI Ops platform.
+  description: D1 identity, workspace isolation, asset scope and audit contract.
 servers:
   - url: http://localhost:8080
 tags:
   - name: system
+  - name: auth
   - name: workspaces
   - name: assets
   - name: uploads
@@ -20,10 +21,58 @@ paths:
           description: Service health
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/HealthResponse'
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+  /api/v1/auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Login session
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+  /api/v1/auth/logout:
+    post:
+      security: [{ SaToken: [] }]
+      tags: [auth]
+      operationId: logout
+      responses:
+        '200': { description: Logged out }
+  /api/v1/auth/me:
+    get:
+      security: [{ SaToken: [] }]
+      tags: [auth]
+      operationId: currentUser
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
   /api/v1/workspaces:
     get:
+      security: [{ SaToken: [] }]
       tags: [workspaces]
       operationId: listWorkspaces
       responses:
@@ -33,43 +82,122 @@ paths:
             application/json:
               schema:
                 type: array
-                items:
-                  $ref: '#/components/schemas/Workspace'
+                items: { $ref: '#/components/schemas/Workspace' }
     post:
+      security: [{ SaToken: [] }]
       tags: [workspaces]
       operationId: createWorkspace
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              $ref: '#/components/schemas/CreateWorkspaceRequest'
+            schema: { $ref: '#/components/schemas/CreateWorkspaceRequest' }
       responses:
         '201':
           description: Workspace created
           content:
             application/json:
+              schema: { $ref: '#/components/schemas/Workspace' }
+  /api/v1/workspaces/{workspaceId}/members:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      security: [{ SaToken: [] }]
+      tags: [workspaces]
+      operationId: listMembers
+      responses:
+        '200':
+          description: Workspace members
+          content:
+            application/json:
               schema:
-                $ref: '#/components/schemas/Workspace'
-        '400':
-          $ref: '#/components/responses/BadRequest'
+                type: array
+                items: { $ref: '#/components/schemas/Membership' }
+    post:
+      security: [{ SaToken: [] }]
+      tags: [workspaces]
+      operationId: addMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AddMemberRequest' }
+      responses:
+        '201':
+          description: Member added
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Membership' }
+  /api/v1/workspaces/{workspaceId}/audit:
+    get:
+      security: [{ SaToken: [] }]
+      tags: [workspaces]
+      operationId: listAuditEvents
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 200 }
+      responses:
+        '200':
+          description: Workspace audit events
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AuditEvent' }
   /api/v1/assets:
     get:
+      security: [{ SaToken: [] }]
       tags: [assets]
       operationId: listAssets
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
       responses:
         '200':
-          description: Asset list placeholder for the D0 contract
+          description: Workspace-scoped asset list
           content:
             application/json:
               schema:
                 type: array
-                items:
-                  $ref: '#/components/schemas/Asset'
+                items: { $ref: '#/components/schemas/Asset' }
+    post:
+      security: [{ SaToken: [] }]
+      tags: [assets]
+      operationId: createAsset
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateAssetRequest' }
+      responses:
+        '201':
+          description: Asset created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Asset' }
+  /api/v1/assets/{assetId}:
+    get:
+      security: [{ SaToken: [] }]
+      tags: [assets]
+      operationId: getAsset
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - name: assetId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Asset
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Asset' }
   /api/v1/file-uploads:
     post:
+      security: [{ SaToken: [] }]
       tags: [uploads]
       operationId: createFileUpload
       parameters:
@@ -82,37 +210,31 @@ paths:
               type: object
               required: [file]
               properties:
-                file:
-                  type: string
-                  format: binary
-                batchId:
-                  type: string
-                  format: uuid
+                file: { type: string, format: binary }
+                batchId: { type: string, format: uuid }
       responses:
         '202':
           description: Upload accepted
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/UploadJob'
-        '400':
-          $ref: '#/components/responses/BadRequest'
+              schema: { $ref: '#/components/schemas/UploadJob' }
 components:
+  securitySchemes:
+    SaToken:
+      type: apiKey
+      in: header
+      name: satoken
   parameters:
     WorkspaceId:
       name: X-Workspace-Id
       in: header
       required: true
-      schema:
-        type: string
-        format: uuid
-  responses:
-    BadRequest:
-      description: Invalid request
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ProblemDetail'
+      schema: { type: string, format: uuid }
+    WorkspacePathId:
+      name: workspaceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
   schemas:
     HealthResponse:
       type: object
@@ -122,6 +244,33 @@ components:
         status: { type: string, enum: [UP] }
         version: { type: string, example: 0.1.0-SNAPSHOT }
         timestamp: { type: string, format: date-time }
+    User:
+      type: object
+      required: [id, username, displayName, status]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        displayName: { type: string }
+        status: { type: string, enum: [ACTIVE, DISABLED] }
+    RegisterRequest:
+      type: object
+      required: [username, password, displayName]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 160 }
+        password: { type: string, format: password, minLength: 8, maxLength: 128 }
+        displayName: { type: string, minLength: 1, maxLength: 160 }
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string }
+        password: { type: string, format: password }
+    LoginResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token: { type: string }
+        user: { $ref: '#/components/schemas/User' }
     Workspace:
       type: object
       required: [id, name, timezone]
@@ -135,6 +284,22 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 160 }
         timezone: { type: string, example: Asia/Shanghai }
+    Membership:
+      type: object
+      required: [workspaceId, userId, username, displayName, roleCode, status]
+      properties:
+        workspaceId: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        username: { type: string }
+        displayName: { type: string }
+        roleCode: { type: string }
+        status: { type: string }
+    AddMemberRequest:
+      type: object
+      required: [username, role]
+      properties:
+        username: { type: string }
+        role: { type: string }
     Asset:
       type: object
       required: [id, workspaceId, title, status]
@@ -143,21 +308,28 @@ components:
         workspaceId: { type: string, format: uuid }
         title: { type: string }
         status: { type: string, enum: [DRAFT, PUBLISHED, WITHDRAWN] }
+        createdAt: { type: string, format: date-time }
+    CreateAssetRequest:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 512 }
+    AuditEvent:
+      type: object
+      required: [id, action, outcome, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        action: { type: string }
+        outcome: { type: string, enum: [SUCCESS, DENIED] }
+        subject: { type: string }
+        objectType: { type: string }
+        createdAt: { type: string, format: date-time }
+        requestId: { type: string }
     UploadJob:
       type: object
       required: [id, status]
       properties:
         id: { type: string, format: uuid }
-        status: { type: string, enum: [QUEUED, UPLOADING, CHECKING, READY_FOR_CONFIRM, FAILED, QUARANTINED] }
+        status: { type: string }
         fileName: { type: string }
         sha256: { type: string }
-    ProblemDetail:
-      type: object
-      required: [type, title, status, requestId]
-      properties:
-        type: { type: string, format: uri-reference }
-        title: { type: string }
-        status: { type: integer }
-        detail: { type: string }
-        requestId: { type: string }
-

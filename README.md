@@ -1,6 +1,6 @@
 # Content AI Ops
 
-开源内容资产 AI 运营平台。D0 阶段提供项目骨架、Docker Compose、基础 API 契约、CI 基线和测试库重置脚本。
+开源内容资产 AI 运营平台。当前已完成 D0 基础骨架和 D1 身份、工作空间、权限隔离、资产边界与审计基线。
 
 ## D0 已包含
 
@@ -11,6 +11,7 @@
 - `docker-compose.yml`：PostgreSQL、API 和 Web 本地环境；
 - `.github/workflows/ci.yml`：后端测试、前端构建和 Compose 配置检查；
 - `scripts/reset-test-db.ps1` / `scripts/reset-test-db.sh`：测试库重置和迁移入口。
+- D1：Sa-Token 登录、注册、工作空间、成员角色、资产空间隔离和审计记录。
 
 ## 本地启动
 
@@ -62,5 +63,5 @@ $env:CONFIRM_RESET = 'YES'
 
 ## 当前边界
 
-D0 不包含资产业务 CRUD、文件上传实现、AI 解析、向量索引、教育规则或真实渠道连接器。后续开发以 `contracts/openapi.yaml` 和 MVP 需求规格书为准。
+D1 仍不包含文件上传实现、AI 解析、向量索引、教育规则或真实渠道连接器。后续开发以 `contracts/openapi.yaml` 和 MVP 需求规格书为准。
 
