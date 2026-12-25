@@ -11,4 +11,3 @@ public class ContentAiOpsApplication {
         SpringApplication.run(ContentAiOpsApplication.class, args);
     }
 }
-

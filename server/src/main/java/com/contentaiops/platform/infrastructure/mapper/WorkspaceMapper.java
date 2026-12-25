@@ -1,16 +1,17 @@
-package com.contentaiops.platform.infrastructure.persistence.mapper;
-
-import java.util.List;
-import java.util.UUID;
-
-import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Select;
+package com.contentaiops.platform.infrastructure.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.WorkspaceEntity;
+import java.util.List;
+import java.util.UUID;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 
+@Mapper
 public interface WorkspaceMapper extends BaseMapper<WorkspaceEntity> {
-    @Select("""
+    @Select(
+            """
             SELECT w.id, w.name, w.timezone, w.created_at, w.created_by, w.updated_at, w.updated_by, w.lock_version
             FROM workspace w
             JOIN membership m ON m.workspace_id = w.id

@@ -190,6 +190,70 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponse' }
+  /api/v1/assets/{assetId}/publish:
+    post:
+      security: [{ SaToken: [] }]
+      tags: [assets]
+      operationId: publishAsset
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - name: assetId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Asset published
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+        '400':
+          description: Asset is not in DRAFT status
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: Role lacks ASSET_WRITE permission
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: Asset not found in workspace
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+  /api/v1/assets/{assetId}/withdraw:
+    post:
+      security: [{ SaToken: [] }]
+      tags: [assets]
+      operationId: withdrawAsset
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - name: assetId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Asset withdrawn
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+        '400':
+          description: Asset is not in PUBLISHED status
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '403':
+          description: Role lacks ASSET_WRITE permission
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '404':
+          description: Asset not found in workspace
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ApiError' }
 components:
   securitySchemes:
     SaToken:
@@ -219,13 +283,15 @@ components:
           description: Endpoint-specific result. Lists and resources are returned here.
     ApiError:
       type: object
-      required: [type, title, status, detail, requestId]
+      required: [type, title, status, detail, instance, requestId, code]
       properties:
         type: { type: string, format: uri }
         title: { type: string }
         status: { type: integer, format: int32 }
         detail: { type: string }
+        instance: { type: string, format: uri }
         requestId: { type: string }
+        code: { type: string, example: BAD_REQUEST }
     HealthResponse:
       type: object
       required: [service, status, version]

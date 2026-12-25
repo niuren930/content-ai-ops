@@ -1,4 +1,4 @@
-package com.contentaiops.platform.security;
+package com.contentaiops.platform.infrastructure.security;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -14,4 +14,3 @@ public class SecurityConfig {
         return new BCryptPasswordEncoder();
     }
 }
-

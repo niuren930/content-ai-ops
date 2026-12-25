@@ -1,16 +1,17 @@
-package com.contentaiops.platform.infrastructure.persistence.mapper;
-
-import java.util.List;
-import java.util.UUID;
-
-import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Select;
+package com.contentaiops.platform.infrastructure.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.MembershipEntity;
+import java.util.List;
+import java.util.UUID;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 
+@Mapper
 public interface MembershipMapper extends BaseMapper<MembershipEntity> {
-    @Select("""
+    @Select(
+            """
             SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at,
                    u.username, u.display_name
             FROM membership m
@@ -19,7 +20,8 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             """)
     List<MembershipEntity> selectForUser(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId);
 
-    @Select("""
+    @Select(
+            """
             SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at,
                    u.username, u.display_name
             FROM membership m

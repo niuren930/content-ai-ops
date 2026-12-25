@@ -1,7 +1,7 @@
 package com.contentaiops.platform.common.api;
 
+import com.contentaiops.platform.application.port.in.RequestContext;
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.contentaiops.platform.security.RequestContext;
 
 /** 统一的成功响应体。所有业务接口通过 data 返回实际结果。 */
 @JsonInclude(JsonInclude.Include.ALWAYS)

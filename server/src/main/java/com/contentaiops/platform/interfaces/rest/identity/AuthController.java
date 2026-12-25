@@ -1,7 +1,14 @@
 package com.contentaiops.platform.interfaces.rest.identity;
 
-import java.util.UUID;
-
+import com.contentaiops.platform.application.identity.AuthService;
+import com.contentaiops.platform.application.port.in.CurrentUser;
+import com.contentaiops.platform.common.api.ApiResponse;
+import com.contentaiops.platform.domain.identity.UserSummary;
+import com.contentaiops.platform.interfaces.rest.identity.dto.LoginRequest;
+import com.contentaiops.platform.interfaces.rest.identity.dto.LoginResponse;
+import com.contentaiops.platform.interfaces.rest.identity.dto.RegisterRequest;
+import com.contentaiops.platform.interfaces.rest.identity.dto.UserResponse;
+import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -9,16 +16,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-
-import com.contentaiops.platform.application.identity.AuthService;
-import com.contentaiops.platform.common.api.ApiResponse;
-import com.contentaiops.platform.interfaces.rest.identity.dto.LoginRequest;
-import com.contentaiops.platform.interfaces.rest.identity.dto.LoginResponse;
-import com.contentaiops.platform.interfaces.rest.identity.dto.RegisterRequest;
-import com.contentaiops.platform.interfaces.rest.identity.dto.UserResponse;
-import com.contentaiops.platform.security.CurrentUser;
-
-import jakarta.validation.Valid;
 
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -35,8 +32,8 @@ public class AuthController {
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<UserResponse> register(@Valid @RequestBody RegisterRequest request) {
-        return ApiResponse.success(UserResponse.from(
-                authService.register(request.username(), request.password(), request.displayName())));
+        return ApiResponse.success(
+                UserResponse.from(authService.register(request.username(), request.password(), request.displayName())));
     }
 
     @PostMapping("/login")
@@ -53,6 +50,7 @@ public class AuthController {
 
     @GetMapping("/me")
     public ApiResponse<UserResponse> me() {
-        return ApiResponse.success(UserResponse.from(authService.current(currentUser.requireId())));
+        UserSummary user = authService.current(currentUser.requireId()).toSummary();
+        return ApiResponse.success(UserResponse.from(user));
     }
 }

@@ -9,11 +9,10 @@ public record AuditEvent(
         UUID workspaceId,
         UUID actorUserId,
         String subject,
-        String action,
+        AuditAction action,
         String objectType,
         UUID objectId,
-        String outcome,
+        AuditOutcome outcome,
         String requestId,
         String traceId,
-        OffsetDateTime createdAt) {
-}
+        OffsetDateTime createdAt) {}

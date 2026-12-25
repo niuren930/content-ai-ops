@@ -1,0 +1,60 @@
+package com.contentaiops.platform.infrastructure.persistence.repository;
+
+import com.contentaiops.platform.application.port.out.audit.AuditEventRepository;
+import com.contentaiops.platform.domain.audit.AuditAction;
+import com.contentaiops.platform.domain.audit.AuditEvent;
+import com.contentaiops.platform.domain.audit.AuditOutcome;
+import com.contentaiops.platform.infrastructure.mapper.AuditEventMapper;
+import com.contentaiops.platform.infrastructure.persistence.entity.AuditEventEntity;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.stereotype.Repository;
+
+/** 审计事件持久化适配器。 */
+@Repository
+public class AuditEventRepositoryImpl implements AuditEventRepository {
+    private final AuditEventMapper mapper;
+
+    public AuditEventRepositoryImpl(AuditEventMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    @Override
+    public void record(AuditEvent event) {
+        AuditEventEntity entity = new AuditEventEntity();
+        entity.setId(event.id());
+        entity.setWorkspaceId(event.workspaceId());
+        entity.setActorUserId(event.actorUserId());
+        entity.setSubject(event.subject());
+        entity.setAction(event.action().name());
+        entity.setObjectType(event.objectType());
+        entity.setObjectId(event.objectId());
+        entity.setOutcome(event.outcome().name());
+        entity.setRequestId(event.requestId());
+        entity.setTraceId(event.traceId());
+        entity.setCreatedAt(event.createdAt());
+        mapper.insert(entity);
+    }
+
+    @Override
+    public List<AuditEvent> findByWorkspace(UUID workspaceId, int limit) {
+        return mapper.selectRecentByWorkspace(workspaceId, limit).stream()
+                .map(this::toDomain)
+                .toList();
+    }
+
+    private AuditEvent toDomain(AuditEventEntity entity) {
+        return new AuditEvent(
+                entity.getId(),
+                entity.getWorkspaceId(),
+                entity.getActorUserId(),
+                entity.getSubject(),
+                AuditAction.valueOf(entity.getAction()),
+                entity.getObjectType(),
+                entity.getObjectId(),
+                AuditOutcome.valueOf(entity.getOutcome()),
+                entity.getRequestId(),
+                entity.getTraceId(),
+                entity.getCreatedAt());
+    }
+}

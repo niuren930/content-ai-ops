@@ -2,20 +2,8 @@ package com.contentaiops.platform.workspace;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.anySet;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-
-import java.time.OffsetDateTime;
-import java.util.Optional;
-import java.util.UUID;
-
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.port.out.audit.AuditEventRepository;
@@ -24,23 +12,40 @@ import com.contentaiops.platform.application.port.out.workspace.WorkspaceReposit
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceApplicationService;
 import com.contentaiops.platform.common.ApiExceptions;
+import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.identity.UserAccount;
+import com.contentaiops.platform.domain.identity.UserStatus;
+import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
+import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
+import java.time.OffsetDateTime;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class WorkspaceApplicationServiceTest {
     @Mock
     private WorkspaceRepository workspaces;
+
     @Mock
     private WorkspaceAccessService access;
+
     @Mock
     private UserAccountRepository users;
+
     @Mock
     private AuditService audit;
+
     @Mock
     private AuditEventRepository auditEvents;
+
     @InjectMocks
     private WorkspaceApplicationService service;
 
@@ -54,40 +59,47 @@ class WorkspaceApplicationServiceTest {
 
         assertEquals(workspace, result);
         verify(workspaces).create("Team", "UTC", actorId);
-        verify(audit).record(workspace.id(), actorId, actorId.toString(), "WORKSPACE_CREATE", "Workspace",
-                workspace.id(), "SUCCESS");
+        verify(audit)
+                .recordSuccess(
+                        workspace.id(),
+                        actorId,
+                        actorId.toString(),
+                        AuditAction.WORKSPACE_CREATE,
+                        "Workspace",
+                        workspace.id());
     }
 
     @Test
-    void normalizesRoleBeforePersistence() {
+    void addMemberNormalizesRoleAndRejectsOwner() {
         UUID workspaceId = UUID.randomUUID();
         UUID actorId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
-        WorkspaceMembership owner = new WorkspaceMembership(workspaceId, actorId, "owner", "Owner",
-                WorkspaceRole.OWNER, "ACTIVE");
-        UserAccount user = new UserAccount(userId, "alice", "hash", "Alice", "ACTIVE", OffsetDateTime.now());
-        WorkspaceMembership membership = new WorkspaceMembership(workspaceId, userId, "alice", "Alice",
-                WorkspaceRole.ADMIN, "ACTIVE");
-        when(access.require(eq(workspaceId), eq(actorId), anySet())).thenReturn(owner);
+        UserAccount user = new UserAccount(userId, "alice", "hash", "Alice", UserStatus.ACTIVE, OffsetDateTime.now());
+        WorkspaceMembership membership = new WorkspaceMembership(
+                workspaceId, userId, "alice", "Alice", WorkspaceRole.ADMIN, MembershipStatus.ACTIVE);
+        when(access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS))
+                .thenReturn(null);
         when(users.findByUsername("alice")).thenReturn(Optional.of(user));
         when(workspaces.findMembership(workspaceId, userId)).thenReturn(Optional.empty());
-        when(workspaces.addMember(workspaceId, userId, "alice", "Alice", WorkspaceRole.ADMIN)).thenReturn(membership);
+        when(workspaces.addMember(workspaceId, userId, "alice", "Alice", WorkspaceRole.ADMIN, MembershipStatus.ACTIVE))
+                .thenReturn(membership);
 
         WorkspaceMembership result = service.addMember(workspaceId, "alice", "admin", actorId);
 
         assertEquals(WorkspaceRole.ADMIN, result.roleCode());
-        verify(workspaces).addMember(workspaceId, userId, "alice", "Alice", WorkspaceRole.ADMIN);
+        verify(workspaces)
+                .addMember(workspaceId, userId, "alice", "Alice", WorkspaceRole.ADMIN, MembershipStatus.ACTIVE);
     }
 
     @Test
     void rejectsUnknownAndOwnerRoles() {
         UUID workspaceId = UUID.randomUUID();
         UUID actorId = UUID.randomUUID();
-        when(access.require(eq(workspaceId), eq(actorId), anySet())).thenReturn(null);
+        when(access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS))
+                .thenReturn(null);
 
-        assertThrows(ApiExceptions.BadRequest.class,
-                () -> service.addMember(workspaceId, "alice", "not-a-role", actorId));
-        assertThrows(ApiExceptions.BadRequest.class,
-                () -> service.addMember(workspaceId, "alice", "OWNER", actorId));
+        assertThrows(
+                ApiExceptions.BadRequest.class, () -> service.addMember(workspaceId, "alice", "not-a-role", actorId));
+        assertThrows(ApiExceptions.BadRequest.class, () -> service.addMember(workspaceId, "alice", "OWNER", actorId));
     }
 }

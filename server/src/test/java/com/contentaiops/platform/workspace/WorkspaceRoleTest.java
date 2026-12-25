@@ -3,8 +3,8 @@ package com.contentaiops.platform.workspace;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.Test;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
+import org.junit.jupiter.api.Test;
 
 class WorkspaceRoleTest {
     @Test

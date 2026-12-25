@@ -1,11 +1,11 @@
-package com.contentaiops.platform.security;
+package com.contentaiops.platform.application.port.in;
 
+/** 请求上下文持有者：保存 request_id 与 trace_id，供应用层与接口层共享。 */
 public final class RequestContext {
     private static final ThreadLocal<String> REQUEST_ID = new ThreadLocal<>();
     private static final ThreadLocal<String> TRACE_ID = new ThreadLocal<>();
 
-    private RequestContext() {
-    }
+    private RequestContext() {}
 
     /** 绑定一次 HTTP 请求的请求 ID 和链路 ID。 */
     public static void set(String requestId, String traceId) {
@@ -29,4 +29,3 @@ public final class RequestContext {
         TRACE_ID.remove();
     }
 }
-

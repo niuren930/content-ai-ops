@@ -4,17 +4,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.contentaiops.platform.interfaces.rest.system.HealthController;
+import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.boot.test.mock.mockito.MockBean;
-import org.apache.ibatis.session.SqlSessionFactory;
-import com.contentaiops.platform.interfaces.rest.system.HealthController;
 
 @WebMvcTest(HealthController.class)
 class HealthControllerTest {
-    @MockBean
+    @MockitoBean
     private SqlSessionFactory sqlSessionFactory;
 
     @Autowired
@@ -30,4 +30,3 @@ class HealthControllerTest {
                 .andExpect(jsonPath("$.data.version").value("0.1.0-SNAPSHOT"));
     }
 }
-

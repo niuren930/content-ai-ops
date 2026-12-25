@@ -39,7 +39,31 @@ mvn test
 mvn spring-boot:run
 ```
 
-后端采用模块化单体分层：`interfaces/rest` 负责 HTTP DTO，`application` 编排用例和事务，`domain` 保存业务模型，`application/port/out` 定义持久化端口，`infrastructure/persistence` 使用 MyBatis-Plus 实现数据库适配器。Controller 不得直接依赖 Mapper 或持久化实体，架构规则由 ArchUnit 测试持续校验。
+后端采用模块化单体、六边形架构（端口与适配器）：
+
+- `interfaces/rest` — HTTP 适配器：`*Controller` + `dto`，只做协议转换，不含业务逻辑；
+- `application` — 应用层：`*Service` 编排用例与事务边界；
+  - `application/port/in` — 入站端口：`CurrentUser`、`RequestContext`，由接口层/基础设施实现；
+  - `application/port/out` — 出站端口：`*Repository`、`SessionPort`，由基础设施层实现；
+- `domain` — 领域层：聚合根（如 `Asset` 含状态机）、值对象、枚举，不依赖任何框架；
+- `infrastructure` — 基础设施层：
+  - `persistence/entity` — MyBatis-Plus 持久化实体（`*Entity`）；
+  - `mapper` — MyBatis-Plus `*Mapper` 接口；
+  - `persistence/repository` — 出站端口实现（`*RepositoryImpl`）；
+  - `security` — Sa-Token 适配器（`SaTokenCurrentUser`、`SaTokenSessionAdapter`）与请求上下文过滤器。
+
+依赖方向只能向内：`interfaces → application → domain`，`infrastructure` 实现端口后注入。Controller 不得直接依赖 Mapper 或持久化实体。上述规则由 `ArchitectureTest` 中的 ArchUnit 规则强制校验（显式调用 `rule.check()`，不依赖 ArchUnit 的 JUnit 引擎）。
+
+权限矩阵集中在 `domain/workspace/WorkspaceRole`：新增资源类型时，在 `WorkspacePermission` 登记权限并在对应角色上声明即可，无需复制角色集合。
+
+### 代码风格
+
+Java 代码使用 Spotless（Palantir Java Format）自动格式化，`mvn verify` 会检查格式。提交前可执行：
+
+```powershell
+Set-Location server
+mvn spotless:apply
+```
 
 ## 前端开发
 

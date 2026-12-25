@@ -21,7 +21,8 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - run: mvn -B test
+      - name: Verify formatting, architecture rules and tests
+        run: mvn -B verify
 
   frontend:
     runs-on: ubuntu-latest
@@ -35,7 +36,7 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: npm install
+      - run: npm ci
       - run: npm run build
 
   compose:
@@ -44,3 +45,17 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose config
 
+  dependency-audit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Fail on high/critical vulnerable dependencies
+        run: mvn -B org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7 -DnvdApiKey=${{ secrets.NVD_API_KEY }}

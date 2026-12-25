@@ -1,14 +1,18 @@
 package com.contentaiops.platform.interfaces.rest.workspace.dto;
 
+import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import java.util.UUID;
 
-import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
-
 /** 工作空间成员响应 DTO。 */
-public record WorkspaceMemberResponse(UUID workspaceId, UUID userId, String username, String displayName,
-        String roleCode, String status) {
+public record WorkspaceMemberResponse(
+        UUID workspaceId, UUID userId, String username, String displayName, String roleCode, String status) {
     public static WorkspaceMemberResponse from(WorkspaceMembership membership) {
-        return new WorkspaceMemberResponse(membership.workspaceId(), membership.userId(), membership.username(),
-                membership.displayName(), membership.roleCode().name(), membership.status());
+        return new WorkspaceMemberResponse(
+                membership.workspaceId(),
+                membership.userId(),
+                membership.username(),
+                membership.displayName(),
+                membership.roleCode().name(),
+                membership.status().name());
     }
 }

@@ -1,14 +1,12 @@
 package com.contentaiops.platform.interfaces.rest.system;
 
+import com.contentaiops.platform.common.api.ApiResponse;
+import com.contentaiops.platform.interfaces.rest.system.dto.HealthResponse;
 import java.time.OffsetDateTime;
-
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-
-import com.contentaiops.platform.common.api.ApiResponse;
-import com.contentaiops.platform.interfaces.rest.system.dto.HealthResponse;
 
 @RestController
 @RequestMapping("/api/v1")

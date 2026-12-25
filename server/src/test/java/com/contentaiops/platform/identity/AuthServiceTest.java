@@ -1,30 +1,45 @@
 package com.contentaiops.platform.identity;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.time.OffsetDateTime;
-import java.util.UUID;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.identity.AuthService;
+import com.contentaiops.platform.application.port.out.identity.SessionPort;
 import com.contentaiops.platform.application.port.out.identity.UserAccountRepository;
+import com.contentaiops.platform.common.ApiExceptions;
+import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.identity.UserAccount;
+import com.contentaiops.platform.domain.identity.UserStatus;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 @ExtendWith(MockitoExtension.class)
 class AuthServiceTest {
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+
     @Mock
     private UserAccountRepository users;
 
     @Mock
     private AuditService audit;
+
+    @Mock
+    private SessionPort sessions;
 
     @Mock
     private PasswordEncoder passwordEncoder;
@@ -33,19 +48,69 @@ class AuthServiceTest {
     private AuthService authService;
 
     @Test
-    void registersUserWithEncodedPassword() {
-        UUID id = UUID.randomUUID();
-        when(users.findByUsername("alice")).thenReturn(java.util.Optional.empty());
-        when(passwordEncoder.encode("password123")).thenReturn(new BCryptPasswordEncoder().encode("password123"));
-        when(users.create(org.mockito.ArgumentMatchers.eq("alice"), org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.eq("Alice")))
-                .thenAnswer(invocation -> new UserAccount(id, "alice", invocation.getArgument(1), "Alice", "ACTIVE", OffsetDateTime.now()));
+    void registersUserWithEncodedPasswordAndReturnsSummaryWithoutHash() {
+        when(users.findByUsername("alice")).thenReturn(Optional.empty());
+        when(passwordEncoder.encode("password123")).thenReturn("encoded-hash");
+        when(users.save(any(UserAccount.class))).thenAnswer(invocation -> {
+            UserAccount account = invocation.getArgument(0);
+            return new UserAccount(
+                    UUID.randomUUID(),
+                    account.username(),
+                    account.passwordHash(),
+                    account.displayName(),
+                    account.status(),
+                    account.createdAt());
+        });
+        AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
 
-        UserAccount user = authService.register("Alice", "password123", "Alice");
+        var summary = service.register("Alice", "password123", "Alice");
 
-        assertEquals("alice", user.username());
-        assertEquals(true, new BCryptPasswordEncoder().matches("password123", user.passwordHash()));
-        verify(audit).record(null, id, "alice", "AUTH_REGISTER", "User", id, "SUCCESS");
+        assertEquals("alice", summary.username());
+        assertEquals(UserStatus.ACTIVE, summary.status());
+        assertFalse(summary.toString().contains("encoded-hash"));
+        verify(audit).recordSuccess(null, summary.id(), "alice", AuditAction.AUTH_REGISTER, "User", summary.id());
+    }
+
+    @Test
+    void rejectsLoginWhenPasswordDoesNotMatch() {
+        UUID userId = UUID.randomUUID();
+        UserAccount account = new UserAccount(
+                userId, "alice", "stored-hash", "Alice", UserStatus.ACTIVE, java.time.OffsetDateTime.now(CLOCK));
+        when(users.findByUsername("alice")).thenReturn(Optional.of(account));
+        when(passwordEncoder.matches("wrong", "stored-hash")).thenReturn(false);
+        AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
+
+        assertThrows(ApiExceptions.BadRequest.class, () -> service.login("alice", "wrong"));
+        verify(sessions, never()).login(any());
+        verify(audit).recordDenied(null, userId, "alice", AuditAction.AUTH_LOGIN, "User", userId);
+    }
+
+    @Test
+    void rejectsLoginWhenAccountIsDisabled() {
+        UUID userId = UUID.randomUUID();
+        UserAccount account = new UserAccount(
+                userId, "alice", "stored-hash", "Alice", UserStatus.DISABLED, java.time.OffsetDateTime.now(CLOCK));
+        when(users.findByUsername("alice")).thenReturn(Optional.of(account));
+        AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
+
+        assertThrows(ApiExceptions.BadRequest.class, () -> service.login("alice", "password123"));
+        verify(sessions, never()).login(any());
+    }
+
+    @Test
+    void loginCreatesSessionAndReturnsToken() {
+        UUID userId = UUID.randomUUID();
+        UserAccount account = new UserAccount(
+                userId, "alice", "stored-hash", "Alice", UserStatus.ACTIVE, java.time.OffsetDateTime.now(CLOCK));
+        when(users.findByUsername("alice")).thenReturn(Optional.of(account));
+        when(passwordEncoder.matches("password123", "stored-hash")).thenReturn(true);
+        when(sessions.login(userId)).thenReturn("token-123");
+        AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
+
+        AuthService.LoginResult result = service.login("alice", "password123");
+
+        assertEquals("token-123", result.token());
+        assertEquals("alice", result.user().username());
+        verify(audit).recordSuccess(null, userId, "alice", AuditAction.AUTH_LOGIN, "User", userId);
     }
 }
-

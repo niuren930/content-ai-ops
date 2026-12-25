@@ -1,36 +1,37 @@
-package com.contentaiops.platform.infrastructure.persistence.workspace;
-
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.util.List;
-import java.util.Optional;
-import java.util.UUID;
-
-import org.springframework.stereotype.Repository;
+package com.contentaiops.platform.infrastructure.persistence.repository;
 
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
+import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
+import com.contentaiops.platform.infrastructure.mapper.MembershipMapper;
+import com.contentaiops.platform.infrastructure.mapper.WorkspaceMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.MembershipEntity;
 import com.contentaiops.platform.infrastructure.persistence.entity.WorkspaceEntity;
-import com.contentaiops.platform.infrastructure.persistence.mapper.MembershipMapper;
-import com.contentaiops.platform.infrastructure.persistence.mapper.WorkspaceMapper;
+import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.stereotype.Repository;
 
-/** MyBatis-Plus 工作空间持久化适配器。 */
+/** 工作空间持久化适配器。 */
 @Repository
-public class MybatisWorkspaceRepository implements WorkspaceRepository {
+public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     private final WorkspaceMapper workspaceMapper;
     private final MembershipMapper membershipMapper;
+    private final Clock clock;
 
-    public MybatisWorkspaceRepository(WorkspaceMapper workspaceMapper, MembershipMapper membershipMapper) {
+    public WorkspaceRepositoryImpl(WorkspaceMapper workspaceMapper, MembershipMapper membershipMapper, Clock clock) {
         this.workspaceMapper = workspaceMapper;
         this.membershipMapper = membershipMapper;
+        this.clock = clock;
     }
 
     @Override
     public Workspace create(String name, String timezone, UUID actorUserId) {
-        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        OffsetDateTime now = OffsetDateTime.now(clock);
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(UUID.randomUUID());
         workspace.setName(name);
@@ -48,7 +49,7 @@ public class MybatisWorkspaceRepository implements WorkspaceRepository {
         owner.setUserId(actorUserId);
         owner.setSubject(actorUserId.toString());
         owner.setRoleCode(WorkspaceRole.OWNER.name());
-        owner.setStatus("ACTIVE");
+        owner.setStatus(MembershipStatus.ACTIVE.name());
         owner.setCreatedAt(now);
         membershipMapper.insert(owner);
         return toDomain(workspace);
@@ -56,7 +57,9 @@ public class MybatisWorkspaceRepository implements WorkspaceRepository {
 
     @Override
     public List<Workspace> findForUser(UUID userId) {
-        return workspaceMapper.selectForUser(userId).stream().map(this::toDomain).toList();
+        return workspaceMapper.selectForUser(userId).stream()
+                .map(this::toDomain)
+                .toList();
     }
 
     @Override
@@ -66,27 +69,36 @@ public class MybatisWorkspaceRepository implements WorkspaceRepository {
 
     @Override
     public Optional<WorkspaceMembership> findMembership(UUID workspaceId, UUID userId) {
-        return membershipMapper.selectForUser(workspaceId, userId).stream().findFirst().map(this::toMembership);
+        return membershipMapper.selectForUser(workspaceId, userId).stream()
+                .findFirst()
+                .map(this::toMembership);
     }
 
     @Override
     public List<WorkspaceMembership> findMembers(UUID workspaceId) {
-        return membershipMapper.selectMembers(workspaceId).stream().map(this::toMembership).toList();
+        return membershipMapper.selectMembers(workspaceId).stream()
+                .map(this::toMembership)
+                .toList();
     }
 
     @Override
-    public WorkspaceMembership addMember(UUID workspaceId, UUID userId, String username, String displayName,
-            WorkspaceRole role) {
+    public WorkspaceMembership addMember(
+            UUID workspaceId,
+            UUID userId,
+            String username,
+            String displayName,
+            WorkspaceRole role,
+            MembershipStatus status) {
         MembershipEntity entity = new MembershipEntity();
         entity.setId(UUID.randomUUID());
         entity.setWorkspaceId(workspaceId);
         entity.setUserId(userId);
         entity.setSubject(userId.toString());
         entity.setRoleCode(role.name());
-        entity.setStatus("ACTIVE");
-        entity.setCreatedAt(OffsetDateTime.now(ZoneOffset.UTC));
+        entity.setStatus(status.name());
+        entity.setCreatedAt(OffsetDateTime.now(clock));
         membershipMapper.insert(entity);
-        return new WorkspaceMembership(workspaceId, userId, username, displayName, role, "ACTIVE");
+        return new WorkspaceMembership(workspaceId, userId, username, displayName, role, status);
     }
 
     private Workspace toDomain(WorkspaceEntity entity) {
@@ -94,7 +106,12 @@ public class MybatisWorkspaceRepository implements WorkspaceRepository {
     }
 
     private WorkspaceMembership toMembership(MembershipEntity entity) {
-        return new WorkspaceMembership(entity.getWorkspaceId(), entity.getUserId(), entity.getUsername(),
-                entity.getDisplayName(), WorkspaceRole.fromDatabase(entity.getRoleCode()), entity.getStatus());
+        return new WorkspaceMembership(
+                entity.getWorkspaceId(),
+                entity.getUserId(),
+                entity.getUsername(),
+                entity.getDisplayName(),
+                WorkspaceRole.fromDatabase(entity.getRoleCode()),
+                MembershipStatus.valueOf(entity.getStatus()));
     }
 }
