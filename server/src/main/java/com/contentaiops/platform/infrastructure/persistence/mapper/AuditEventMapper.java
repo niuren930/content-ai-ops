@@ -1,0 +1,23 @@
+package com.contentaiops.platform.infrastructure.persistence.mapper;
+
+import java.util.List;
+import java.util.UUID;
+
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.contentaiops.platform.infrastructure.persistence.entity.AuditEventEntity;
+
+public interface AuditEventMapper extends BaseMapper<AuditEventEntity> {
+    @Select("""
+            SELECT id, workspace_id, actor_user_id, subject, action, object_type, object_id,
+                   outcome, request_id, trace_id, created_at
+            FROM audit_event
+            WHERE workspace_id = #{workspaceId}
+            ORDER BY created_at DESC
+            LIMIT #{limit}
+            """)
+    List<AuditEventEntity> selectRecentByWorkspace(@Param("workspaceId") UUID workspaceId,
+            @Param("limit") int limit);
+}

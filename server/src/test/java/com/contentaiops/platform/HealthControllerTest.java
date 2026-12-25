@@ -8,9 +8,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.apache.ibatis.session.SqlSessionFactory;
+import com.contentaiops.platform.interfaces.rest.system.HealthController;
 
 @WebMvcTest(HealthController.class)
 class HealthControllerTest {
+    @MockBean
+    private SqlSessionFactory sqlSessionFactory;
+
     @Autowired
     private MockMvc mockMvc;
 

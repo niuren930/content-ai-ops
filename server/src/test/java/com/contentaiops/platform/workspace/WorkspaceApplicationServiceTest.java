@@ -17,11 +17,17 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import com.contentaiops.platform.audit.AuditEventRepository;
-import com.contentaiops.platform.audit.AuditService;
+import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.port.out.audit.AuditEventRepository;
+import com.contentaiops.platform.application.port.out.identity.UserAccountRepository;
+import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
+import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
+import com.contentaiops.platform.application.workspace.WorkspaceApplicationService;
 import com.contentaiops.platform.common.ApiExceptions;
-import com.contentaiops.platform.identity.UserAccount;
-import com.contentaiops.platform.identity.UserRepository;
+import com.contentaiops.platform.domain.identity.UserAccount;
+import com.contentaiops.platform.domain.workspace.Workspace;
+import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
+import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 
 @ExtendWith(MockitoExtension.class)
 class WorkspaceApplicationServiceTest {
@@ -30,7 +36,7 @@ class WorkspaceApplicationServiceTest {
     @Mock
     private WorkspaceAccessService access;
     @Mock
-    private UserRepository users;
+    private UserAccountRepository users;
     @Mock
     private AuditService audit;
     @Mock

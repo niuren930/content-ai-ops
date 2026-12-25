@@ -6,7 +6,10 @@ import static org.mockito.Mockito.when;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
-import com.contentaiops.platform.audit.AuditService;
+import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.identity.AuthService;
+import com.contentaiops.platform.application.port.out.identity.UserAccountRepository;
+import com.contentaiops.platform.domain.identity.UserAccount;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -18,7 +21,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 @ExtendWith(MockitoExtension.class)
 class AuthServiceTest {
     @Mock
-    private UserRepository users;
+    private UserAccountRepository users;
 
     @Mock
     private AuditService audit;

@@ -39,6 +39,8 @@ mvn test
 mvn spring-boot:run
 ```
 
+后端采用模块化单体分层：`interfaces/rest` 负责 HTTP DTO，`application` 编排用例和事务，`domain` 保存业务模型，`application/port/out` 定义持久化端口，`infrastructure/persistence` 使用 MyBatis-Plus 实现数据库适配器。Controller 不得直接依赖 Mapper 或持久化实体，架构规则由 ArchUnit 测试持续校验。
+
 ## 前端开发
 
 ```powershell

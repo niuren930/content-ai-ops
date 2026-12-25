@@ -1,0 +1,100 @@
+package com.contentaiops.platform.infrastructure.persistence.workspace;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import org.springframework.stereotype.Repository;
+
+import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
+import com.contentaiops.platform.domain.workspace.Workspace;
+import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
+import com.contentaiops.platform.domain.workspace.WorkspaceRole;
+import com.contentaiops.platform.infrastructure.persistence.entity.MembershipEntity;
+import com.contentaiops.platform.infrastructure.persistence.entity.WorkspaceEntity;
+import com.contentaiops.platform.infrastructure.persistence.mapper.MembershipMapper;
+import com.contentaiops.platform.infrastructure.persistence.mapper.WorkspaceMapper;
+
+/** MyBatis-Plus 工作空间持久化适配器。 */
+@Repository
+public class MybatisWorkspaceRepository implements WorkspaceRepository {
+    private final WorkspaceMapper workspaceMapper;
+    private final MembershipMapper membershipMapper;
+
+    public MybatisWorkspaceRepository(WorkspaceMapper workspaceMapper, MembershipMapper membershipMapper) {
+        this.workspaceMapper = workspaceMapper;
+        this.membershipMapper = membershipMapper;
+    }
+
+    @Override
+    public Workspace create(String name, String timezone, UUID actorUserId) {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        WorkspaceEntity workspace = new WorkspaceEntity();
+        workspace.setId(UUID.randomUUID());
+        workspace.setName(name);
+        workspace.setTimezone(timezone);
+        workspace.setCreatedAt(now);
+        workspace.setUpdatedAt(now);
+        workspace.setCreatedBy(actorUserId.toString());
+        workspace.setUpdatedBy(actorUserId.toString());
+        workspace.setLockVersion(0L);
+        workspaceMapper.insert(workspace);
+
+        MembershipEntity owner = new MembershipEntity();
+        owner.setId(UUID.randomUUID());
+        owner.setWorkspaceId(workspace.getId());
+        owner.setUserId(actorUserId);
+        owner.setSubject(actorUserId.toString());
+        owner.setRoleCode(WorkspaceRole.OWNER.name());
+        owner.setStatus("ACTIVE");
+        owner.setCreatedAt(now);
+        membershipMapper.insert(owner);
+        return toDomain(workspace);
+    }
+
+    @Override
+    public List<Workspace> findForUser(UUID userId) {
+        return workspaceMapper.selectForUser(userId).stream().map(this::toDomain).toList();
+    }
+
+    @Override
+    public Optional<Workspace> findById(UUID id) {
+        return Optional.ofNullable(workspaceMapper.selectById(id)).map(this::toDomain);
+    }
+
+    @Override
+    public Optional<WorkspaceMembership> findMembership(UUID workspaceId, UUID userId) {
+        return membershipMapper.selectForUser(workspaceId, userId).stream().findFirst().map(this::toMembership);
+    }
+
+    @Override
+    public List<WorkspaceMembership> findMembers(UUID workspaceId) {
+        return membershipMapper.selectMembers(workspaceId).stream().map(this::toMembership).toList();
+    }
+
+    @Override
+    public WorkspaceMembership addMember(UUID workspaceId, UUID userId, String username, String displayName,
+            WorkspaceRole role) {
+        MembershipEntity entity = new MembershipEntity();
+        entity.setId(UUID.randomUUID());
+        entity.setWorkspaceId(workspaceId);
+        entity.setUserId(userId);
+        entity.setSubject(userId.toString());
+        entity.setRoleCode(role.name());
+        entity.setStatus("ACTIVE");
+        entity.setCreatedAt(OffsetDateTime.now(ZoneOffset.UTC));
+        membershipMapper.insert(entity);
+        return new WorkspaceMembership(workspaceId, userId, username, displayName, role, "ACTIVE");
+    }
+
+    private Workspace toDomain(WorkspaceEntity entity) {
+        return new Workspace(entity.getId(), entity.getName(), entity.getTimezone(), entity.getCreatedAt());
+    }
+
+    private WorkspaceMembership toMembership(MembershipEntity entity) {
+        return new WorkspaceMembership(entity.getWorkspaceId(), entity.getUserId(), entity.getUsername(),
+                entity.getDisplayName(), WorkspaceRole.fromDatabase(entity.getRoleCode()), entity.getStatus());
+    }
+}

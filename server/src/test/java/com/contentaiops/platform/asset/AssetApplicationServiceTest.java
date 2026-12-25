@@ -15,8 +15,12 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import com.contentaiops.platform.audit.AuditService;
-import com.contentaiops.platform.workspace.WorkspaceAccessService;
+import com.contentaiops.platform.application.asset.AssetApplicationService;
+import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.port.out.asset.AssetRepository;
+import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
+import com.contentaiops.platform.domain.asset.Asset;
+import com.contentaiops.platform.domain.asset.AssetStatus;
 
 @ExtendWith(MockitoExtension.class)
 class AssetApplicationServiceTest {
