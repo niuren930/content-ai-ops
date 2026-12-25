@@ -1,0 +1,21 @@
+# Java / Maven
+server/target/
+*.class
+
+# Node / Vite
+web/node_modules/
+web/dist/
+
+# Local runtime data
+.env
+.env.*
+!*.env.example
+data/
+logs/
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

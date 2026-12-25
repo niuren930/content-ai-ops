@@ -1,0 +1,163 @@
+openapi: 3.1.0
+info:
+  title: Content AI Ops API
+  version: 0.1.0
+  description: D0 foundation contract for the Content AI Ops platform.
+servers:
+  - url: http://localhost:8080
+tags:
+  - name: system
+  - name: workspaces
+  - name: assets
+  - name: uploads
+paths:
+  /api/v1/health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      responses:
+        '200':
+          description: Service health
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /api/v1/workspaces:
+    get:
+      tags: [workspaces]
+      operationId: listWorkspaces
+      responses:
+        '200':
+          description: Workspace list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Workspace'
+    post:
+      tags: [workspaces]
+      operationId: createWorkspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWorkspaceRequest'
+      responses:
+        '201':
+          description: Workspace created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/assets:
+    get:
+      tags: [assets]
+      operationId: listAssets
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        '200':
+          description: Asset list placeholder for the D0 contract
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Asset'
+  /api/v1/file-uploads:
+    post:
+      tags: [uploads]
+      operationId: createFileUpload
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                batchId:
+                  type: string
+                  format: uuid
+      responses:
+        '202':
+          description: Upload accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadJob'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+components:
+  parameters:
+    WorkspaceId:
+      name: X-Workspace-Id
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+  schemas:
+    HealthResponse:
+      type: object
+      required: [service, status, version]
+      properties:
+        service: { type: string, example: content-ai-ops-api }
+        status: { type: string, enum: [UP] }
+        version: { type: string, example: 0.1.0-SNAPSHOT }
+        timestamp: { type: string, format: date-time }
+    Workspace:
+      type: object
+      required: [id, name, timezone]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        timezone: { type: string, example: Asia/Shanghai }
+    CreateWorkspaceRequest:
+      type: object
+      required: [name, timezone]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 160 }
+        timezone: { type: string, example: Asia/Shanghai }
+    Asset:
+      type: object
+      required: [id, workspaceId, title, status]
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        title: { type: string }
+        status: { type: string, enum: [DRAFT, PUBLISHED, WITHDRAWN] }
+    UploadJob:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [QUEUED, UPLOADING, CHECKING, READY_FOR_CONFIRM, FAILED, QUARANTINED] }
+        fileName: { type: string }
+        sha256: { type: string }
+    ProblemDetail:
+      type: object
+      required: [type, title, status, requestId]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        requestId: { type: string }
+
