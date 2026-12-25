@@ -23,12 +23,14 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     private final MembershipMapper membershipMapper;
     private final Clock clock;
 
+    /** 创建工作空间持久化适配器并注入工作空间、成员 Mapper 与时钟。 */
     public WorkspaceRepositoryImpl(WorkspaceMapper workspaceMapper, MembershipMapper membershipMapper, Clock clock) {
         this.workspaceMapper = workspaceMapper;
         this.membershipMapper = membershipMapper;
         this.clock = clock;
     }
 
+    /** 创建开通空间并同步写入创建者的 OWNER 成员关系。 */
     @Override
     public Workspace create(String name, String timezone, UUID actorUserId) {
         OffsetDateTime now = OffsetDateTime.now(clock);
@@ -55,6 +57,7 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
         return toDomain(workspace);
     }
 
+    /** 分页查询用户有效参与的工作空间。 */
     @Override
     public List<Workspace> findForUser(UUID userId, long offset, int limit) {
         return workspaceMapper.selectForUser(userId, offset, limit).stream()
@@ -62,11 +65,13 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 .toList();
     }
 
+    /** 按工作空间 ID 查询工作空间。 */
     @Override
     public Optional<Workspace> findById(UUID id) {
         return Optional.ofNullable(workspaceMapper.selectById(id)).map(this::toDomain);
     }
 
+    /** 按工作空间与用户 ID 查询成员关系。 */
     @Override
     public Optional<WorkspaceMembership> findMembership(UUID workspaceId, UUID userId) {
         return membershipMapper.selectForUser(workspaceId, userId).stream()
@@ -74,6 +79,7 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 .map(this::toMembership);
     }
 
+    /** 按工作空间分页查询成员列表。 */
     @Override
     public List<WorkspaceMembership> findMembers(UUID workspaceId, long offset, int limit) {
         return membershipMapper.selectMembers(workspaceId, offset, limit).stream()
@@ -81,6 +87,7 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 .toList();
     }
 
+    /** 写入新的成员关系，并返回领域对象。 */
     @Override
     public WorkspaceMembership addMember(
             UUID workspaceId,
@@ -101,10 +108,12 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
         return new WorkspaceMembership(workspaceId, userId, username, displayName, role, status);
     }
 
+    /** 将工作空间实体还原为领域对象。 */
     private Workspace toDomain(WorkspaceEntity entity) {
         return new Workspace(entity.getId(), entity.getName(), entity.getTimezone(), entity.getCreatedAt());
     }
 
+    /** 将成员实体还原为领域对象，并校验数据库中的角色和状态枚举。 */
     private WorkspaceMembership toMembership(MembershipEntity entity) {
         return new WorkspaceMembership(
                 entity.getWorkspaceId(),

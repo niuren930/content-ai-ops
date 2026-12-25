@@ -30,6 +30,7 @@ const {
   setPage,
 } = usePlatform()
 
+// 首次挂载时尝试用本地令牌恢复会话，成功后再加载工作空间数据。
 onMounted(() => {
   void restoreSession()
 })

@@ -2,6 +2,7 @@ package com.contentaiops.platform.interfaces.rest.common;
 
 import cn.dev33.satoken.exception.SaTokenException;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.common.context.RequestContext;
 import com.contentaiops.platform.domain.asset.AssetStateException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -28,38 +29,45 @@ public class ApiExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
     private static final String TYPE_PREFIX = "https://content-ai-ops.dev/problems/";
 
+    /** 将 Sa-Token 登录校验异常转换为 401 问题响应。 */
     @ExceptionHandler(SaTokenException.class)
     public ResponseEntity<ApiError> handleAuth(SaTokenException exception, HttpServletRequest request) {
-        return error(HttpStatus.UNAUTHORIZED, "AUTH_REQUIRED", "Authentication is required", request);
+        return error(HttpStatus.UNAUTHORIZED, "AUTH_REQUIRED", ErrorMessages.AUTHENTICATION_REQUIRED, request);
     }
 
+    /** 将应用层权限不足异常转换为 403 问题响应。 */
     @ExceptionHandler(ApplicationExceptions.Forbidden.class)
     public ResponseEntity<ApiError> handleForbidden(
             ApplicationExceptions.Forbidden exception, HttpServletRequest request) {
         return error(HttpStatus.FORBIDDEN, "FORBIDDEN", exception.getMessage(), request);
     }
 
+    /** 将资源不存在异常统一转换为 404 问题响应。 */
     @ExceptionHandler({ApplicationExceptions.NotFound.class, NoResourceFoundException.class})
     public ResponseEntity<ApiError> handleNotFound(Exception exception, HttpServletRequest request) {
-        String detail =
-                exception instanceof ApplicationExceptions.NotFound ? exception.getMessage() : "Resource not found";
+        String detail = exception instanceof ApplicationExceptions.NotFound
+                ? exception.getMessage()
+                : ErrorMessages.RESOURCE_NOT_FOUND;
         return error(HttpStatus.NOT_FOUND, "NOT_FOUND", detail, request);
     }
 
+    /** 将业务冲突和数据库唯一键冲突转换为 409 问题响应。 */
     @ExceptionHandler({ApplicationExceptions.Conflict.class, DuplicateKeyException.class})
     public ResponseEntity<ApiError> handleConflict(Exception exception, HttpServletRequest request) {
         String detail = exception instanceof ApplicationExceptions.Conflict
                 ? exception.getMessage()
-                : "Resource state conflicts with an existing record";
+                : ErrorMessages.RESOURCE_CONFLICT;
         return error(HttpStatus.CONFLICT, "CONFLICT", detail, request);
     }
 
+    /** 将资产状态流转失败转换为 409 问题响应。 */
     @ExceptionHandler(AssetStateException.class)
     public ResponseEntity<ApiError> handleAssetStateConflict(
             AssetStateException exception, HttpServletRequest request) {
         return error(HttpStatus.CONFLICT, "ASSET_STATE_CONFLICT", exception.getMessage(), request);
     }
 
+    /** 将参数校验与请求解析异常转换为中文 400 问题响应。 */
     @ExceptionHandler({
         ApplicationExceptions.BadRequest.class,
         MethodArgumentNotValidException.class,
@@ -72,38 +80,46 @@ public class ApiExceptionHandler {
         String detail;
         if (exception instanceof MethodArgumentNotValidException validation) {
             detail = validation.getBindingResult().getFieldErrors().stream()
-                    .map(error -> error.getField() + ": " + error.getDefaultMessage())
+                    .map(error -> error.getDefaultMessage())
                     .findFirst()
-                    .orElse("Invalid request");
+                    .orElse(ErrorMessages.INVALID_REQUEST);
         } else if (exception instanceof ConstraintViolationException violation) {
             detail = violation.getConstraintViolations().stream()
                     .map(ConstraintViolation::getMessage)
                     .findFirst()
-                    .orElse("Invalid request");
+                    .orElse(ErrorMessages.INVALID_REQUEST);
+        } else if (exception instanceof MethodArgumentTypeMismatchException) {
+            detail = ErrorMessages.INVALID_PARAMETER_TYPE;
+        } else if (exception instanceof MissingRequestHeaderException) {
+            detail = ErrorMessages.MISSING_REQUEST_HEADER;
+        } else if (exception instanceof HttpMessageNotReadableException) {
+            detail = ErrorMessages.MALFORMED_REQUEST_BODY;
         } else {
-            detail = exception.getMessage();
+            String message = exception.getMessage();
+            detail = message == null || message.isBlank() ? ErrorMessages.INVALID_REQUEST : message;
         }
         return error(HttpStatus.BAD_REQUEST, "BAD_REQUEST", detail, request);
     }
 
+    /** 将未归类的数据库完整性异常转换为通用冲突提示，并记录内部原因。 */
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiError> handleDataConflict(
             DataIntegrityViolationException exception, HttpServletRequest request) {
         log.warn(
-                "Data integrity violation: {}", exception.getMostSpecificCause().getMessage());
-        return error(HttpStatus.CONFLICT, "CONFLICT", "Resource state conflicts with an existing record", request);
+                ErrorMessages.LOG_DATA_INTEGRITY_CONFLICT,
+                exception.getMostSpecificCause().getMessage());
+        return error(HttpStatus.CONFLICT, "CONFLICT", ErrorMessages.RESOURCE_CONFLICT, request);
     }
 
+    /** 兜底处理未预期异常，隐藏内部细节并输出可关联的请求日志。 */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleUnexpected(Exception exception, HttpServletRequest request) {
         log.error(
-                "Unhandled exception requestId={} path={}",
-                RequestContext.requestId(),
-                request.getRequestURI(),
-                exception);
-        return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Internal server error", request);
+                ErrorMessages.LOG_UNHANDLED_EXCEPTION, RequestContext.requestId(), request.getRequestURI(), exception);
+        return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", ErrorMessages.INTERNAL_SERVER_ERROR, request);
     }
 
+    /** 组装统一 RFC 9457 错误响应，并补全请求 ID 与响应类型。 */
     private ResponseEntity<ApiError> error(HttpStatus status, String code, String detail, HttpServletRequest request) {
         String requestId = RequestContext.requestId();
         if (requestId == null || requestId.isBlank()) {

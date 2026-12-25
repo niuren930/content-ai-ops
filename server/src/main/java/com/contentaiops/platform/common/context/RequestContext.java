@@ -5,6 +5,7 @@ public final class RequestContext {
     private static final ThreadLocal<String> REQUEST_ID = new ThreadLocal<>();
     private static final ThreadLocal<String> TRACE_ID = new ThreadLocal<>();
 
+    /** 工具类不允许实例化。 */
     private RequestContext() {}
 
     /** 绑定一次 HTTP 请求的请求 ID 和链路 ID。 */

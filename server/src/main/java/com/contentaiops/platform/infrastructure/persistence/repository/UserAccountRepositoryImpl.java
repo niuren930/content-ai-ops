@@ -15,10 +15,12 @@ import org.springframework.stereotype.Repository;
 public class UserAccountRepositoryImpl implements UserAccountRepository {
     private final UserAccountMapper mapper;
 
+    /** 创建用户账户持久化适配器并注入 Mapper。 */
     public UserAccountRepositoryImpl(UserAccountMapper mapper) {
         this.mapper = mapper;
     }
 
+    /** 按归一化后的用户名查询账户。 */
     @Override
     public Optional<UserAccount> findByUsername(String username) {
         return Optional.ofNullable(mapper.selectOne(
@@ -26,11 +28,13 @@ public class UserAccountRepositoryImpl implements UserAccountRepository {
                 .map(this::toDomain);
     }
 
+    /** 按用户 ID 查询账户。 */
     @Override
     public Optional<UserAccount> findById(UUID id) {
         return Optional.ofNullable(mapper.selectById(id)).map(this::toDomain);
     }
 
+    /** 新增用户账户并返回持久化结果。 */
     @Override
     public UserAccount save(UserAccount account) {
         UserAccountEntity entity = new UserAccountEntity();
@@ -45,6 +49,7 @@ public class UserAccountRepositoryImpl implements UserAccountRepository {
         return toDomain(entity);
     }
 
+    /** 将用户账户实体还原为领域对象。 */
     private UserAccount toDomain(UserAccountEntity entity) {
         return new UserAccount(
                 entity.getId(),

@@ -6,6 +6,7 @@ import java.util.UUID;
 
 /** 资产响应 DTO。 */
 public record AssetResponse(UUID id, UUID workspaceId, String title, String status, OffsetDateTime createdAt) {
+    /** 将领域资产转换为 REST 响应 DTO。 */
     public static AssetResponse from(Asset asset) {
         return new AssetResponse(
                 asset.id(), asset.workspaceId(), asset.title(), asset.status().name(), asset.createdAt());

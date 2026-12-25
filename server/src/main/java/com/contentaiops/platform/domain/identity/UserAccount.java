@@ -31,6 +31,7 @@ public record UserAccount(
         return new UserSummary(id, username, displayName, status);
     }
 
+    /** 输出脱敏账户摘要，明确排除密码摘要。 */
     @Override
     public String toString() {
         return "UserAccount[id=" + id + ", username=" + username + ", displayName=" + displayName + ", status=" + status

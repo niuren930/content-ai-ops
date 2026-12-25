@@ -2,6 +2,7 @@ package com.contentaiops.platform.infrastructure.persistence.repository;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.asset.AssetStatus;
@@ -17,10 +18,12 @@ import org.springframework.stereotype.Repository;
 public class AssetRepositoryImpl implements AssetRepository {
     private final AssetMapper mapper;
 
+    /** 创建资产持久化适配器并注入 MyBatis-Plus Mapper。 */
     public AssetRepositoryImpl(AssetMapper mapper) {
         this.mapper = mapper;
     }
 
+    /** 将新资产写入数据库，并返回持久化后的领域对象。 */
     @Override
     public Asset create(Asset asset) {
         AssetEntity entity = new AssetEntity();
@@ -32,11 +35,12 @@ public class AssetRepositoryImpl implements AssetRepository {
         entity.setStatus(asset.status().name());
         entity.setUpdatedAt(asset.updatedAt());
         if (mapper.insert(entity) != 1) {
-            throw new ApplicationExceptions.Conflict("Asset could not be created");
+            throw new ApplicationExceptions.Conflict(ErrorMessages.ASSET_CREATE_FAILED);
         }
         return toDomain(entity);
     }
 
+    /** 使用租户范围和乐观锁版本号更新资产，更新失败时抛出冲突异常。 */
     @Override
     public Asset update(Asset asset) {
         int updated = mapper.updateWithVersion(
@@ -47,7 +51,7 @@ public class AssetRepositoryImpl implements AssetRepository {
                 asset.updatedAt(),
                 asset.lockVersion());
         if (updated != 1) {
-            throw new ApplicationExceptions.Conflict("Asset was modified or removed by another request");
+            throw new ApplicationExceptions.Conflict(ErrorMessages.ASSET_UPDATE_CONFLICT);
         }
         return Asset.reconstitute(
                 asset.id(),
@@ -59,6 +63,7 @@ public class AssetRepositoryImpl implements AssetRepository {
                 asset.lockVersion() + 1);
     }
 
+    /** 按工作空间和分页窗口查询资产。 */
     @Override
     public List<Asset> findByWorkspace(UUID workspaceId, long offset, int limit) {
         return mapper.selectPageByWorkspace(workspaceId, offset, limit).stream()
@@ -66,6 +71,7 @@ public class AssetRepositoryImpl implements AssetRepository {
                 .toList();
     }
 
+    /** 按工作空间与资产 ID 联合定位资产，避免跨租户读取。 */
     @Override
     public Optional<Asset> findById(UUID workspaceId, UUID id) {
         return Optional.ofNullable(mapper.selectOne(new LambdaQueryWrapper<AssetEntity>()
@@ -74,6 +80,7 @@ public class AssetRepositoryImpl implements AssetRepository {
                 .map(this::toDomain);
     }
 
+    /** 将持久化实体转换为领域资产对象。 */
     private Asset toDomain(AssetEntity entity) {
         return Asset.reconstitute(
                 entity.getId(),

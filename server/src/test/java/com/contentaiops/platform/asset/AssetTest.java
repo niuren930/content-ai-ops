@@ -3,6 +3,7 @@ package com.contentaiops.platform.asset;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.contentaiops.platform.domain.DomainMessages;
 import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.asset.AssetStateException;
 import com.contentaiops.platform.domain.asset.AssetStatus;
@@ -31,6 +32,10 @@ class AssetTest {
     void rejectsInvalidStateTransitions() {
         Asset asset = Asset.create(UUID.randomUUID(), "Lesson", CREATED_AT);
 
-        assertThrows(AssetStateException.class, () -> asset.withdraw(CREATED_AT.plusMinutes(1)));
+        AssetStateException exception =
+                assertThrows(AssetStateException.class, () -> asset.withdraw(CREATED_AT.plusMinutes(1)));
+        assertEquals(
+                DomainMessages.assetStateNotAllowed(DomainMessages.ASSET_WITHDRAW_ACTION, AssetStatus.DRAFT),
+                exception.getMessage());
     }
 }

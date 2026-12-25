@@ -6,8 +6,8 @@ public enum WorkspacePermission {
     WORKSPACE_MANAGE_MEMBERS,
     /** 查看工作空间审计事件。 */
     WORKSPACE_VIEW_AUDIT,
-    /** 读取资产。 */
+    /** 读取工作空间内的资产。 */
     ASSET_READ,
-    /** 创建、修改资产。 */
+    /** 创建、修改、发布或下架资产。 */
     ASSET_WRITE
 }

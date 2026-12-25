@@ -4,6 +4,7 @@ import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
@@ -26,6 +27,7 @@ public class AssetApplicationService {
     private final AuditService audit;
     private final Clock clock;
 
+    /** 创建资产应用服务并注入仓储、权限、审计与时钟依赖。 */
     public AssetApplicationService(
             AssetRepository assets, WorkspaceAccessService access, AuditService audit, Clock clock) {
         this.assets = assets;
@@ -66,7 +68,7 @@ public class AssetApplicationService {
     public Asset get(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, request);
         Asset asset = assets.findById(context.workspaceId(), assetId)
-                .orElseThrow(() -> new ApplicationExceptions.NotFound("Asset not found"));
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
         audit.recordReadSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.ASSET_READ,
@@ -80,7 +82,7 @@ public class AssetApplicationService {
     public Asset publish(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
         Asset asset = assets.findById(context.workspaceId(), assetId)
-                .orElseThrow(() -> new ApplicationExceptions.NotFound("Asset not found"));
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
         asset.publish(OffsetDateTime.now(clock));
         Asset saved = assets.update(asset);
         audit.recordSuccess(
@@ -96,7 +98,7 @@ public class AssetApplicationService {
     public Asset withdraw(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
         Asset asset = assets.findById(context.workspaceId(), assetId)
-                .orElseThrow(() -> new ApplicationExceptions.NotFound("Asset not found"));
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
         asset.withdraw(OffsetDateTime.now(clock));
         Asset saved = assets.update(asset);
         audit.recordSuccess(

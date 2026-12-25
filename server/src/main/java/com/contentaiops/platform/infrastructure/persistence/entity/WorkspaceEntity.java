@@ -27,66 +27,82 @@ public class WorkspaceEntity {
     /** 乐观锁版本号，用于并发更新控制。 */
     private Long lockVersion;
 
+    /** 获取工作空间主键。 */
     public UUID getId() {
         return id;
     }
 
+    /** 设置工作空间主键。 */
     public void setId(UUID id) {
         this.id = id;
     }
 
+    /** 获取工作空间名称。 */
     public String getName() {
         return name;
     }
 
+    /** 设置工作空间名称。 */
     public void setName(String name) {
         this.name = name;
     }
 
+    /** 获取默认时区。 */
     public String getTimezone() {
         return timezone;
     }
 
+    /** 设置默认时区。 */
     public void setTimezone(String timezone) {
         this.timezone = timezone;
     }
 
+    /** 获取创建时间。 */
     public OffsetDateTime getCreatedAt() {
         return createdAt;
     }
 
+    /** 设置创建时间。 */
     public void setCreatedAt(OffsetDateTime createdAt) {
         this.createdAt = createdAt;
     }
 
+    /** 获取创建人标识。 */
     public String getCreatedBy() {
         return createdBy;
     }
 
+    /** 设置创建人标识。 */
     public void setCreatedBy(String createdBy) {
         this.createdBy = createdBy;
     }
 
+    /** 获取最近更新时间。 */
     public OffsetDateTime getUpdatedAt() {
         return updatedAt;
     }
 
+    /** 设置最近更新时间。 */
     public void setUpdatedAt(OffsetDateTime updatedAt) {
         this.updatedAt = updatedAt;
     }
 
+    /** 获取最近更新人标识。 */
     public String getUpdatedBy() {
         return updatedBy;
     }
 
+    /** 设置最近更新人标识。 */
     public void setUpdatedBy(String updatedBy) {
         this.updatedBy = updatedBy;
     }
 
+    /** 获取乐观锁版本号。 */
     public Long getLockVersion() {
         return lockVersion;
     }
 
+    /** 设置乐观锁版本号。 */
     public void setLockVersion(Long lockVersion) {
         this.lockVersion = lockVersion;
     }

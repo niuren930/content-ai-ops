@@ -18,18 +18,20 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+/** 认证 HTTP 适配器，只负责协议转换。 */
 @RestController
 @RequestMapping("/api/v1/auth")
-/** 认证 HTTP 适配器，只负责协议转换。 */
 public class AuthController {
     private final AuthService authService;
     private final CurrentUser currentUser;
 
+    /** 创建认证接口适配器并注入认证用例与当前用户端口。 */
     public AuthController(AuthService authService, CurrentUser currentUser) {
         this.authService = authService;
         this.currentUser = currentUser;
     }
 
+    /** 注册新用户并返回脱敏用户信息。 */
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<UserResponse> register(@Valid @RequestBody RegisterRequest request) {
@@ -37,6 +39,7 @@ public class AuthController {
                 request.username(), request.password(), request.displayName(), RequestMetadataFactory.current())));
     }
 
+    /** 校验登录凭据并返回会话令牌。 */
     @PostMapping("/login")
     public ApiResponse<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         AuthService.LoginResult result =
@@ -44,12 +47,14 @@ public class AuthController {
         return ApiResponse.success(new LoginResponse(result.token(), UserResponse.from(result.user())));
     }
 
+    /** 注销当前会话。 */
     @PostMapping("/logout")
     public ApiResponse<Void> logout() {
         authService.logout(currentUser.requireId(), RequestMetadataFactory.current());
         return ApiResponse.success(null);
     }
 
+    /** 查询当前登录用户信息。 */
     @GetMapping("/me")
     public ApiResponse<UserResponse> me() {
         UserSummary user = authService.current(currentUser.requireId()).toSummary();

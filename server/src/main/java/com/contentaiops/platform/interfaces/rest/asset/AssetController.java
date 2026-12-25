@@ -1,6 +1,7 @@
 package com.contentaiops.platform.interfaces.rest.asset;
 
 import com.contentaiops.platform.application.asset.AssetApplicationService;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.in.CurrentUser;
 import com.contentaiops.platform.interfaces.rest.asset.dto.AssetResponse;
@@ -31,21 +32,27 @@ public class AssetController {
     private final AssetApplicationService assets;
     private final CurrentUser currentUser;
 
+    /** 创建资产接口适配器并注入资产用例与当前用户端口。 */
     public AssetController(AssetApplicationService assets, CurrentUser currentUser) {
         this.assets = assets;
         this.currentUser = currentUser;
     }
 
+    /** 分页查询当前工作空间内的资产。 */
     @GetMapping
     public ApiResponse<PageResponse<AssetResponse>> list(
             @PathVariable UUID workspaceId,
-            @RequestParam(defaultValue = "0") @Min(0) int page,
-            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+            @RequestParam(defaultValue = "0") @Min(value = 0, message = ErrorMessages.PAGE_CANNOT_BE_NEGATIVE) int page,
+            @RequestParam(defaultValue = "20")
+                    @Min(value = 1, message = ErrorMessages.SIZE_TOO_SMALL)
+                    @Max(value = 100, message = ErrorMessages.SIZE_TOO_LARGE)
+                    int size) {
         var result = assets.list(
                 workspaceId, new PageRequest(page, size), currentUser.requireId(), RequestMetadataFactory.current());
         return ApiResponse.success(PageResponse.from(result, AssetResponse::from));
     }
 
+    /** 在当前工作空间内创建草稿资产。 */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<AssetResponse> create(
@@ -54,18 +61,21 @@ public class AssetController {
                 workspaceId, request.title(), currentUser.requireId(), RequestMetadataFactory.current())));
     }
 
+    /** 查询当前工作空间内的单个资产。 */
     @GetMapping("/{assetId}")
     public ApiResponse<AssetResponse> get(@PathVariable UUID workspaceId, @PathVariable UUID assetId) {
         return ApiResponse.success(AssetResponse.from(
                 assets.get(workspaceId, assetId, currentUser.requireId(), RequestMetadataFactory.current())));
     }
 
+    /** 发布当前工作空间内的草稿资产。 */
     @PostMapping("/{assetId}/publish")
     public ApiResponse<AssetResponse> publish(@PathVariable UUID workspaceId, @PathVariable UUID assetId) {
         return ApiResponse.success(AssetResponse.from(
                 assets.publish(workspaceId, assetId, currentUser.requireId(), RequestMetadataFactory.current())));
     }
 
+    /** 下架当前工作空间内的已发布资产。 */
     @PostMapping("/{assetId}/withdraw")
     public ApiResponse<AssetResponse> withdraw(@PathVariable UUID workspaceId, @PathVariable UUID assetId) {
         return ApiResponse.success(AssetResponse.from(

@@ -1,5 +1,6 @@
 package com.contentaiops.platform.domain.workspace;
 
+import com.contentaiops.platform.domain.DomainMessages;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Locale;
@@ -14,23 +15,31 @@ import java.util.stream.Collectors;
  * 再在对应角色上声明，无需在各应用服务里复制角色集合。
  */
 public enum WorkspaceRole {
+    /** 所有者，拥有工作空间内的全部权限。 */
     OWNER(EnumSet.allOf(WorkspacePermission.class)),
+    /** 管理员，可管理成员、查看审计并读写资产。 */
     ADMIN(
             WorkspacePermission.WORKSPACE_MANAGE_MEMBERS,
             WorkspacePermission.WORKSPACE_VIEW_AUDIT,
             WorkspacePermission.ASSET_READ,
             WorkspacePermission.ASSET_WRITE),
+    /** 运营人员，可读写资产。 */
     OPERATOR(WorkspacePermission.ASSET_READ, WorkspacePermission.ASSET_WRITE),
+    /** 制作人员，可读写资产。 */
     PRODUCER(WorkspacePermission.ASSET_READ, WorkspacePermission.ASSET_WRITE),
+    /** 审核人员，仅可读取资产。 */
     REVIEWER(WorkspacePermission.ASSET_READ),
+    /** 只读成员，仅可读取资产。 */
     VIEWER(WorkspacePermission.ASSET_READ);
 
     private final Set<WorkspacePermission> permissions;
 
+    /** 使用权限列表构造角色。 */
     WorkspaceRole(WorkspacePermission... permissions) {
         this.permissions = Set.copyOf(Arrays.asList(permissions));
     }
 
+    /** 使用权限集合构造角色，便于 OWNER 一次性声明全部权限。 */
     WorkspaceRole(Set<WorkspacePermission> permissions) {
         this.permissions = Set.copyOf(permissions);
     }
@@ -59,6 +68,6 @@ public enum WorkspaceRole {
 
     /** 从数据库代码还原角色，未知代码视为数据损坏并抛出异常。 */
     public static WorkspaceRole fromDatabase(String value) {
-        return parse(value).orElseThrow(() -> new IllegalStateException("Unknown workspace role: " + value));
+        return parse(value).orElseThrow(() -> new IllegalStateException(DomainMessages.unknownWorkspaceRole(value)));
     }
 }

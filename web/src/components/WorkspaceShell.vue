@@ -28,6 +28,7 @@ const emit = defineEmits<{
   (event: 'createAsset', title: string): void
 }>()
 
+/** 读取下拉框当前值并通知状态层切换工作空间。 */
 function onWorkspaceChange(event: Event) {
   emit('switchWorkspace', (event.target as HTMLSelectElement).value)
 }

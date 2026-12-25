@@ -10,6 +10,7 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface WorkspaceMapper extends BaseMapper<WorkspaceEntity> {
+    /** 分页查询用户当前有效参与的工作空间。 */
     @Select(
             """
             SELECT w.id, w.name, w.timezone, w.created_at, w.created_by, w.updated_at, w.updated_by, w.lock_version

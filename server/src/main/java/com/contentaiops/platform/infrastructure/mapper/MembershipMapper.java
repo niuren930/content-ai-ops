@@ -10,6 +10,7 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface MembershipMapper extends BaseMapper<MembershipEntity> {
+    /** 查询指定用户在工作空间内的成员关系，并补充用户展示信息。 */
     @Select(
             """
             SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at,
@@ -20,6 +21,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             """)
     List<MembershipEntity> selectForUser(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId);
 
+    /** 按创建时间正序分页查询工作空间成员，并关联用户账户信息。 */
     @Select(
             """
             SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at,

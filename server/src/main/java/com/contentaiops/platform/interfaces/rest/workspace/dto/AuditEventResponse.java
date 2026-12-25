@@ -17,6 +17,7 @@ public record AuditEventResponse(
         String requestId,
         String traceId,
         OffsetDateTime createdAt) {
+    /** 将领域审计事件转换为 REST 响应 DTO。 */
     public static AuditEventResponse from(AuditEvent event) {
         return new AuditEventResponse(
                 event.id(),

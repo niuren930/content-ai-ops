@@ -4,6 +4,7 @@ import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
@@ -36,7 +37,7 @@ public class WorkspaceAccessService {
                     AuditAction.WORKSPACE_ACCESS,
                     "Workspace",
                     workspaceId);
-            throw new ApplicationExceptions.Forbidden("User is not an active member of this workspace");
+            throw new ApplicationExceptions.Forbidden(ErrorMessages.NOT_ACTIVE_WORKSPACE_MEMBER);
         }
         if (!membership.roleCode().allows(permission)) {
             audit.recordDenied(
@@ -44,7 +45,7 @@ public class WorkspaceAccessService {
                     AuditAction.WORKSPACE_ACTION,
                     "Workspace",
                     workspaceId);
-            throw new ApplicationExceptions.Forbidden("Role is not allowed for this action");
+            throw new ApplicationExceptions.Forbidden(ErrorMessages.ROLE_FORBIDDEN);
         }
         return new WorkspaceContext(workspaceId, userId, membership);
     }

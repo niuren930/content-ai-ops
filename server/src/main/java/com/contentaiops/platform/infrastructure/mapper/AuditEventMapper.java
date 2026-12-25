@@ -10,6 +10,7 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface AuditEventMapper extends BaseMapper<AuditEventEntity> {
+    /** 按工作空间分页查询最近审计事件，使用创建时间和 ID 倒序保证分页稳定。 */
     @Select(
             """
             SELECT id, workspace_id, actor_user_id, subject, action, object_type, object_id,

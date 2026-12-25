@@ -1,0 +1,131 @@
+package com.contentaiops.platform.application.error;
+
+/**
+ * 用户可见错误提示与校验文案的静态定义。
+ *
+ * <p>保留 HTTP 错误码和异常类型为英文机器标识，仅集中维护面向用户的中文提示，便于统一调整和国际化。
+ */
+public final class ErrorMessages {
+    /** 静态消息常量类不允许实例化。 */
+    private ErrorMessages() {}
+
+    /** 用户名必填提示。 */
+    public static final String USERNAME_REQUIRED = "用户名不能为空";
+
+    /** 用户名长度提示。 */
+    public static final String USERNAME_SIZE = "用户名长度必须在 {min} 到 {max} 个字符之间";
+
+    /** 密码必填提示。 */
+    public static final String PASSWORD_REQUIRED = "密码不能为空";
+
+    /** 密码长度提示。 */
+    public static final String PASSWORD_SIZE = "密码长度必须在 {min} 到 {max} 个字符之间";
+
+    /** 显示名称必填提示。 */
+    public static final String DISPLAY_NAME_REQUIRED = "显示名称不能为空";
+
+    /** 显示名称长度提示。 */
+    public static final String DISPLAY_NAME_SIZE = "显示名称长度必须在 {min} 到 {max} 个字符之间";
+
+    /** 工作空间名称必填提示。 */
+    public static final String WORKSPACE_NAME_REQUIRED = "工作空间名称不能为空";
+
+    /** 工作空间名称长度提示。 */
+    public static final String WORKSPACE_NAME_SIZE = "工作空间名称不能超过 {max} 个字符";
+
+    /** 时区必填提示。 */
+    public static final String TIMEZONE_REQUIRED = "时区不能为空";
+
+    /** 时区长度提示。 */
+    public static final String TIMEZONE_SIZE = "时区不能超过 {max} 个字符";
+
+    /** 成员用户名必填提示。 */
+    public static final String MEMBER_USERNAME_REQUIRED = "成员用户名不能为空";
+
+    /** 角色必填提示。 */
+    public static final String ROLE_REQUIRED = "角色不能为空";
+
+    /** 角色代码长度提示。 */
+    public static final String ROLE_SIZE = "角色代码不能超过 {max} 个字符";
+
+    /** 资产标题必填提示。 */
+    public static final String ASSET_TITLE_REQUIRED = "资产标题不能为空";
+
+    /** 资产标题长度提示。 */
+    public static final String ASSET_TITLE_SIZE = "资产标题不能超过 {max} 个字符";
+
+    /** 页码最小值提示。 */
+    public static final String PAGE_CANNOT_BE_NEGATIVE = "页码不能小于 0";
+
+    /** 每页数量最小值提示。 */
+    public static final String SIZE_TOO_SMALL = "每页数量不能小于 1";
+
+    /** 每页数量最大值提示。 */
+    public static final String SIZE_TOO_LARGE = "每页数量不能超过 100";
+
+    /** 分页对象每页数量范围提示。 */
+    public static final String INVALID_PAGE_SIZE = "每页数量必须在 1 到 100 之间";
+
+    /** 未登录或登录失效提示。 */
+    public static final String AUTHENTICATION_REQUIRED = "请先登录";
+
+    /** 默认资源不存在提示。 */
+    public static final String RESOURCE_NOT_FOUND = "请求的资源不存在";
+
+    /** 默认资源冲突提示。 */
+    public static final String RESOURCE_CONFLICT = "资源状态与现有记录冲突";
+
+    /** 通用参数错误提示。 */
+    public static final String INVALID_REQUEST = "请求参数无效";
+
+    /** 路径或查询参数类型错误提示。 */
+    public static final String INVALID_PARAMETER_TYPE = "请求参数格式不正确";
+
+    /** 必填请求头缺失提示。 */
+    public static final String MISSING_REQUEST_HEADER = "缺少必要的请求头";
+
+    /** 请求体解析失败提示。 */
+    public static final String MALFORMED_REQUEST_BODY = "请求体格式错误或包含未知字段";
+
+    /** 未预期系统异常提示。 */
+    public static final String INTERNAL_SERVER_ERROR = "服务器内部错误，请稍后重试";
+
+    /** 资产不存在提示。 */
+    public static final String ASSET_NOT_FOUND = "资产不存在";
+
+    /** 资产创建失败提示。 */
+    public static final String ASSET_CREATE_FAILED = "资产创建失败，请稍后重试";
+
+    /** 资产并发修改冲突提示。 */
+    public static final String ASSET_UPDATE_CONFLICT = "资产已被其他请求修改或删除，请刷新后重试";
+
+    /** 用户名重复提示。 */
+    public static final String USERNAME_ALREADY_EXISTS = "用户名已存在";
+
+    /** 登录凭据错误提示。 */
+    public static final String INVALID_CREDENTIALS = "用户名或密码错误";
+
+    /** 用户不存在提示。 */
+    public static final String USER_NOT_FOUND = "用户不存在";
+
+    /** BCrypt 密码长度限制提示。 */
+    public static final String PASSWORD_TOO_LONG = "密码长度不能超过 72 个 UTF-8 字节";
+
+    /** 工作空间角色非法提示。 */
+    public static final String INVALID_WORKSPACE_ROLE = "工作空间角色无效";
+
+    /** 用户已加入工作空间提示。 */
+    public static final String USER_ALREADY_WORKSPACE_MEMBER = "用户已经是该工作空间的成员";
+
+    /** 非工作空间有效成员提示。 */
+    public static final String NOT_ACTIVE_WORKSPACE_MEMBER = "当前用户不是该工作空间的有效成员";
+
+    /** 角色权限不足提示。 */
+    public static final String ROLE_FORBIDDEN = "当前角色无权执行此操作";
+
+    /** 数据完整性冲突日志模板。 */
+    public static final String LOG_DATA_INTEGRITY_CONFLICT = "数据完整性冲突：{}";
+
+    /** 未处理异常日志模板。 */
+    public static final String LOG_UNHANDLED_EXCEPTION = "未处理的系统异常 requestId={} path={}";
+}

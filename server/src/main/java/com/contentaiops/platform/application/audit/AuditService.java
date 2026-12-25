@@ -48,6 +48,7 @@ public class AuditService {
         repository.record(event(context, action, objectType, objectId, AuditOutcome.DENIED));
     }
 
+    /** 组装完整审计事件，并注入统一时间与请求追踪信息。 */
     private AuditEvent event(
             AuditContext context, AuditAction action, String objectType, UUID objectId, AuditOutcome outcome) {
         return new AuditEvent(

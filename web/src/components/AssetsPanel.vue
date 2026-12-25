@@ -13,6 +13,7 @@ const emit = defineEmits<{
 
 const title = ref('')
 
+/** 校验资产标题后发出创建事件，并清空输入框。 */
 function submitAsset() {
   const value = title.value.trim()
   if (!value) return

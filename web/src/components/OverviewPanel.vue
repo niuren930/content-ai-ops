@@ -14,6 +14,7 @@ const emit = defineEmits<{
 
 const workspaceName = ref('')
 
+/** 校验工作空间名称后发出创建事件，并清空输入框。 */
 function submitWorkspace() {
   const name = workspaceName.value.trim()
   if (!name) return

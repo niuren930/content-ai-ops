@@ -4,6 +4,7 @@ import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.identity.SessionPort;
 import com.contentaiops.platform.application.port.out.identity.UserAccountRepository;
 import com.contentaiops.platform.domain.audit.AuditAction;
@@ -50,14 +51,14 @@ public class AuthService {
         requireSupportedPassword(password);
         String normalized = username.trim().toLowerCase(Locale.ROOT);
         if (users.findByUsername(normalized).isPresent()) {
-            throw new ApplicationExceptions.Conflict("Username already exists");
+            throw new ApplicationExceptions.Conflict(ErrorMessages.USERNAME_ALREADY_EXISTS);
         }
         UserAccount user;
         try {
             user = users.save(UserAccount.create(
                     normalized, passwordEncoder.encode(password), displayName.trim(), OffsetDateTime.now(clock)));
         } catch (DataIntegrityViolationException exception) {
-            throw new ApplicationExceptions.Conflict("Username already exists");
+            throw new ApplicationExceptions.Conflict(ErrorMessages.USERNAME_ALREADY_EXISTS);
         }
         audit.recordSuccess(
                 AuditContext.subject(null, user.id(), user.username(), request),
@@ -71,14 +72,14 @@ public class AuthService {
     public LoginResult login(String username, String password, RequestMetadata request) {
         requireSupportedPassword(password);
         UserAccount user = users.findByUsername(username.trim().toLowerCase(Locale.ROOT))
-                .orElseThrow(() -> new ApplicationExceptions.BadRequest("Invalid username or password"));
+                .orElseThrow(() -> new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_CREDENTIALS));
         if (!user.isActive() || !passwordEncoder.matches(password, user.passwordHash())) {
             audit.recordDenied(
                     AuditContext.subject(null, user.id(), user.username(), request),
                     AuditAction.AUTH_LOGIN,
                     "User",
                     user.id());
-            throw new ApplicationExceptions.BadRequest("Invalid username or password");
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_CREDENTIALS);
         }
         String token = sessions.login(user.id());
         audit.recordSuccess(
@@ -102,12 +103,14 @@ public class AuthService {
 
     /** 根据用户 ID 返回账户，不存在时抛出统一资源错误。 */
     public UserAccount current(UUID userId) {
-        return users.findById(userId).orElseThrow(() -> new ApplicationExceptions.NotFound("User not found"));
+        return users.findById(userId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.USER_NOT_FOUND));
     }
 
+    /** 在编码或校验密码前检查 BCrypt 的 72 字节上限，避免底层算法抛出不友好的异常。 */
     private void requireSupportedPassword(String password) {
         if (password.getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_PASSWORD_BYTES) {
-            throw new ApplicationExceptions.BadRequest("Password must not exceed 72 UTF-8 bytes");
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.PASSWORD_TOO_LONG);
         }
     }
 

@@ -12,6 +12,7 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface AssetMapper extends BaseMapper<AssetEntity> {
+    /** 按工作空间分页查询资产，使用创建时间和 ID 保证结果顺序稳定。 */
     @Select(
             """
             SELECT id, workspace_id, title, status, created_at, created_by, updated_at, updated_by, lock_version
@@ -23,6 +24,7 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
     List<AssetEntity> selectPageByWorkspace(
             @Param("workspaceId") UUID workspaceId, @Param("offset") long offset, @Param("limit") int limit);
 
+    /** 仅当资产属于指定工作空间且版本号匹配时更新，并原子递增版本号。 */
     @Update(
             """
             UPDATE asset

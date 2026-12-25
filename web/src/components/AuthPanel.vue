@@ -18,6 +18,7 @@ const username = ref('')
 const password = ref('')
 const displayName = ref('')
 
+/** 收集当前认证表单并交给根状态层处理。 */
 function submit() {
   emit('authenticate', {
     mode: props.mode,

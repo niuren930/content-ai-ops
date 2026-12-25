@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class SaTokenCurrentUser implements CurrentUser {
 
+    /** 校验登录状态并解析当前用户 UUID。 */
     @Override
     public UUID requireId() {
         StpUtil.checkLogin();

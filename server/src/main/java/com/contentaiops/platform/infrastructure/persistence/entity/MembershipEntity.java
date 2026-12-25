@@ -32,74 +32,92 @@ public class MembershipEntity {
     @TableField(exist = false)
     private String displayName;
 
+    /** 获取成员关系主键。 */
     public UUID getId() {
         return id;
     }
 
+    /** 设置成员关系主键。 */
     public void setId(UUID id) {
         this.id = id;
     }
 
+    /** 获取所属工作空间 ID。 */
     public UUID getWorkspaceId() {
         return workspaceId;
     }
 
+    /** 设置所属工作空间 ID。 */
     public void setWorkspaceId(UUID workspaceId) {
         this.workspaceId = workspaceId;
     }
 
+    /** 获取成员用户 ID。 */
     public UUID getUserId() {
         return userId;
     }
 
+    /** 设置成员用户 ID。 */
     public void setUserId(UUID userId) {
         this.userId = userId;
     }
 
+    /** 获取成员主体标识。 */
     public String getSubject() {
         return subject;
     }
 
+    /** 设置成员主体标识。 */
     public void setSubject(String subject) {
         this.subject = subject;
     }
 
+    /** 获取成员角色代码。 */
     public String getRoleCode() {
         return roleCode;
     }
 
+    /** 设置成员角色代码。 */
     public void setRoleCode(String roleCode) {
         this.roleCode = roleCode;
     }
 
+    /** 获取成员状态代码。 */
     public String getStatus() {
         return status;
     }
 
+    /** 设置成员状态代码。 */
     public void setStatus(String status) {
         this.status = status;
     }
 
+    /** 获取成员关系创建时间。 */
     public OffsetDateTime getCreatedAt() {
         return createdAt;
     }
 
+    /** 设置成员关系创建时间。 */
     public void setCreatedAt(OffsetDateTime createdAt) {
         this.createdAt = createdAt;
     }
 
+    /** 获取关联查询填充的用户登录名。 */
     public String getUsername() {
         return username;
     }
 
+    /** 设置关联查询填充的用户登录名。 */
     public void setUsername(String username) {
         this.username = username;
     }
 
+    /** 获取关联查询填充的用户展示名称。 */
     public String getDisplayName() {
         return displayName;
     }
 
+    /** 设置关联查询填充的用户展示名称。 */
     public void setDisplayName(String displayName) {
         this.displayName = displayName;
     }

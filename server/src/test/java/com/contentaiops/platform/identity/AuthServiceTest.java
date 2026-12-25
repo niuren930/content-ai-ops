@@ -12,6 +12,7 @@ import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.identity.AuthService;
 import com.contentaiops.platform.application.port.out.identity.SessionPort;
 import com.contentaiops.platform.application.port.out.identity.UserAccountRepository;
@@ -88,7 +89,9 @@ class AuthServiceTest {
         when(passwordEncoder.matches("wrong", "stored-hash")).thenReturn(false);
         AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
 
-        assertThrows(ApplicationExceptions.BadRequest.class, () -> service.login("alice", "wrong", REQUEST));
+        ApplicationExceptions.BadRequest exception =
+                assertThrows(ApplicationExceptions.BadRequest.class, () -> service.login("alice", "wrong", REQUEST));
+        assertEquals(ErrorMessages.INVALID_CREDENTIALS, exception.getMessage());
         verify(sessions, never()).login(any());
         verify(audit)
                 .recordDenied(
@@ -131,9 +134,12 @@ class AuthServiceTest {
         AuthService service = new AuthService(users, passwordEncoder, sessions, audit, CLOCK);
         String tooLong = "x".repeat(73);
 
-        assertThrows(
+        ApplicationExceptions.BadRequest registerException = assertThrows(
                 ApplicationExceptions.BadRequest.class, () -> service.register("alice", tooLong, "Alice", REQUEST));
-        assertThrows(ApplicationExceptions.BadRequest.class, () -> service.login("alice", tooLong, REQUEST));
+        ApplicationExceptions.BadRequest loginException =
+                assertThrows(ApplicationExceptions.BadRequest.class, () -> service.login("alice", tooLong, REQUEST));
+        assertEquals(ErrorMessages.PASSWORD_TOO_LONG, registerException.getMessage());
+        assertEquals(ErrorMessages.PASSWORD_TOO_LONG, loginException.getMessage());
         verify(passwordEncoder, never()).encode(any());
         verify(passwordEncoder, never()).matches(any(), any());
     }

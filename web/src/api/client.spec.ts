@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ApiClient, ApiError } from './client'
 import { PlatformApi } from './platform'
 
+/** 构造带 JSON Content-Type 的模拟响应，供客户端单元测试使用。 */
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -36,7 +37,7 @@ describe('ApiClient', () => {
         {
           code: 'FORBIDDEN',
           title: 'FORBIDDEN',
-          detail: 'Role is not allowed for this action',
+          detail: '当前角色无权执行此操作',
           status: 403,
           requestId: 'request-2',
         },
@@ -57,7 +58,7 @@ describe('ApiClient', () => {
 
   it('notifies session expiry on 401 responses', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
-      jsonResponse({ code: 'AUTH_REQUIRED', detail: 'Authentication is required' }, 401) as unknown as Response,
+      jsonResponse({ code: 'AUTH_REQUIRED', detail: '请先登录' }, 401) as unknown as Response,
     )
     const unauthorizedHandler = vi.fn()
     const client = new ApiClient({ fetchImpl })

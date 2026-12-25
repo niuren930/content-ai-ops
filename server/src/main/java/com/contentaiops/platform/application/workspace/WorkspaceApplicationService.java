@@ -4,6 +4,7 @@ import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.audit.AuditEventRepository;
@@ -32,6 +33,7 @@ public class WorkspaceApplicationService {
     private final AuditService audit;
     private final AuditEventRepository auditEvents;
 
+    /** 创建工作空间应用服务并注入仓储、权限和审计依赖。 */
     public WorkspaceApplicationService(
             WorkspaceRepository workspaces,
             WorkspaceAccessService access,
@@ -88,12 +90,12 @@ public class WorkspaceApplicationService {
                 access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
         WorkspaceRole workspaceRole = WorkspaceRole.parse(role)
                 .filter(candidate -> candidate != WorkspaceRole.OWNER)
-                .orElseThrow(() -> new ApplicationExceptions.BadRequest("Invalid workspace role"));
+                .orElseThrow(() -> new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE));
 
         UserAccount user = users.findByUsername(username.trim().toLowerCase(Locale.ROOT))
-                .orElseThrow(() -> new ApplicationExceptions.NotFound("User not found"));
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.USER_NOT_FOUND));
         if (workspaces.findMembership(context.workspaceId(), user.id()).isPresent()) {
-            throw new ApplicationExceptions.Conflict("User is already a workspace member");
+            throw new ApplicationExceptions.Conflict(ErrorMessages.USER_ALREADY_WORKSPACE_MEMBER);
         }
         try {
             WorkspaceMembership membership = workspaces.addMember(
@@ -110,7 +112,8 @@ public class WorkspaceApplicationService {
                     user.id());
             return membership;
         } catch (DataIntegrityViolationException exception) {
-            throw new ApplicationExceptions.Conflict("User is already a workspace member");
+            // 先查后写仍可能并发冲突，由数据库唯一约束兜底并统一转换为业务冲突。
+            throw new ApplicationExceptions.Conflict(ErrorMessages.USER_ALREADY_WORKSPACE_MEMBER);
         }
     }
 

@@ -1,5 +1,6 @@
 package com.contentaiops.platform.interfaces.rest.workspace;
 
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.in.CurrentUser;
 import com.contentaiops.platform.application.workspace.WorkspaceApplicationService;
@@ -26,28 +27,34 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+/** 工作空间 HTTP 适配器，只负责协议转换。 */
 @RestController
 @RequestMapping("/api/v1/workspaces")
 @Validated
-/** 工作空间 HTTP 适配器，只负责协议转换。 */
 public class WorkspaceController {
     private final WorkspaceApplicationService workspaces;
     private final CurrentUser currentUser;
 
+    /** 创建工作空间接口适配器并注入工作空间用例与当前用户端口。 */
     public WorkspaceController(WorkspaceApplicationService workspaces, CurrentUser currentUser) {
         this.workspaces = workspaces;
         this.currentUser = currentUser;
     }
 
+    /** 分页查询当前用户可访问的工作空间。 */
     @GetMapping
     public ApiResponse<PageResponse<WorkspaceResponse>> list(
-            @RequestParam(defaultValue = "0") @Min(0) int page,
-            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+            @RequestParam(defaultValue = "0") @Min(value = 0, message = ErrorMessages.PAGE_CANNOT_BE_NEGATIVE) int page,
+            @RequestParam(defaultValue = "20")
+                    @Min(value = 1, message = ErrorMessages.SIZE_TOO_SMALL)
+                    @Max(value = 100, message = ErrorMessages.SIZE_TOO_LARGE)
+                    int size) {
         var result =
                 workspaces.list(currentUser.requireId(), new PageRequest(page, size), RequestMetadataFactory.current());
         return ApiResponse.success(PageResponse.from(result, WorkspaceResponse::from));
     }
 
+    /** 创建新的工作空间，并将当前用户登记为所有者。 */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<WorkspaceResponse> create(@Valid @RequestBody CreateWorkspaceRequest request) {
@@ -55,16 +62,21 @@ public class WorkspaceController {
                 request.name(), request.timezone(), currentUser.requireId(), RequestMetadataFactory.current())));
     }
 
+    /** 分页查询工作空间成员列表。 */
     @GetMapping("/{workspaceId}/members")
     public ApiResponse<PageResponse<WorkspaceMemberResponse>> members(
             @PathVariable UUID workspaceId,
-            @RequestParam(defaultValue = "0") @Min(0) int page,
-            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+            @RequestParam(defaultValue = "0") @Min(value = 0, message = ErrorMessages.PAGE_CANNOT_BE_NEGATIVE) int page,
+            @RequestParam(defaultValue = "20")
+                    @Min(value = 1, message = ErrorMessages.SIZE_TOO_SMALL)
+                    @Max(value = 100, message = ErrorMessages.SIZE_TOO_LARGE)
+                    int size) {
         var result = workspaces.members(
                 workspaceId, new PageRequest(page, size), currentUser.requireId(), RequestMetadataFactory.current());
         return ApiResponse.success(PageResponse.from(result, WorkspaceMemberResponse::from));
     }
 
+    /** 向工作空间添加已有用户作为新成员。 */
     @PostMapping("/{workspaceId}/members")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<WorkspaceMemberResponse> addMember(
@@ -77,11 +89,15 @@ public class WorkspaceController {
                 RequestMetadataFactory.current())));
     }
 
+    /** 分页查询工作空间审计事件。 */
     @GetMapping("/{workspaceId}/audit")
     public ApiResponse<PageResponse<AuditEventResponse>> audit(
             @PathVariable UUID workspaceId,
-            @RequestParam(defaultValue = "0") @Min(0) int page,
-            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+            @RequestParam(defaultValue = "0") @Min(value = 0, message = ErrorMessages.PAGE_CANNOT_BE_NEGATIVE) int page,
+            @RequestParam(defaultValue = "20")
+                    @Min(value = 1, message = ErrorMessages.SIZE_TOO_SMALL)
+                    @Max(value = 100, message = ErrorMessages.SIZE_TOO_LARGE)
+                    int size) {
         var result = workspaces.audit(
                 workspaceId, new PageRequest(page, size), currentUser.requireId(), RequestMetadataFactory.current());
         return ApiResponse.success(PageResponse.from(result, AuditEventResponse::from));

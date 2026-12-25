@@ -6,9 +6,12 @@ import java.util.UUID;
 
 /** 用户账户持久化端口。 */
 public interface UserAccountRepository {
+    /** 按归一化后的用户名查询账户。 */
     Optional<UserAccount> findByUsername(String username);
 
+    /** 按用户 ID 查询账户。 */
     Optional<UserAccount> findById(UUID id);
 
+    /** 保存新账户并返回持久化后的领域对象。 */
     UserAccount save(UserAccount account);
 }

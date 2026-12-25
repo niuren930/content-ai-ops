@@ -25,58 +25,72 @@ public class UserAccountEntity {
     /** 最近更新时间。 */
     private OffsetDateTime updatedAt;
 
+    /** 获取用户账户主键。 */
     public UUID getId() {
         return id;
     }
 
+    /** 设置用户账户主键。 */
     public void setId(UUID id) {
         this.id = id;
     }
 
+    /** 获取登录名。 */
     public String getUsername() {
         return username;
     }
 
+    /** 设置登录名。 */
     public void setUsername(String username) {
         this.username = username;
     }
 
+    /** 获取密码摘要。 */
     public String getPasswordHash() {
         return passwordHash;
     }
 
+    /** 设置密码摘要。 */
     public void setPasswordHash(String passwordHash) {
         this.passwordHash = passwordHash;
     }
 
+    /** 获取展示名称。 */
     public String getDisplayName() {
         return displayName;
     }
 
+    /** 设置展示名称。 */
     public void setDisplayName(String displayName) {
         this.displayName = displayName;
     }
 
+    /** 获取账户状态代码。 */
     public String getStatus() {
         return status;
     }
 
+    /** 设置账户状态代码。 */
     public void setStatus(String status) {
         this.status = status;
     }
 
+    /** 获取创建时间。 */
     public OffsetDateTime getCreatedAt() {
         return createdAt;
     }
 
+    /** 设置创建时间。 */
     public void setCreatedAt(OffsetDateTime createdAt) {
         this.createdAt = createdAt;
     }
 
+    /** 获取最近更新时间。 */
     public OffsetDateTime getUpdatedAt() {
         return updatedAt;
     }
 
+    /** 设置最近更新时间。 */
     public void setUpdatedAt(OffsetDateTime updatedAt) {
         this.updatedAt = updatedAt;
     }

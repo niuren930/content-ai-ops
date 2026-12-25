@@ -31,74 +31,92 @@ public class AssetEntity {
     @Version
     private Long lockVersion;
 
+    /** 获取资产主键。 */
     public UUID getId() {
         return id;
     }
 
+    /** 设置资产主键。 */
     public void setId(UUID id) {
         this.id = id;
     }
 
+    /** 获取所属工作空间 ID。 */
     public UUID getWorkspaceId() {
         return workspaceId;
     }
 
+    /** 设置所属工作空间 ID。 */
     public void setWorkspaceId(UUID workspaceId) {
         this.workspaceId = workspaceId;
     }
 
+    /** 获取资产标题。 */
     public String getTitle() {
         return title;
     }
 
+    /** 设置资产标题。 */
     public void setTitle(String title) {
         this.title = title;
     }
 
+    /** 获取资产状态代码。 */
     public String getStatus() {
         return status;
     }
 
+    /** 设置资产状态代码。 */
     public void setStatus(String status) {
         this.status = status;
     }
 
+    /** 获取创建时间。 */
     public OffsetDateTime getCreatedAt() {
         return createdAt;
     }
 
+    /** 设置创建时间。 */
     public void setCreatedAt(OffsetDateTime createdAt) {
         this.createdAt = createdAt;
     }
 
+    /** 获取创建人标识。 */
     public String getCreatedBy() {
         return createdBy;
     }
 
+    /** 设置创建人标识。 */
     public void setCreatedBy(String createdBy) {
         this.createdBy = createdBy;
     }
 
+    /** 获取最近更新时间。 */
     public OffsetDateTime getUpdatedAt() {
         return updatedAt;
     }
 
+    /** 设置最近更新时间。 */
     public void setUpdatedAt(OffsetDateTime updatedAt) {
         this.updatedAt = updatedAt;
     }
 
+    /** 获取最近更新人标识。 */
     public String getUpdatedBy() {
         return updatedBy;
     }
 
+    /** 设置最近更新人标识。 */
     public void setUpdatedBy(String updatedBy) {
         this.updatedBy = updatedBy;
     }
 
+    /** 获取乐观锁版本号。 */
     public Long getLockVersion() {
         return lockVersion;
     }
 
+    /** 设置乐观锁版本号。 */
     public void setLockVersion(Long lockVersion) {
         this.lockVersion = lockVersion;
     }

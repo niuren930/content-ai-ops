@@ -15,10 +15,12 @@ import org.springframework.stereotype.Repository;
 public class AuditEventRepositoryImpl implements AuditEventRepository {
     private final AuditEventMapper mapper;
 
+    /** 创建审计事件持久化适配器并注入 Mapper。 */
     public AuditEventRepositoryImpl(AuditEventMapper mapper) {
         this.mapper = mapper;
     }
 
+    /** 将领域审计事件写入数据库。 */
     @Override
     public void record(AuditEvent event) {
         AuditEventEntity entity = new AuditEventEntity();
@@ -36,6 +38,7 @@ public class AuditEventRepositoryImpl implements AuditEventRepository {
         mapper.insert(entity);
     }
 
+    /** 按工作空间和分页窗口查询最近审计事件。 */
     @Override
     public List<AuditEvent> findByWorkspace(UUID workspaceId, long offset, int limit) {
         return mapper.selectRecentByWorkspace(workspaceId, offset, limit).stream()
@@ -43,6 +46,7 @@ public class AuditEventRepositoryImpl implements AuditEventRepository {
                 .toList();
     }
 
+    /** 将审计事件实体还原为领域对象。 */
     private AuditEvent toDomain(AuditEventEntity entity) {
         return new AuditEvent(
                 entity.getId(),

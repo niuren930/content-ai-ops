@@ -33,90 +33,112 @@ public class AuditEventEntity {
     /** 事件发生时间。 */
     private OffsetDateTime createdAt;
 
+    /** 获取审计事件主键。 */
     public UUID getId() {
         return id;
     }
 
+    /** 设置审计事件主键。 */
     public void setId(UUID id) {
         this.id = id;
     }
 
+    /** 获取所属工作空间 ID。 */
     public UUID getWorkspaceId() {
         return workspaceId;
     }
 
+    /** 设置所属工作空间 ID。 */
     public void setWorkspaceId(UUID workspaceId) {
         this.workspaceId = workspaceId;
     }
 
+    /** 获取操作人用户 ID。 */
     public UUID getActorUserId() {
         return actorUserId;
     }
 
+    /** 设置操作人用户 ID。 */
     public void setActorUserId(UUID actorUserId) {
         this.actorUserId = actorUserId;
     }
 
+    /** 获取操作主体展示标识。 */
     public String getSubject() {
         return subject;
     }
 
+    /** 设置操作主体展示标识。 */
     public void setSubject(String subject) {
         this.subject = subject;
     }
 
+    /** 获取审计动作代码。 */
     public String getAction() {
         return action;
     }
 
+    /** 设置审计动作代码。 */
     public void setAction(String action) {
         this.action = action;
     }
 
+    /** 获取操作对象类型。 */
     public String getObjectType() {
         return objectType;
     }
 
+    /** 设置操作对象类型。 */
     public void setObjectType(String objectType) {
         this.objectType = objectType;
     }
 
+    /** 获取操作对象 ID。 */
     public UUID getObjectId() {
         return objectId;
     }
 
+    /** 设置操作对象 ID。 */
     public void setObjectId(UUID objectId) {
         this.objectId = objectId;
     }
 
+    /** 获取审计结果代码。 */
     public String getOutcome() {
         return outcome;
     }
 
+    /** 设置审计结果代码。 */
     public void setOutcome(String outcome) {
         this.outcome = outcome;
     }
 
+    /** 获取请求追踪 ID。 */
     public String getRequestId() {
         return requestId;
     }
 
+    /** 设置请求追踪 ID。 */
     public void setRequestId(String requestId) {
         this.requestId = requestId;
     }
 
+    /** 获取链路追踪 ID。 */
     public String getTraceId() {
         return traceId;
     }
 
+    /** 设置链路追踪 ID。 */
     public void setTraceId(String traceId) {
         this.traceId = traceId;
     }
 
+    /** 获取事件发生时间。 */
     public OffsetDateTime getCreatedAt() {
         return createdAt;
     }
 
+    /** 设置事件发生时间。 */
     public void setCreatedAt(OffsetDateTime createdAt) {
         this.createdAt = createdAt;
     }

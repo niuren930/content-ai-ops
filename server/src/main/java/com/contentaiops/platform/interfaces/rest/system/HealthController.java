@@ -8,16 +8,18 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+/** 服务健康检查 HTTP 适配器。 */
 @RestController
 @RequestMapping("/api/v1")
-/** 服务健康检查 HTTP 适配器。 */
 public class HealthController {
     private final String version;
 
+    /** 注入应用版本号，供健康检查响应展示。 */
     public HealthController(@Value("${info.app.version:0.1.0-SNAPSHOT}") String version) {
         this.version = version;
     }
 
+    /** 返回服务运行状态、版本和当前时间。 */
     @GetMapping("/health")
     public ApiResponse<HealthResponse> health() {
         return ApiResponse.success(new HealthResponse("content-ai-ops-api", "UP", version, OffsetDateTime.now()));

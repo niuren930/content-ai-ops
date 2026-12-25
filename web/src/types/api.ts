@@ -1,61 +1,92 @@
+/** 认证面板当前展示的模式。 */
 export type AuthMode = 'login' | 'register'
+
+/** 主工作区当前展示的页面标识。 */
 export type PageKey = 'overview' | 'assets' | 'members' | 'audit'
 
+/** 后端统一成功响应外层结构。 */
 export interface ApiResponse<T> {
+  /** 机器可读响应码。 */
   code: string
+  /** 响应说明。 */
   message: string
+  /** 具体业务数据。 */
   data: T
+  /** 请求追踪 ID。 */
   requestId: string
 }
 
+/** 后端统一分页结构。 */
 export interface PageResult<T> {
+  /** 当前页数据。 */
   items: T[]
+  /** 从 0 开始的页码。 */
   page: number
+  /** 每页最大数量。 */
   size: number
+  /** 是否还有下一页。 */
   hasMore: boolean
 }
 
+/** RFC 9457 错误响应体。 */
 export interface ProblemDetails {
+  /** 错误类型文档地址。 */
   type: string
+  /** 错误标题或稳定错误码。 */
   title: string
+  /** HTTP 状态码。 */
   status: number
+  /** 面向用户的错误详情。 */
   detail: string
+  /** 发生错误的请求路径。 */
   instance: string
+  /** 请求追踪 ID。 */
   requestId: string
+  /** 机器可读错误码。 */
   code: string
 }
 
+/** 当前登录用户公开信息。 */
 export interface User {
   id: string
   username: string
   displayName: string
+  /** ACTIVE：正常；DISABLED：已禁用。 */
   status: 'ACTIVE' | 'DISABLED'
 }
 
+/** 工作空间基础信息。 */
 export interface Workspace {
   id: string
   name: string
+  /** IANA 时区名称。 */
   timezone: string
   createdAt: string
 }
 
+/** 内容资产基础信息。 */
 export interface Asset {
   id: string
   workspaceId: string
   title: string
+  /** DRAFT：草稿；PUBLISHED：已发布；WITHDRAWN：已下架。 */
   status: 'DRAFT' | 'PUBLISHED' | 'WITHDRAWN'
   createdAt: string
 }
 
+/** 工作空间成员信息。 */
 export interface Member {
   workspaceId: string
   userId: string
   username: string
   displayName: string
+  /** OWNER 管理全部，ADMIN 管理成员，其余角色按权限矩阵只读或读写资产。 */
   roleCode: 'OWNER' | 'ADMIN' | 'OPERATOR' | 'PRODUCER' | 'REVIEWER' | 'VIEWER'
+  /** ACTIVE：有效成员；DISABLED：已停用。 */
   status: 'ACTIVE' | 'DISABLED'
 }
 
+/** 审计事件记录。 */
 export interface AuditEvent {
   id: string
   workspaceId: string | null
@@ -64,17 +95,20 @@ export interface AuditEvent {
   action: string
   objectType: string | null
   objectId: string | null
+  /** SUCCESS：操作成功；DENIED：权限校验拒绝。 */
   outcome: 'SUCCESS' | 'DENIED'
   requestId: string | null
   traceId: string | null
   createdAt: string
 }
 
+/** 登录成功后的会话与用户数据。 */
 export interface LoginResponse {
   token: string
   user: User
 }
 
+/** 认证组件提交给状态层的统一参数。 */
 export interface AuthCredentials {
   mode: AuthMode
   username: string
