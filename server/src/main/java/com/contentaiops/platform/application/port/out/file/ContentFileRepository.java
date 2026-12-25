@@ -1,0 +1,21 @@
+package com.contentaiops.platform.application.port.out.file;
+
+import com.contentaiops.platform.domain.file.ContentFile;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * 文件对象持久化端口。
+ *
+ * <p>所有查询都必须同时携带 workspaceId，持久化写入需按工作空间与摘要去重。
+ */
+public interface ContentFileRepository {
+    /** 按工作空间与文件 ID 查找文件对象。 */
+    Optional<ContentFile> findById(UUID workspaceId, UUID fileId);
+
+    /** 按工作空间与内容摘要查找首个存储修订。 */
+    Optional<ContentFile> findBySha256(UUID workspaceId, String sha256);
+
+    /** 幂等写入文件对象；并发摘要冲突时返回已经存在的记录。 */
+    ContentFile createOrGet(ContentFile file);
+}

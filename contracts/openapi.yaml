@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Content AI Ops API
-  version: 0.1.0
-  description: D1 identity, workspace isolation, scoped assets, paginated lists and structured audit.
+  version: 0.2.0
+  description: D2 identity, workspace isolation, scoped assets, tenant-scoped file upload and structured audit.
 servers:
   - url: http://localhost:8080
 tags:
@@ -10,6 +10,7 @@ tags:
   - name: auth
   - name: workspaces
   - name: assets
+  - name: files
 paths:
   /api/v1/health:
     get:
@@ -294,6 +295,83 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/assets/{assetId}/files:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/AssetPathId'
+    get:
+      summary: List files attached to a workspace asset
+      security: [{ SaToken: [] }]
+      tags: [files]
+      operationId: listAssetFiles
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Asset file page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseAssetFilePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: Upload a file and attach it to a workspace asset
+      security: [{ SaToken: [] }]
+      tags: [files]
+      operationId: uploadAssetFile
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: File uploaded and attached
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseAssetFile' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/files/{fileId}/content:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/FilePathId'
+    get:
+      summary: Download file content
+      security: [{ SaToken: [] }]
+      tags: [files]
+      operationId: downloadFileContent
+      responses:
+        '200':
+          description: File content returned as an attachment
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+            X-Content-Type-Options:
+              schema: { type: string, const: nosniff }
+          content:
+            '*/*':
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
     SaToken:
@@ -308,6 +386,11 @@ components:
       schema: { type: string, format: uuid }
     AssetPathId:
       name: assetId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    FilePathId:
+      name: fileId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -344,6 +427,11 @@ components:
           schema: { $ref: '#/components/schemas/ApiError' }
     Conflict:
       description: State or uniqueness conflict
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    PayloadTooLarge:
+      description: Upload exceeds the configured file size limit
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ApiError' }
@@ -465,6 +553,34 @@ components:
       required: [title]
       properties:
         title: { type: string, minLength: 1, maxLength: 512 }
+    AssetFile:
+      type: object
+      required:
+        - workspaceId
+        - assetId
+        - fileId
+        - originalName
+        - sizeBytes
+        - mimeType
+        - sha256
+        - uploadStatus
+        - securityStatus
+        - contentProcessingStatus
+        - storageRevision
+        - createdAt
+      properties:
+        workspaceId: { type: string, format: uuid }
+        assetId: { type: string, format: uuid }
+        fileId: { type: string, format: uuid }
+        originalName: { type: string, maxLength: 512 }
+        sizeBytes: { type: integer, format: int64, minimum: 1 }
+        mimeType: { type: string, example: application/pdf }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        uploadStatus: { type: string, enum: [UPLOADED] }
+        securityStatus: { type: string, enum: [NOT_SCANNED, CLEAN, INFECTED] }
+        contentProcessingStatus: { type: string, enum: [NOT_STARTED, PROCESSING, COMPLETED, FAILED] }
+        storageRevision: { type: integer, minimum: 1 }
+        createdAt: { type: string, format: date-time }
     AuditEvent:
       type: object
       required: [id, action, outcome, createdAt]
@@ -507,6 +623,16 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/Asset' }
+        page: { type: integer, minimum: 0 }
+        size: { type: integer, minimum: 1, maximum: 100 }
+        hasMore: { type: boolean }
+    AssetFilePage:
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AssetFile' }
         page: { type: integer, minimum: 0 }
         size: { type: integer, minimum: 1, maximum: 100 }
         hasMore: { type: boolean }
@@ -590,6 +716,20 @@ components:
           required: [data]
           properties:
             data: { $ref: '#/components/schemas/AssetPage' }
+    ApiResponseAssetFile:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/AssetFile' }
+    ApiResponseAssetFilePage:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/AssetFilePage' }
     ApiResponseAuditPage:
       allOf:
         - $ref: '#/components/schemas/ApiResponse'

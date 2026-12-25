@@ -23,8 +23,13 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-content_ai_ops}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-content_ai_ops}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-content_ai_ops_dev}
+      CONTENT_AI_OPS_STORAGE_ROOT: ${CONTENT_AI_OPS_STORAGE_ROOT:-/app/data/files}
+      CONTENT_AI_OPS_MAX_FILE_SIZE: ${CONTENT_AI_OPS_MAX_FILE_SIZE:-25MB}
+      CONTENT_AI_OPS_MAX_REQUEST_SIZE: ${CONTENT_AI_OPS_MAX_REQUEST_SIZE:-26MB}
     ports:
       - "${API_PORT:-8080}:8080"
+    volumes:
+      - api-data:/app/data
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080' || exit 1"]
       interval: 15s
@@ -38,6 +43,8 @@ services:
   web:
     build:
       context: ./web
+    environment:
+      NGINX_CLIENT_MAX_BODY_SIZE: ${NGINX_CLIENT_MAX_BODY_SIZE:-26m}
     ports:
       - "${WEB_PORT:-5173}:80"
     depends_on:
@@ -45,4 +52,5 @@ services:
 
 volumes:
   postgres-data:
+  api-data:
 

@@ -1,0 +1,318 @@
+package com.contentaiops.platform.file;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.contentaiops.platform.application.audit.AuditContext;
+import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.context.RequestMetadata;
+import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.file.AssetFileApplicationService;
+import com.contentaiops.platform.application.file.FileUploadCommand;
+import com.contentaiops.platform.application.file.FileUploadPolicy;
+import com.contentaiops.platform.application.pagination.PageRequest;
+import com.contentaiops.platform.application.port.out.asset.AssetRepository;
+import com.contentaiops.platform.application.port.out.file.AssetFileRepository;
+import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
+import com.contentaiops.platform.application.port.out.file.FileStorage;
+import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
+import com.contentaiops.platform.application.workspace.WorkspaceContext;
+import com.contentaiops.platform.domain.asset.Asset;
+import com.contentaiops.platform.domain.asset.AssetStatus;
+import com.contentaiops.platform.domain.audit.AuditAction;
+import com.contentaiops.platform.domain.file.AssetFile;
+import com.contentaiops.platform.domain.file.ContentFile;
+import com.contentaiops.platform.domain.file.ContentProcessingStatus;
+import com.contentaiops.platform.domain.file.SecurityStatus;
+import com.contentaiops.platform.domain.file.UploadStatus;
+import com.contentaiops.platform.domain.workspace.MembershipStatus;
+import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
+import com.contentaiops.platform.domain.workspace.WorkspacePermission;
+import com.contentaiops.platform.domain.workspace.WorkspaceRole;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+@ExtendWith(MockitoExtension.class)
+class AssetFileApplicationServiceTest {
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+    private static final RequestMetadata REQUEST = new RequestMetadata("request-1", "trace-1");
+    private static final String SHA256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+    @Mock
+    private ContentFileRepository files;
+
+    @Mock
+    private AssetFileRepository assetFiles;
+
+    @Mock
+    private AssetRepository assets;
+
+    @Mock
+    private FileStorage storage;
+
+    @Mock
+    private WorkspaceAccessService access;
+
+    @Mock
+    private AuditService audit;
+
+    private AssetFileApplicationService service;
+    private final UUID workspaceId = UUID.randomUUID();
+    private final UUID assetId = UUID.randomUUID();
+    private final UUID actorId = UUID.randomUUID();
+    private final WorkspaceContext workspaceContext = new WorkspaceContext(
+            workspaceId,
+            actorId,
+            new WorkspaceMembership(
+                    workspaceId, actorId, "actor", "Actor", WorkspaceRole.OWNER, MembershipStatus.ACTIVE));
+    private final Asset asset = Asset.reconstitute(
+            assetId,
+            workspaceId,
+            "Lesson",
+            AssetStatus.DRAFT,
+            OffsetDateTime.now(CLOCK),
+            OffsetDateTime.now(CLOCK),
+            0L);
+
+    @BeforeEach
+    void createService() {
+        service = new AssetFileApplicationService(
+                files, assetFiles, assets, storage, access, audit, new FileUploadPolicy(1024), CLOCK);
+    }
+
+    @Test
+    void uploadStoresContentOnceAndAuditsTheFile() throws Exception {
+        stubWritableAsset();
+        when(files.findBySha256(workspaceId, SHA256)).thenReturn(Optional.empty());
+        when(files.createOrGet(any(ContentFile.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(assetFiles.createOrGet(any(AssetFile.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        AssetFile uploaded = service.upload(
+                workspaceId,
+                assetId,
+                new FileUploadCommand(
+                        "C:\\temp\\lesson.txt",
+                        "text/plain; charset=UTF-8",
+                        5,
+                        new ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8))),
+                actorId,
+                REQUEST);
+
+        ArgumentCaptor<ContentFile> fileCaptor = ArgumentCaptor.forClass(ContentFile.class);
+        verify(files).createOrGet(fileCaptor.capture());
+        ContentFile stored = fileCaptor.getValue();
+        assertEquals("lesson.txt", stored.originalName());
+        assertEquals("text/plain", stored.mimeType());
+        assertEquals(SHA256, stored.sha256());
+        assertEquals(5, stored.sizeBytes());
+        assertEquals(workspaceId, uploaded.workspaceId());
+        assertEquals(assetId, uploaded.assetId());
+        verify(storage).put(anyString(), any(Path.class));
+        verify(audit)
+                .recordSuccess(
+                        AuditContext.actor(workspaceId, actorId, REQUEST),
+                        AuditAction.FILE_UPLOAD,
+                        "FileObject",
+                        stored.id());
+    }
+
+    @Test
+    void uploadReusesExistingContentWithSameDigest() throws Exception {
+        stubWritableAsset();
+        ContentFile existing = seededFile();
+        AssetFile attachment = AssetFile.create(workspaceId, assetId, existing, actorId, OffsetDateTime.now(CLOCK));
+        when(files.findBySha256(workspaceId, SHA256)).thenReturn(Optional.of(existing));
+        when(storage.exists(existing.objectKey())).thenReturn(true);
+        when(assetFiles.createOrGet(any(AssetFile.class))).thenReturn(attachment);
+
+        AssetFile result = service.upload(
+                workspaceId,
+                assetId,
+                new FileUploadCommand(
+                        "copy.txt",
+                        "text/plain",
+                        5,
+                        new ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8))),
+                actorId,
+                REQUEST);
+
+        assertSame(attachment, result);
+        verify(storage, never()).put(anyString(), any(Path.class));
+        verify(files, never()).createOrGet(any(ContentFile.class));
+    }
+
+    @Test
+    void uploadRejectsMissingAssetAndOversizedFileBeforeStorage() throws Exception {
+        stubWritableAsset();
+        UUID foreignAssetId = UUID.randomUUID();
+        when(assets.findById(workspaceId, foreignAssetId)).thenReturn(Optional.empty());
+
+        assertThrows(
+                ApplicationExceptions.NotFound.class,
+                () -> service.upload(
+                        workspaceId,
+                        foreignAssetId,
+                        new FileUploadCommand("a.txt", "text/plain", 1, new ByteArrayInputStream(new byte[] {1})),
+                        actorId,
+                        REQUEST));
+
+        assertThrows(
+                ApplicationExceptions.BadRequest.class,
+                () -> service.upload(
+                        workspaceId,
+                        assetId,
+                        new FileUploadCommand("a.txt", "text/plain", 2048, new ByteArrayInputStream(new byte[] {1})),
+                        actorId,
+                        REQUEST));
+        verify(storage, never()).put(anyString(), any(Path.class));
+    }
+
+    @Test
+    void uploadRejectsEmptyContent() throws Exception {
+        stubWritableAsset();
+        assertThrows(
+                ApplicationExceptions.BadRequest.class,
+                () -> service.upload(
+                        workspaceId,
+                        assetId,
+                        new FileUploadCommand("empty.txt", "text/plain", 0, new ByteArrayInputStream(new byte[0])),
+                        actorId,
+                        REQUEST));
+        verify(storage, never()).put(anyString(), any(Path.class));
+    }
+
+    @Test
+    void uploadClosesStreamWhenPermissionIsDenied() {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, REQUEST))
+                .thenThrow(new ApplicationExceptions.Forbidden("无权限"));
+        CloseTrackingInputStream content = new CloseTrackingInputStream("hello".getBytes(StandardCharsets.UTF_8));
+
+        assertThrows(
+                ApplicationExceptions.Forbidden.class,
+                () -> service.upload(
+                        workspaceId,
+                        assetId,
+                        new FileUploadCommand("lesson.txt", "text/plain", 5, content),
+                        actorId,
+                        REQUEST));
+
+        assertTrue(content.isClosed());
+    }
+
+    @Test
+    void uploadClosesStreamWhenDeclaredSizeExceedsLimit() {
+        stubWritableAsset();
+        CloseTrackingInputStream content = new CloseTrackingInputStream(new byte[] {1});
+
+        assertThrows(
+                ApplicationExceptions.BadRequest.class,
+                () -> service.upload(
+                        workspaceId,
+                        assetId,
+                        new FileUploadCommand("large.bin", "application/octet-stream", 2048, content),
+                        actorId,
+                        REQUEST));
+
+        assertTrue(content.isClosed());
+    }
+
+    @Test
+    void listUsesWorkspaceScopedAssetAndRecordsReadAudit() {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, REQUEST))
+                .thenReturn(workspaceContext);
+        when(assets.findById(workspaceId, assetId)).thenReturn(Optional.of(asset));
+        when(assetFiles.findByAsset(workspaceId, assetId, 0L, 21)).thenReturn(List.of());
+
+        var result = service.list(workspaceId, assetId, new PageRequest(0, 20), actorId, REQUEST);
+
+        assertEquals(0, result.items().size());
+        verify(audit)
+                .recordReadSuccess(
+                        AuditContext.actor(workspaceId, actorId, REQUEST), AuditAction.FILE_LIST, "Asset", assetId);
+    }
+
+    @Test
+    void downloadOpensStoredContentAndRecordsReadAudit() throws Exception {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, REQUEST))
+                .thenReturn(workspaceContext);
+        ContentFile existing = seededFile();
+        InputStream content = new ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8));
+        when(files.findById(workspaceId, existing.id())).thenReturn(Optional.of(existing));
+        when(storage.open(existing.objectKey())).thenReturn(content);
+
+        var downloaded = service.download(workspaceId, existing.id(), actorId, REQUEST);
+
+        assertSame(existing, downloaded.file());
+        assertSame(content, downloaded.content());
+        verify(audit)
+                .recordReadSuccess(
+                        AuditContext.actor(workspaceId, actorId, REQUEST),
+                        AuditAction.FILE_DOWNLOAD,
+                        "FileObject",
+                        existing.id());
+    }
+
+    private ContentFile seededFile() {
+        return ContentFile.reconstitute(
+                UUID.randomUUID(),
+                workspaceId,
+                "lesson.txt",
+                5,
+                "text/plain",
+                SHA256,
+                "workspaces/" + workspaceId + "/objects/lesson.bin",
+                UploadStatus.UPLOADED,
+                SecurityStatus.NOT_SCANNED,
+                ContentProcessingStatus.NOT_STARTED,
+                1,
+                OffsetDateTime.now(CLOCK));
+    }
+
+    private void stubWritableAsset() {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, REQUEST))
+                .thenReturn(workspaceContext);
+        when(assets.findById(workspaceId, assetId)).thenReturn(Optional.of(asset));
+    }
+
+    private static final class CloseTrackingInputStream extends ByteArrayInputStream {
+        private boolean closed;
+
+        private CloseTrackingInputStream(byte[] content) {
+            super(content);
+        }
+
+        /** 记录底层上传流是否已被应用服务关闭。 */
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            super.close();
+        }
+
+        private boolean isClosed() {
+            return closed;
+        }
+    }
+}

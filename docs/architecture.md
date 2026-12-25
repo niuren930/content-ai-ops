@@ -22,6 +22,9 @@ Application use cases receive `RequestMetadata` explicitly. `WorkspaceAccessServ
 - Read audit uses `recordReadSuccess` in a separate transaction so a read-only query transaction never writes.
 - Denied audit uses `REQUIRES_NEW` so a rejected permission check is still recorded.
 - Aggregate updates carry the expected version from the loaded aggregate. Asset updates use an explicit `UPDATE ... WHERE id AND workspace_id AND lock_version`; zero affected rows become a conflict.
+- File uploads stream through a bounded temporary file, compute SHA-256 while copying, and persist one file object per `(workspace_id, sha256, storage_revision)`.
+- File content is written through the outbound `FileStorage` port before the database unique-key race is resolved. Candidate objects use unique keys and register transaction-rollback cleanup, so losing or rolled-back uploads cannot remove a committed object.
+- Asset-to-file links are stored separately in `asset_file`; composite workspace foreign keys prevent cross-tenant relationships at the database boundary.
 
 ## HTTP conventions
 
@@ -34,6 +37,10 @@ Application use cases receive `RequestMetadata` explicitly. `WorkspaceAccessServ
 ## Data and migrations
 
 Flyway files under `server/src/main/resources/db/migration` are append-only. Add a new version for every schema or constraint change. Do not put speculative tables in the baseline without a use case and tests.
+
+## File storage boundary
+
+`application.port.out.file.FileStorage` isolates content storage from the application use cases. The default `LocalFileStorage` adapter writes under `content-ai-ops.storage.root` using temporary files and atomic moves. Internal object keys are never returned over HTTP; downloads always stream through a workspace-scoped use case that authorizes the caller and records audit.
 
 ## Adding a feature
 

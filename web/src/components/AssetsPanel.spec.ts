@@ -1,0 +1,69 @@
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+import type { Asset, AssetFile } from '../types/api'
+import AssetsPanel from './AssetsPanel.vue'
+
+const asset: Asset = {
+  id: 'asset-1',
+  workspaceId: 'workspace-1',
+  title: '课程资产',
+  status: 'DRAFT',
+  createdAt: '2026-01-01T00:00:00Z',
+}
+
+const file: AssetFile = {
+  workspaceId: 'workspace-1',
+  assetId: 'asset-1',
+  fileId: 'file-1',
+  originalName: 'lesson.pdf',
+  sizeBytes: 2048,
+  mimeType: 'application/pdf',
+  sha256: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+  uploadStatus: 'UPLOADED',
+  securityStatus: 'NOT_SCANNED',
+  contentProcessingStatus: 'NOT_STARTED',
+  storageRevision: 1,
+  createdAt: '2026-01-01T00:00:00Z',
+}
+
+describe('AssetsPanel', () => {
+  it('emits asset selection and file download actions', async () => {
+    const wrapper = mount(AssetsPanel, {
+      props: {
+        assets: [asset],
+        selectedAssetId: '',
+        assetFiles: [file],
+        assetFilesHasMore: false,
+        busy: false,
+        fileBusy: false,
+      },
+    })
+
+    const selectButton = wrapper.findAll('button').find((button) => button.text() === '管理文件')
+    await selectButton?.trigger('click')
+    expect(wrapper.emitted('selectAsset')?.[0]).toEqual(['asset-1'])
+
+    await wrapper.setProps({ selectedAssetId: 'asset-1' })
+    const downloadButton = wrapper.findAll('button').find((button) => button.text() === '下载')
+    await downloadButton?.trigger('click')
+    expect(wrapper.emitted('downloadAssetFile')?.[0]).toEqual([file])
+  })
+
+  it('requests the next file page when more files are available', async () => {
+    const wrapper = mount(AssetsPanel, {
+      props: {
+        assets: [asset],
+        selectedAssetId: 'asset-1',
+        assetFiles: [file],
+        assetFilesHasMore: true,
+        busy: false,
+        fileBusy: false,
+      },
+    })
+
+    const loadMoreButton = wrapper.findAll('button').find((button) => button.text() === '加载更多')
+    await loadMoreButton?.trigger('click')
+
+    expect(wrapper.emitted('loadMoreAssetFiles'))?.toHaveLength(1)
+  })
+})

@@ -31,5 +31,11 @@ public enum AuditAction {
     /** 发布资产。 */
     ASSET_PUBLISH,
     /** 下架资产。 */
-    ASSET_WITHDRAW
+    ASSET_WITHDRAW,
+    /** 上传文件并关联到资产。 */
+    FILE_UPLOAD,
+    /** 查询资产关联文件列表。 */
+    FILE_LIST,
+    /** 下载文件内容。 */
+    FILE_DOWNLOAD
 }

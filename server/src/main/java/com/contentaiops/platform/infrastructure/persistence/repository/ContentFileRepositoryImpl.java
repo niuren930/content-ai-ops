@@ -1,0 +1,87 @@
+package com.contentaiops.platform.infrastructure.persistence.repository;
+
+import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
+import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
+import com.contentaiops.platform.domain.file.ContentFile;
+import com.contentaiops.platform.domain.file.ContentProcessingStatus;
+import com.contentaiops.platform.domain.file.SecurityStatus;
+import com.contentaiops.platform.domain.file.UploadStatus;
+import com.contentaiops.platform.infrastructure.mapper.ContentFileMapper;
+import com.contentaiops.platform.infrastructure.persistence.entity.ContentFileEntity;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.stereotype.Repository;
+
+/** 文件对象持久化适配器，使用数据库唯一键保证工作空间内摘要去重。 */
+@Repository
+public class ContentFileRepositoryImpl implements ContentFileRepository {
+    private final ContentFileMapper mapper;
+
+    /** 创建文件对象持久化适配器并注入 Mapper。 */
+    public ContentFileRepositoryImpl(ContentFileMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    /** 按工作空间与文件 ID 查找文件对象。 */
+    @Override
+    public Optional<ContentFile> findById(UUID workspaceId, UUID fileId) {
+        return Optional.ofNullable(mapper.selectOneByWorkspaceAndId(workspaceId, fileId))
+                .map(this::toDomain);
+    }
+
+    /** 按工作空间与 SHA-256 摘要查找首个存储修订。 */
+    @Override
+    public Optional<ContentFile> findBySha256(UUID workspaceId, String sha256) {
+        return Optional.ofNullable(mapper.selectOneByWorkspaceAndSha(workspaceId, sha256, 1))
+                .map(this::toDomain);
+    }
+
+    /** 幂等写入文件对象；并发冲突时回查数据库中的胜出记录。 */
+    @Override
+    public ContentFile createOrGet(ContentFile file) {
+        ContentFileEntity entity = toEntity(file);
+        mapper.insertIgnoreConflict(entity);
+        ContentFileEntity persisted =
+                mapper.selectOneByWorkspaceAndSha(file.workspaceId(), file.sha256(), file.storageRevision());
+        if (persisted == null) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_CREATE_FAILED);
+        }
+        return toDomain(persisted);
+    }
+
+    /** 将领域文件对象转换为持久化实体。 */
+    private ContentFileEntity toEntity(ContentFile file) {
+        ContentFileEntity entity = new ContentFileEntity();
+        entity.setId(file.id());
+        entity.setWorkspaceId(file.workspaceId());
+        entity.setOriginalName(file.originalName());
+        entity.setSizeBytes(file.sizeBytes());
+        entity.setMimeType(file.mimeType());
+        entity.setSha256(file.sha256());
+        entity.setObjectKey(file.objectKey());
+        entity.setUploadStatus(file.uploadStatus().name());
+        entity.setSecurityStatus(file.securityStatus().name());
+        entity.setContentProcessingStatus(file.contentProcessingStatus().name());
+        entity.setStorageRevision(file.storageRevision());
+        entity.setCreatedAt(file.createdAt());
+        return entity;
+    }
+
+    /** 将持久化实体还原为领域文件对象。 */
+    private ContentFile toDomain(ContentFileEntity entity) {
+        return ContentFile.reconstitute(
+                entity.getId(),
+                entity.getWorkspaceId(),
+                entity.getOriginalName(),
+                entity.getSizeBytes(),
+                entity.getMimeType(),
+                entity.getSha256(),
+                entity.getObjectKey(),
+                UploadStatus.valueOf(entity.getUploadStatus()),
+                SecurityStatus.valueOf(entity.getSecurityStatus()),
+                ContentProcessingStatus.valueOf(entity.getContentProcessingStatus()),
+                entity.getStorageRevision(),
+                entity.getCreatedAt());
+    }
+}

@@ -36,4 +36,12 @@ public final class ApplicationExceptions {
             super(message);
         }
     }
+
+    /** 文件存储读取或写入失败。 */
+    public static class StorageFailure extends RuntimeException {
+        /** 使用中文提示创建存储失败异常。 */
+        public StorageFailure(String message) {
+            super(message);
+        }
+    }
 }

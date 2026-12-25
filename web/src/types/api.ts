@@ -74,6 +74,22 @@ export interface Asset {
   createdAt: string
 }
 
+/** 内容资产关联的文件对象。 */
+export interface AssetFile {
+  workspaceId: string
+  assetId: string
+  fileId: string
+  originalName: string
+  sizeBytes: number
+  mimeType: string
+  sha256: string
+  uploadStatus: 'UPLOADED'
+  securityStatus: 'NOT_SCANNED' | 'CLEAN' | 'INFECTED'
+  contentProcessingStatus: 'NOT_STARTED' | 'PROCESSING' | 'COMPLETED' | 'FAILED'
+  storageRevision: number
+  createdAt: string
+}
+
 /** 工作空间成员信息。 */
 export interface Member {
   workspaceId: string

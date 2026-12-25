@@ -6,6 +6,9 @@ export const ERROR_MESSAGES = {
   loginFailed: '登录失败',
   createWorkspaceFailed: '创建工作空间失败',
   createAssetFailed: '创建资产失败',
+  loadAssetFilesFailed: '加载资产文件失败',
+  uploadAssetFileFailed: '上传文件失败',
+  downloadAssetFileFailed: '下载文件失败',
   loadWorkspaceFailed: '加载工作空间失败',
   requestFailed: (status: number) => `请求失败（${status}）`,
 } as const

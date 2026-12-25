@@ -17,6 +17,21 @@ public final class DomainMessages {
     /** 下架动作名称。 */
     public static final String ASSET_WITHDRAW_ACTION = "下架";
 
+    /** 空文件提示。 */
+    public static final String FILE_MUST_NOT_BE_EMPTY = "文件内容不能为空";
+
+    /** 文件名超长提示。 */
+    public static final String FILE_NAME_TOO_LONG = "文件名不能超过 512 个字符";
+
+    /** SHA-256 摘要格式错误提示。 */
+    public static final String FILE_SHA256_INVALID = "文件 SHA-256 摘要格式无效";
+
+    /** 存储对象键缺失提示。 */
+    public static final String FILE_OBJECT_KEY_REQUIRED = "文件存储对象键不能为空";
+
+    /** 存储修订号非法提示。 */
+    public static final String FILE_STORAGE_REVISION_INVALID = "文件存储修订号必须大于 0";
+
     /** 未知工作空间角色提示前缀。 */
     public static final String UNKNOWN_WORKSPACE_ROLE_PREFIX = "未知的工作空间角色：";
 

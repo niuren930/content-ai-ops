@@ -17,20 +17,30 @@ import java.util.stream.Collectors;
 public enum WorkspaceRole {
     /** 所有者，拥有工作空间内的全部权限。 */
     OWNER(EnumSet.allOf(WorkspacePermission.class)),
-    /** 管理员，可管理成员、查看审计并读写资产。 */
+    /** 管理员，可管理成员、查看审计并读写资产与文件。 */
     ADMIN(
             WorkspacePermission.WORKSPACE_MANAGE_MEMBERS,
             WorkspacePermission.WORKSPACE_VIEW_AUDIT,
             WorkspacePermission.ASSET_READ,
-            WorkspacePermission.ASSET_WRITE),
-    /** 运营人员，可读写资产。 */
-    OPERATOR(WorkspacePermission.ASSET_READ, WorkspacePermission.ASSET_WRITE),
-    /** 制作人员，可读写资产。 */
-    PRODUCER(WorkspacePermission.ASSET_READ, WorkspacePermission.ASSET_WRITE),
-    /** 审核人员，仅可读取资产。 */
-    REVIEWER(WorkspacePermission.ASSET_READ),
-    /** 只读成员，仅可读取资产。 */
-    VIEWER(WorkspacePermission.ASSET_READ);
+            WorkspacePermission.ASSET_WRITE,
+            WorkspacePermission.FILE_READ,
+            WorkspacePermission.FILE_WRITE),
+    /** 运营人员，可读写资产与文件。 */
+    OPERATOR(
+            WorkspacePermission.ASSET_READ,
+            WorkspacePermission.ASSET_WRITE,
+            WorkspacePermission.FILE_READ,
+            WorkspacePermission.FILE_WRITE),
+    /** 制作人员，可读写资产与文件。 */
+    PRODUCER(
+            WorkspacePermission.ASSET_READ,
+            WorkspacePermission.ASSET_WRITE,
+            WorkspacePermission.FILE_READ,
+            WorkspacePermission.FILE_WRITE),
+    /** 审核人员，可读取资产与文件。 */
+    REVIEWER(WorkspacePermission.ASSET_READ, WorkspacePermission.FILE_READ),
+    /** 只读成员，可读取资产与文件。 */
+    VIEWER(WorkspacePermission.ASSET_READ, WorkspacePermission.FILE_READ);
 
     private final Set<WorkspacePermission> permissions;
 

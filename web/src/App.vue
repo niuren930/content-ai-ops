@@ -10,6 +10,9 @@ const {
   selectedWorkspaceId,
   selectedWorkspace,
   assets,
+  selectedAssetId,
+  assetFiles,
+  assetFilesHasMore,
   members,
   auditEvents,
   membersDenied,
@@ -19,11 +22,16 @@ const {
   authNotice,
   errorMessage,
   busy,
+  fileBusy,
   isLoggedIn,
   restoreSession,
   authenticate,
   createWorkspace,
   createAsset,
+  selectAsset,
+  uploadAssetFile,
+  loadMoreAssetFiles,
+  downloadAssetFile,
   switchWorkspace,
   logout,
   setAuthMode,
@@ -54,16 +62,24 @@ onMounted(() => {
     :selected-workspace="selectedWorkspace"
     :page="page"
     :assets="assets"
+    :selected-asset-id="selectedAssetId"
+    :asset-files="assetFiles"
+    :asset-files-has-more="assetFilesHasMore"
     :members="members"
     :audit-events="auditEvents"
     :members-denied="membersDenied"
     :audit-denied="auditDenied"
     :error-message="errorMessage"
     :busy="busy"
+    :file-busy="fileBusy"
     @switch-workspace="switchWorkspace"
     @set-page="setPage"
     @logout="logout"
     @create-workspace="createWorkspace"
     @create-asset="createAsset"
+    @select-asset="selectAsset"
+    @upload-asset-file="uploadAssetFile"
+    @load-more-asset-files="loadMoreAssetFiles"
+    @download-asset-file="downloadAssetFile"
   />
 </template>

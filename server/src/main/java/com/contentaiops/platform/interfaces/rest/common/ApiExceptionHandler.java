@@ -5,6 +5,7 @@ import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.common.context.RequestContext;
 import com.contentaiops.platform.domain.asset.AssetStateException;
+import com.contentaiops.platform.domain.file.InvalidFileException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
@@ -21,6 +22,8 @@ import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /** 将认证、权限、校验和资源错误统一转换为 Problem Details 响应。 */
@@ -67,12 +70,28 @@ public class ApiExceptionHandler {
         return error(HttpStatus.CONFLICT, "ASSET_STATE_CONFLICT", exception.getMessage(), request);
     }
 
+    /** 将文件存储故障转换为不泄露内部路径的 500 问题响应。 */
+    @ExceptionHandler(ApplicationExceptions.StorageFailure.class)
+    public ResponseEntity<ApiError> handleStorageFailure(
+            ApplicationExceptions.StorageFailure exception, HttpServletRequest request) {
+        return error(HttpStatus.INTERNAL_SERVER_ERROR, "FILE_STORAGE_ERROR", exception.getMessage(), request);
+    }
+
+    /** 将容器层拦截的超大上传转换为 413 问题响应。 */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiError> handleMaxUploadSize(
+            MaxUploadSizeExceededException exception, HttpServletRequest request) {
+        return error(HttpStatus.PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", ErrorMessages.FILE_TOO_LARGE, request);
+    }
+
     /** 将参数校验与请求解析异常转换为中文 400 问题响应。 */
     @ExceptionHandler({
         ApplicationExceptions.BadRequest.class,
+        InvalidFileException.class,
         MethodArgumentNotValidException.class,
         MethodArgumentTypeMismatchException.class,
         MissingRequestHeaderException.class,
+        MissingServletRequestPartException.class,
         HttpMessageNotReadableException.class,
         ConstraintViolationException.class
     })
@@ -92,6 +111,8 @@ public class ApiExceptionHandler {
             detail = ErrorMessages.INVALID_PARAMETER_TYPE;
         } else if (exception instanceof MissingRequestHeaderException) {
             detail = ErrorMessages.MISSING_REQUEST_HEADER;
+        } else if (exception instanceof MissingServletRequestPartException) {
+            detail = ErrorMessages.FILE_REQUIRED;
         } else if (exception instanceof HttpMessageNotReadableException) {
             detail = ErrorMessages.MALFORMED_REQUEST_BODY;
         } else {

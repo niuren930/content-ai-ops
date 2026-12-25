@@ -12,6 +12,14 @@ spring:
     default-property-inclusion: non_null
     deserialization:
       fail-on-unknown-properties: true
+  servlet:
+    multipart:
+      max-file-size: ${CONTENT_AI_OPS_MAX_FILE_SIZE:25MB}
+      max-request-size: ${CONTENT_AI_OPS_MAX_REQUEST_SIZE:26MB}
+content-ai-ops:
+  storage:
+    root: ${CONTENT_AI_OPS_STORAGE_ROOT:./data/files}
+    max-file-size: ${CONTENT_AI_OPS_MAX_FILE_SIZE:25MB}
 mybatis-plus:
   type-handlers-package: com.contentaiops.platform.infrastructure.persistence.typehandler
   configuration:

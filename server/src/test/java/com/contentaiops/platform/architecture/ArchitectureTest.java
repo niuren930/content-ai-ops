@@ -113,6 +113,18 @@ class ArchitectureTest {
     }
 
     @Test
+    void applicationDoesNotDependOnWebOrServletApis() {
+        noClasses()
+                .that()
+                .resideInAnyPackage(ROOT + ".application..")
+                .should()
+                .dependOnClassesThat()
+                .resideInAnyPackage("org.springframework.web..", "jakarta.servlet..")
+                .because("文件上传流必须由 HTTP 适配器转换为应用命令，应用层不得依赖 Web 协议类型")
+                .check(classes);
+    }
+
+    @Test
     void persistenceUsesMybatisPlusInsteadOfJdbcTemplate() {
         noClasses()
                 .should()

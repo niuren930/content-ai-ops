@@ -1,5 +1,7 @@
 package com.contentaiops.platform.application.error;
 
+import java.util.Locale;
+
 /**
  * 用户可见错误提示与校验文案的静态定义。
  *
@@ -99,6 +101,33 @@ public final class ErrorMessages {
     /** 资产并发修改冲突提示。 */
     public static final String ASSET_UPDATE_CONFLICT = "资产已被其他请求修改或删除，请刷新后重试";
 
+    /** 上传请求缺少文件部件提示。 */
+    public static final String FILE_REQUIRED = "请选择要上传的文件";
+
+    /** 空文件提示。 */
+    public static final String FILE_EMPTY = "文件内容不能为空";
+
+    /** 上传大小超过容器限制提示。 */
+    public static final String FILE_TOO_LARGE = "文件大小超过上传限制";
+
+    /** 文件不存在提示。 */
+    public static final String FILE_NOT_FOUND = "文件不存在";
+
+    /** 文件对象创建失败提示。 */
+    public static final String FILE_CREATE_FAILED = "文件记录创建失败，请稍后重试";
+
+    /** 资产文件关联创建失败提示。 */
+    public static final String FILE_ATTACH_FAILED = "文件关联创建失败，请稍后重试";
+
+    /** 文件存储失败提示。 */
+    public static final String FILE_STORAGE_FAILED = "文件存储失败，请稍后重试";
+
+    /** 文件内容不可读取提示。 */
+    public static final String FILE_CONTENT_UNAVAILABLE = "文件内容不可用，请稍后重试";
+
+    /** 读取上传临时内容失败提示。 */
+    public static final String FILE_READ_FAILED = "读取上传文件失败，请稍后重试";
+
     /** 用户名重复提示。 */
     public static final String USERNAME_ALREADY_EXISTS = "用户名已存在";
 
@@ -128,4 +157,13 @@ public final class ErrorMessages {
 
     /** 未处理异常日志模板。 */
     public static final String LOG_UNHANDLED_EXCEPTION = "未处理的系统异常 requestId={} path={}";
+
+    /** 生成单文件大小超限提示。 */
+    public static String fileTooLarge(long maxBytes) {
+        long mebibyte = 1024L * 1024L;
+        if (maxBytes > 0 && maxBytes % mebibyte == 0) {
+            return String.format(Locale.ROOT, "文件大小不能超过 %d MB", maxBytes / mebibyte);
+        }
+        return "文件大小不能超过 " + maxBytes + " 字节";
+    }
 }

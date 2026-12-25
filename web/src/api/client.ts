@@ -54,8 +54,9 @@ export class ApiClient {
     if (this.token) {
       headers.set('satoken', this.token)
     }
-    // 仅在存在请求体时声明 JSON，避免无意义地影响简单请求。
-    if (options.body && !headers.has('Content-Type')) {
+    // multipart 请求必须由浏览器生成 boundary，其余请求体按 JSON 发送。
+    const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData
+    if (options.body && !isFormData && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json')
     }
 
@@ -78,6 +79,22 @@ export class ApiClient {
 
     const envelope = (await response.json()) as ApiResponse<T>
     return envelope.data
+  }
+
+  /** 下载二进制响应并复用统一的认证、错误与会话失效处理。 */
+  async download(path: string): Promise<Blob> {
+    const headers = new Headers()
+    if (this.token) {
+      headers.set('satoken', this.token)
+    }
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, { headers })
+    if (response.status === 401) {
+      this.unauthorizedHandler?.()
+    }
+    if (!response.ok) {
+      throw await this.toError(response)
+    }
+    return response.blob()
   }
 
     /** 解析 Problem Details；响应不是 JSON 时回退为通用错误信息。 */

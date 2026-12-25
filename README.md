@@ -1,6 +1,6 @@
 # Content AI Ops
 
-开源内容资产 AI 运营平台。当前已完成 D0 基础骨架和 D1 身份、工作空间、权限隔离、资产边界与审计基线。
+开源内容资产 AI 运营平台。当前已完成 D0 基础骨架、D1 身份/工作空间/权限/审计基线，以及 D2 资产文件上传与存储基线。
 
 ## D0 已包含
 
@@ -12,6 +12,7 @@
 - `.github/workflows/ci.yml`：后端单测与 PostgreSQL 集成测试、前端 lint/类型检查/测试/构建、OpenAPI 校验和容器构建；
 - `scripts/reset-test-db.ps1` / `scripts/reset-test-db.sh`：测试库重置和迁移入口。
 - D1：Sa-Token 登录、注册、工作空间、成员角色、资产空间隔离和审计记录。
+- D2：工作空间内文件上传、SHA-256 自动去重、资产文件关联、租户隔离下载、权限与审计，以及本地文件存储适配器。
 
 ## 本地启动
 
@@ -28,6 +29,14 @@ docker compose up --build
 - API Actuator：`http://localhost:8080/actuator/health`
 - Web：`http://localhost:5173`
 - PostgreSQL：`localhost:5432`
+- API 文件存储：Docker 数据卷 `api-data` 挂载到 `/app/data`，默认对象目录为 `/app/data/files`
+
+本地直接运行 API 时，可通过以下环境变量调整文件存储：
+
+- `CONTENT_AI_OPS_STORAGE_ROOT`：对象目录，默认 `./data/files`；
+- `CONTENT_AI_OPS_MAX_FILE_SIZE`：单文件上限，默认 `25MB`；
+- `CONTENT_AI_OPS_MAX_REQUEST_SIZE`：multipart 请求上限，默认 `26MB`。
+- `NGINX_CLIENT_MAX_BODY_SIZE`：Web 容器 Nginx 请求体上限，默认 `26m`，不得小于 `CONTENT_AI_OPS_MAX_REQUEST_SIZE`。
 
 API 成功响应统一为 `{ code, message, data, requestId }`，业务结果位于 `data`；错误响应使用统一的 `type/title/status/detail/requestId` 结构，类型为 `application/problem+json`。
 
@@ -70,6 +79,14 @@ mvn spring-boot:run
 - 业务错误统一返回 RFC 9457 Problem Details，错误码位于 `code` 字段；
 - 修改 API 时必须同步更新 `contracts/openapi.yaml`，CI 会执行 Redocly 校验。
 
+### D2 文件接口
+
+- `POST /api/v1/workspaces/{workspaceId}/assets/{assetId}/files`：`multipart/form-data` 上传单个文件并幂等关联到资产；
+- `GET /api/v1/workspaces/{workspaceId}/assets/{assetId}/files`：分页查询资产关联文件；
+- `GET /api/v1/workspaces/{workspaceId}/files/{fileId}/content`：鉴权下载文件，强制以附件和 `nosniff` 返回；
+- 同一工作空间内文件按 SHA-256 去重；同一资产重复关联同一文件保持幂等；
+- 文件对象暂时只保存内容元数据与存储状态，安全扫描、内容解析和向量处理状态保持初始值，供后续阶段推进。
+
 ### 代码风格
 
 Java 代码使用 Spotless（Palantir Java Format）自动格式化，`mvn verify` 会检查格式。提交前可执行：
@@ -111,5 +128,5 @@ $env:CONFIRM_RESET = 'YES'
 
 ## 当前边界
 
-D1 仍不包含文件上传实现、AI 解析、向量索引、教育规则或真实渠道连接器。后续开发以 `contracts/openapi.yaml`、`docs/architecture.md` 和 ADR 为准。
+D2 仍不包含恶意文件扫描、AI 解析、向量索引、教育规则或真实渠道连接器；本地文件存储面向单实例部署，后续可经 `FileStorage` 端口替换为对象存储。后续开发以 `contracts/openapi.yaml`、`docs/architecture.md` 和 ADR 为准。
 

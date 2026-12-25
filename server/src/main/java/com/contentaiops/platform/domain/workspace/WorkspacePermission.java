@@ -9,5 +9,9 @@ public enum WorkspacePermission {
     /** 读取工作空间内的资产。 */
     ASSET_READ,
     /** 创建、修改、发布或下架资产。 */
-    ASSET_WRITE
+    ASSET_WRITE,
+    /** 读取资产文件元数据并下载内容。 */
+    FILE_READ,
+    /** 上传文件并关联到资产。 */
+    FILE_WRITE
 }

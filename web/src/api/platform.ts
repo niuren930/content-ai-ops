@@ -1,5 +1,6 @@
 import type {
   Asset,
+  AssetFile,
   AuditEvent,
   LoginResponse,
   Member,
@@ -79,6 +80,28 @@ export class PlatformApi {
       method: 'POST',
       body: JSON.stringify({ title }),
     })
+  }
+
+  /** 分页查询指定资产关联的文件。 */
+  listAssetFiles(workspaceId: string, assetId: string, page = 0, size = 50) {
+    return this.client.request<PageResult<AssetFile>>(
+      `/workspaces/${workspaceId}/assets/${assetId}/files?page=${page}&size=${size}`,
+    )
+  }
+
+  /** 上传文件并幂等关联到指定资产。 */
+  uploadAssetFile(workspaceId: string, assetId: string, file: File) {
+    const form = new FormData()
+    form.append('file', file)
+    return this.client.request<AssetFile>(`/workspaces/${workspaceId}/assets/${assetId}/files`, {
+      method: 'POST',
+      body: form,
+    })
+  }
+
+  /** 下载指定文件内容。 */
+  downloadAssetFile(workspaceId: string, fileId: string) {
+    return this.client.download(`/workspaces/${workspaceId}/files/${fileId}/content`)
   }
 
   /** 分页查询指定工作空间内的成员。 */
