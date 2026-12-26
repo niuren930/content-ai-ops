@@ -6,7 +6,13 @@ import static org.mockito.Mockito.*;
 
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
-import com.contentaiops.platform.application.distribution.DistributionApplicationService;
+import com.contentaiops.platform.application.distribution.ClaimApplicationService;
+import com.contentaiops.platform.application.distribution.ReleaseApplicationService;
+import com.contentaiops.platform.application.distribution.ReleaseEligibility;
+import com.contentaiops.platform.application.distribution.ReleaseInvalidationService;
+import com.contentaiops.platform.application.distribution.ReleaseItemCommand;
+import com.contentaiops.platform.application.distribution.ReleaseLookup;
+import com.contentaiops.platform.application.distribution.ReleaseQueryService;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.port.out.asset.AssetVersionRepository;
@@ -44,6 +50,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+/** 分发模块的授权、联动失效和渠道就绪回归测试。 */
 @ExtendWith(MockitoExtension.class)
 class DistributionApplicationServiceTest {
     private static final UUID WORKSPACE = UUID.randomUUID();
@@ -79,21 +86,64 @@ class DistributionApplicationServiceTest {
     @Mock
     AuditService audit;
 
-    DistributionApplicationService service;
+    ReleaseApplicationService releases;
+    ClaimApplicationService claims;
+    ReleaseInvalidationService invalidations;
+    ReleaseQueryService queries;
 
+    /** 清单、查询、领取和失效服务共用仓储与固定时钟。 */
     @BeforeEach
     void setUp() {
-        service = new DistributionApplicationService(
-                distribution,
-                planning,
-                workspaces,
-                assets,
-                versions,
-                files,
-                storage,
-                access,
-                audit,
-                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC));
+        Clock clock = Clock.fixed(NOW.toInstant(), ZoneOffset.UTC);
+        ReleaseLookup lookup = new ReleaseLookup(distribution);
+        ReleaseEligibility eligibility = new ReleaseEligibility(assets, versions, files);
+        queries = new ReleaseQueryService(distribution, lookup, eligibility, access, clock);
+        releases = new ReleaseApplicationService(
+                distribution, planning, workspaces, versions, lookup, eligibility, queries, access, audit, clock);
+        invalidations = new ReleaseInvalidationService(distribution, workspaces, lookup, queries, access, audit, clock);
+        claims = new ClaimApplicationService(
+                distribution, lookup, eligibility, versions, files, storage, access, audit, clock);
+    }
+
+    /** 同一资产缺失时，创建清单返回资源不存在，既有清单领取返回资格冲突。 */
+    @Test
+    void missingAssetPreservesCreationAndClaimErrors() {
+        PreparationPlan plan = plan().activate(NOW, 1);
+        Release release = openRelease();
+        ReleaseRevision revision = revision(release, plan.audience());
+        ReleaseItem item = item(revision, UUID.randomUUID());
+        when(planning.findPlan(WORKSPACE, plan.id())).thenReturn(java.util.Optional.of(plan));
+        when(assets.findById(WORKSPACE, item.assetId())).thenReturn(java.util.Optional.empty());
+        var command = new ReleaseItemCommand(item.assetId(), item.assetVersionId());
+        var missing = assertThrows(
+                ApplicationExceptions.NotFound.class,
+                () -> releases.create(
+                        WORKSPACE,
+                        plan.id(),
+                        "清单",
+                        List.of(command),
+                        revision.openFrom(),
+                        revision.openUntil(),
+                        plan.timezone(),
+                        "",
+                        UUID.randomUUID(),
+                        ACTOR,
+                        REQUEST));
+        assertEquals("发布清单资产不存在", missing.getMessage());
+
+        when(access.require(WORKSPACE, ACTOR, WorkspacePermission.CLAIM_USE, REQUEST))
+                .thenReturn(context(Set.of(WorkspaceRole.CONSUMER), Set.of(plan.audience())));
+        when(distribution.findRelease(WORKSPACE, release.id())).thenReturn(java.util.Optional.of(release));
+        when(distribution.findRevision(WORKSPACE, release.id(), release.currentRevisionNo()))
+                .thenReturn(java.util.Optional.of(revision));
+        when(distribution.findItem(WORKSPACE, revision.id(), item.id())).thenReturn(java.util.Optional.of(item));
+        var blocked = assertThrows(
+                ApplicationExceptions.Conflict.class,
+                () -> claims.claim(WORKSPACE, release.id(), item.id(), UUID.randomUUID(), ACTOR, REQUEST));
+        assertEquals("当前版本不能领取：资产已撤回或不存在", blocked.getMessage());
+        verify(distribution, never()).createRelease(any());
+        verify(distribution, never()).createClaim(any());
+        verifyNoInteractions(versions, files, storage);
     }
 
     @Test
@@ -110,7 +160,7 @@ class DistributionApplicationServiceTest {
 
         assertThrows(
                 ApplicationExceptions.Forbidden.class,
-                () -> service.claim(WORKSPACE, release.id(), UUID.randomUUID(), UUID.randomUUID(), ACTOR, REQUEST));
+                () -> claims.claim(WORKSPACE, release.id(), UUID.randomUUID(), UUID.randomUUID(), ACTOR, REQUEST));
 
         verify(distribution, never()).createClaim(any());
         verify(distribution).lockRelease(WORKSPACE, release.id());
@@ -144,7 +194,7 @@ class DistributionApplicationServiceTest {
                 .thenReturn(java.util.Optional.of(revision));
         when(distribution.listReceipts(WORKSPACE, release.id(), revision.id())).thenReturn(List.of(receipt));
 
-        service.invalidateContent(WORKSPACE, item.assetVersionId(), "版本已撤回", ACTOR, REQUEST, NOW);
+        invalidations.invalidateContent(WORKSPACE, item.assetVersionId(), "版本已撤回", ACTOR, REQUEST, NOW);
 
         verify(workspaces).lockQualification(WORKSPACE);
         verify(distribution).lockRelease(WORKSPACE, release.id());
@@ -191,7 +241,7 @@ class DistributionApplicationServiceTest {
         when(distribution.listReceipts(WORKSPACE, release.id(), revision.id()))
                 .thenReturn(List.of(lastRejected, verified));
 
-        Set<UUID> readyVersions = service.readyVersionIds(WORKSPACE, plan);
+        Set<UUID> readyVersions = queries.readyVersionIds(WORKSPACE, plan);
 
         assertEquals(Set.of(ready.assetVersionId()), readyVersions);
     }
@@ -224,7 +274,7 @@ class DistributionApplicationServiceTest {
         when(distribution.findRevision(WORKSPACE, release.id(), release.currentRevisionNo()))
                 .thenReturn(java.util.Optional.of(revision));
 
-        assertTrue(service.readyVersionIds(WORKSPACE, plan).isEmpty());
+        assertTrue(queries.readyVersionIds(WORKSPACE, plan).isEmpty());
     }
 
     @Test
@@ -245,12 +295,76 @@ class DistributionApplicationServiceTest {
         when(distribution.findClaim(WORKSPACE, claim.id())).thenReturn(java.util.Optional.of(claim));
 
         assertThrows(
-                ApplicationExceptions.Forbidden.class, () -> service.recordView(WORKSPACE, claim.id(), ACTOR, REQUEST));
+                ApplicationExceptions.Forbidden.class, () -> claims.recordView(WORKSPACE, claim.id(), ACTOR, REQUEST));
 
         assertEquals(ClaimStatus.INVALIDATED, claim.status());
         verify(distribution, never()).appendClaimEvent(any());
         verify(audit)
                 .recordDenied(any(), eq(com.contentaiops.platform.domain.audit.AuditAction.CLAIM_ACCESS), any(), any());
+    }
+
+    /** 清单关闭且修订过期时，查看先拒绝访问，下载先报修订冲突，均不得打开存储。 */
+    @Test
+    void preservesFailureOrderWhenReleaseIsClosedAndRevisionIsStale() {
+        Release release = openRelease().close(ACTOR, NOW.plusHours(1));
+        Claim claim = Claim.create(
+                WORKSPACE,
+                release.id(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "consultants",
+                ACTOR,
+                UUID.randomUUID(),
+                NOW);
+        when(distribution.findClaim(WORKSPACE, claim.id())).thenReturn(java.util.Optional.of(claim));
+        when(distribution.findRelease(WORKSPACE, release.id())).thenReturn(java.util.Optional.of(release));
+        when(distribution.findRevision(WORKSPACE, release.id(), release.currentRevisionNo()))
+                .thenReturn(java.util.Optional.of(revision(release, "consultants")));
+        assertEquals(
+                "发布清单未开放、已关闭或已失效",
+                assertThrows(
+                                ApplicationExceptions.Forbidden.class,
+                                () -> claims.recordView(WORKSPACE, claim.id(), ACTOR, REQUEST))
+                        .getMessage());
+        assertEquals(
+                "领取对应的发布清单修订已过期",
+                assertThrows(
+                                ApplicationExceptions.Conflict.class,
+                                () -> claims.downloadClaimFile(
+                                        WORKSPACE, claim.id(), UUID.randomUUID(), ACTOR, REQUEST))
+                        .getMessage());
+        verify(audit).recordDenied(any(), any(), eq("Release"), eq(release.id()));
+        verifyNoInteractions(storage);
+        verify(distribution, never()).appendClaimEvent(any());
+    }
+
+    /** 他人的领取即使可读，也不能被代为查看、确认使用或下载。 */
+    @Test
+    void cannotUseAnotherConsumersClaim() {
+        Claim claim = Claim.create(
+                WORKSPACE,
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "consultants",
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                NOW);
+        when(access.require(WORKSPACE, ACTOR, WorkspacePermission.CLAIM_USE, REQUEST))
+                .thenReturn(context(Set.of(WorkspaceRole.CONSUMER, WorkspaceRole.VIEWER), Set.of("consultants")));
+        when(distribution.findClaim(WORKSPACE, claim.id())).thenReturn(java.util.Optional.of(claim));
+        assertThrows(
+                ApplicationExceptions.NotFound.class, () -> claims.recordView(WORKSPACE, claim.id(), ACTOR, REQUEST));
+        assertThrows(
+                ApplicationExceptions.NotFound.class,
+                () -> claims.confirmUse(WORKSPACE, claim.id(), "", ACTOR, REQUEST));
+        assertThrows(
+                ApplicationExceptions.NotFound.class,
+                () -> claims.downloadClaimFile(WORKSPACE, claim.id(), UUID.randomUUID(), ACTOR, REQUEST));
+        verifyNoInteractions(storage, versions, files);
+        verify(distribution, never()).appendClaimEvent(any());
     }
 
     private WorkspaceContext context(Set<WorkspaceRole> roles, Set<String> audiences) {

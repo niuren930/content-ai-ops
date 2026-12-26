@@ -1,0 +1,525 @@
+package com.contentaiops.platform.application.distribution;
+
+import com.contentaiops.platform.application.audit.AuditContext;
+import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.context.RequestMetadata;
+import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.file.DownloadedFile;
+import com.contentaiops.platform.application.file.FileDownloadPolicy;
+import com.contentaiops.platform.application.pagination.PageRequest;
+import com.contentaiops.platform.application.pagination.PageResult;
+import com.contentaiops.platform.application.port.out.asset.AssetVersionRepository;
+import com.contentaiops.platform.application.port.out.distribution.DistributionRepository;
+import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
+import com.contentaiops.platform.application.port.out.file.FileStorage;
+import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
+import com.contentaiops.platform.application.workspace.WorkspaceContext;
+import com.contentaiops.platform.domain.asset.AssetVersion;
+import com.contentaiops.platform.domain.asset.LicenseStatus;
+import com.contentaiops.platform.domain.asset.VersionStatus;
+import com.contentaiops.platform.domain.audit.AuditAction;
+import com.contentaiops.platform.domain.distribution.Claim;
+import com.contentaiops.platform.domain.distribution.ClaimAccessEvent;
+import com.contentaiops.platform.domain.distribution.ClaimEventType;
+import com.contentaiops.platform.domain.distribution.ClaimStatus;
+import com.contentaiops.platform.domain.distribution.Release;
+import com.contentaiops.platform.domain.distribution.ReleaseItem;
+import com.contentaiops.platform.domain.distribution.ReleaseRevision;
+import com.contentaiops.platform.domain.file.ContentFile;
+import com.contentaiops.platform.domain.workspace.WorkspacePermission;
+import java.io.IOException;
+import java.time.Clock;
+import java.time.OffsetDateTime;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 编排受众可见清单、受控领取、查看、下载和使用确认。 */
+@Service
+public class ClaimApplicationService {
+    private final DistributionRepository distribution;
+    private final ReleaseLookup lookup;
+    private final ReleaseEligibility eligibility;
+    private final AssetVersionRepository versions;
+    private final ContentFileRepository files;
+    private final FileStorage storage;
+    private final WorkspaceAccessService access;
+    private final AuditService audit;
+    private final Clock clock;
+
+    /** 注入编排受众可见清单、受控领取、查看、下载和使用确认所需的协作对象。 */
+    public ClaimApplicationService(
+            DistributionRepository distribution,
+            ReleaseLookup lookup,
+            ReleaseEligibility eligibility,
+            AssetVersionRepository versions,
+            ContentFileRepository files,
+            FileStorage storage,
+            WorkspaceAccessService access,
+            AuditService audit,
+            Clock clock) {
+        this.distribution = distribution;
+        this.lookup = lookup;
+        this.eligibility = eligibility;
+        this.versions = versions;
+        this.files = files;
+        this.storage = storage;
+        this.access = access;
+        this.audit = audit;
+        this.clock = clock;
+    }
+
+    /**
+     * 分页查询当前成员受众组可见的开放发布清单目录，不暴露渠道回执和证据信息。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param page 分页参数
+     * @param actorId 当前操作人 ID，需具备受控领取读取权限
+     * @param request 请求元数据
+     * @return 按开放开始时间排序的可见发布清单分页结果
+     */
+    @Transactional(readOnly = true)
+    public PageResult<AvailableReleaseView> availableReleases(
+            UUID workspaceId, PageRequest page, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_READ, request);
+        Set<String> audiences = context.membership().audienceGroups();
+        // 成员不属于任何受众组时，可见目录为空
+        if (audiences.isEmpty()) {
+            return new PageResult<>(List.of(), page.page(), page.size(), false);
+        }
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        int wanted = Math.toIntExact(page.offset() + page.fetchSize());
+        Map<UUID, Release> merged = new LinkedHashMap<>();
+        // 依次汇总各受众组的可用清单，按清单 ID 去重，避免同一清单被多个受众组重复返回
+        for (String audience : audiences) {
+            for (Release release : distribution.listAvailableReleases(workspaceId, audience, now, 0, wanted)) {
+                merged.putIfAbsent(release.id(), release);
+            }
+        }
+        // 合并后统一按开放开始时间排序并执行分页裁剪
+        List<Release> ordered = merged.values().stream()
+                .sorted(Comparator.comparing(
+                        release -> lookup.currentRevision(release).openFrom()))
+                .skip(page.offset())
+                .limit(page.fetchSize())
+                .toList();
+        PageResult<Release> pageResult = PageResult.fromFetched(ordered, page);
+        return new PageResult<>(
+                pageResult.items().stream()
+                        .map(release -> new AvailableReleaseView(
+                                release, lookup.currentRevision(release), lookup.currentItems(release)))
+                        .toList(),
+                pageResult.page(),
+                pageResult.size(),
+                pageResult.hasMore());
+    }
+
+    /**
+     * 在开放窗口内为指定发布清单内容项创建受控领取记录，并记录领取事件；支持按幂等键重试。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID
+     * @param releaseItemId 发布清单内容项 ID
+     * @param requestKey 幂等键，不能为空
+     * @param actorId 当前操作人 ID，需具备受控领取使用权限且属于清单受众组
+     * @param request 请求元数据
+     * @return 领取详情及当前下载可用性
+     */
+    @Transactional
+    public ClaimView claim(
+            UUID workspaceId,
+            UUID releaseId,
+            UUID releaseItemId,
+            UUID requestKey,
+            UUID actorId,
+            RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_USE, request);
+        if (requestKey == null) throw new ApplicationExceptions.BadRequest("受控领取幂等键不能为空");
+        Claim existing = distribution
+                .findClaimByRequest(workspaceId, actorId, requestKey)
+                .orElse(null);
+        if (existing != null) {
+            // 幂等命中时要求领取内容一致，防止同一幂等键换取不同内容项
+            if (!existing.releaseId().equals(releaseId)
+                    || !existing.releaseItemId().equals(releaseItemId)) {
+                throw new ApplicationExceptions.Conflict("同一幂等键不能用于不同的领取内容");
+            }
+            return claimView(existing);
+        }
+        // 锁定发布清单行，确保领取判定期间清单状态和当前修订不被并发修改
+        distribution.lockRelease(workspaceId, releaseId);
+        Release release = lookup.requireRelease(workspaceId, releaseId);
+        ReleaseRevision revision = lookup.currentRevision(release);
+        // 受众匹配校验失败时记录拒绝审计并返回无权限
+        if (!context.membership().belongsToAudience(revision.audience())) {
+            denyClaim(workspaceId, actorId, releaseId, "发布清单受众与当前成员受众组不匹配", AuditAction.CLAIM_CREATE, request);
+        }
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        // 依次校验发布清单开放状态、领取时间窗口以及内容项版本资格
+        if (!release.isAvailable()) throw new ApplicationExceptions.Conflict("发布清单尚未开放或已失效");
+        if (!revision.openAt(now)) throw new ApplicationExceptions.Conflict("当前不在发布清单开放领取窗口内");
+        ReleaseItem item = distribution
+                .findItem(workspaceId, revision.id(), releaseItemId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("发布清单内容项不存在"));
+        String problem = eligibility.problem(workspaceId, item, revision);
+        if (problem != null) throw new ApplicationExceptions.Conflict("当前版本不能领取：" + problem);
+        Claim claim = Claim.create(
+                workspaceId,
+                release.id(),
+                revision.id(),
+                item.id(),
+                item.assetVersionId(),
+                revision.audience(),
+                actorId,
+                requestKey,
+                now);
+        distribution.createClaim(claim);
+        distribution.appendClaimEvent(ClaimAccessEvent.create(
+                workspaceId, claim.id(), actorId, ClaimEventType.CLAIMED, null, "在开放窗口内领取锁定版本", now));
+        recordClaim(workspaceId, actorId, AuditAction.CLAIM_CREATE, claim.id(), request);
+        return claimView(claim);
+    }
+
+    /**
+     * 查询单个领取记录详情及最近访问事件，非本人领取需具备运营、发布或只读角色才可见。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @param actorId 当前操作人 ID，需具备受控领取读取权限
+     * @param request 请求元数据
+     * @return 领取详情及最近 100 条访问事件
+     */
+    @Transactional(readOnly = true)
+    public ClaimView claimDetail(UUID workspaceId, UUID claimId, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_READ, request);
+        Claim claim = requireClaim(workspaceId, claimId);
+        requireClaimVisible(context, claim);
+        return claimView(claim, distribution.listClaimEvents(workspaceId, claimId, 0, 100));
+    }
+
+    /**
+     * 记录领取人查看领取内容详情的访问事件，并校验领取当前仍可访问。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @param actorId 当前操作人 ID，必须是该领取的消费者
+     * @param request 请求元数据
+     * @return 领取详情
+     */
+    @Transactional
+    public ClaimView recordView(UUID workspaceId, UUID claimId, UUID actorId, RequestMetadata request) {
+        Claim claim = requireOwnClaim(workspaceId, claimId, actorId, request);
+        // 查看先判断清单是否开放，避免在关闭后透露修订信息。
+        Release release = requireActiveClaimRelease(claim, actorId, request);
+        requireOpen(release, actorId, request);
+        requireEligibleItem(claim, revisionForClaim(claim, release), actorId, request);
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        // 访问事件用于领取后的追溯与合规审计
+        distribution.appendClaimEvent(ClaimAccessEvent.create(
+                workspaceId, claim.id(), actorId, ClaimEventType.VIEWED, null, "查看领取内容详情", now));
+        recordClaim(workspaceId, actorId, AuditAction.CLAIM_ACCESS, claim.id(), request);
+        return claimView(claim);
+    }
+
+    /**
+     * 由领取人确认已使用领取内容，记录确认事件；要求领取仍有效且版本为已核验的正式发布版本。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @param note 使用确认备注，为空时使用默认说明
+     * @param actorId 当前操作人 ID，必须是该领取的消费者
+     * @param request 请求元数据
+     * @return 领取详情
+     */
+    @Transactional
+    public ClaimView confirmUse(UUID workspaceId, UUID claimId, String note, UUID actorId, RequestMetadata request) {
+        Claim claim = requireOwnClaim(workspaceId, claimId, actorId, request);
+        // 已失效领取不允许再确认使用
+        if (claim.status() != ClaimStatus.ACTIVE) {
+            throw new ApplicationExceptions.Conflict("已失效领取不能确认使用");
+        }
+        AssetVersion version = version(workspaceId, claim.assetVersionId())
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("领取版本不存在"));
+        // 确认使用时再次校验版本仍为许可已核验的正式发布版本
+        if (version.status() != VersionStatus.PUBLISHED || version.licenseStatus() != LicenseStatus.VERIFIED) {
+            throw new ApplicationExceptions.Conflict("版本已撤回或不再是正式版本，不能确认使用");
+        }
+        String detail = note == null || note.isBlank() ? "确认已经使用领取内容" : note.trim();
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        distribution.appendClaimEvent(ClaimAccessEvent.create(
+                workspaceId, claim.id(), actorId, ClaimEventType.CONFIRMED_USE, null, detail, now));
+        recordClaim(workspaceId, actorId, AuditAction.CLAIM_ACCESS, claim.id(), request);
+        return claimView(claim);
+    }
+
+    /**
+     * 下载领取内容对应的文件流，下载前校验领取有效性、清单开放状态、版本资格及文件安全扫描结果。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @param fileId 要下载的内容文件 ID，必须属于该领取的资产版本
+     * @param actorId 当前操作人 ID，必须是该领取的消费者
+     * @param request 请求元数据
+     * @return 文件元数据与可读取的内容流
+     */
+    @Transactional
+    public DownloadedFile downloadClaimFile(
+            UUID workspaceId, UUID claimId, UUID fileId, UUID actorId, RequestMetadata request) {
+        Claim claim = requireOwnClaim(workspaceId, claimId, actorId, request);
+        // 下载沿用先核对修订、再检查开放状态的顺序，保持冲突与拒绝的优先级。
+        Release release = requireActiveClaimRelease(claim, actorId, request);
+        ReleaseRevision revision = revisionForClaim(claim, release);
+        requireOpen(release, actorId, request);
+        requireEligibleItem(claim, revision, actorId, request);
+        AssetVersion version = version(workspaceId, claim.assetVersionId())
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("领取版本不存在"));
+        // 只允许下载领取版本自身包含的文件
+        if (!version.content().fileIds().contains(fileId)) {
+            throw new ApplicationExceptions.NotFound("领取版本文件不存在");
+        }
+        ContentFile file =
+                files.findById(workspaceId, fileId).orElseThrow(() -> new ApplicationExceptions.NotFound("文件不存在"));
+        // 按安全扫描状态分流：隔离、扫描失败禁止下载，扫描中返回冲突
+        FileDownloadPolicy.DELIVERY.requireClean(file);
+        try {
+            // 打开对象存储流，并在成功打开后记录下载事件与审计
+            var stream = storage.open(file.objectKey());
+            OffsetDateTime now = OffsetDateTime.now(clock);
+            distribution.appendClaimEvent(ClaimAccessEvent.create(
+                    workspaceId,
+                    claim.id(),
+                    actorId,
+                    ClaimEventType.DOWNLOADED,
+                    file.id(),
+                    "下载领取版本文件 " + file.originalName(),
+                    now));
+            recordClaim(workspaceId, actorId, AuditAction.CLAIM_ACCESS, claim.id(), request);
+            return new DownloadedFile(file, stream);
+        } catch (IOException exception) {
+            throw new ApplicationExceptions.StorageFailure("文件内容暂时不可读取", exception);
+        }
+    }
+
+    /**
+     * 分页查询领取记录；管理类角色可查看全部，普通消费者仅能查看自己的领取。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID 筛选条件，可为空
+     * @param page 分页参数
+     * @param actorId 当前操作人 ID，需具备受控领取读取权限
+     * @param request 请求元数据
+     * @return 领取记录分页结果
+     */
+    @Transactional(readOnly = true)
+    public PageResult<ClaimView> listClaims(
+            UUID workspaceId, UUID releaseId, PageRequest page, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_READ, request);
+        // 运营、发布、只读角色可查看全部领取记录；其他角色限定为本人消费的领取
+        UUID consumerId = context.membership().hasBroadReadRole() ? null : actorId;
+        List<Claim> fetched =
+                distribution.listClaims(workspaceId, consumerId, releaseId, page.offset(), page.fetchSize());
+        PageResult<Claim> pageResult = PageResult.fromFetched(fetched, page);
+        return new PageResult<>(
+                pageResult.items().stream().map(this::claimView).toList(),
+                pageResult.page(),
+                pageResult.size(),
+                pageResult.hasMore());
+    }
+
+    /**
+     * 分页查询指定领取记录的访问事件流水，访问权限与领取记录可见性一致。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @param page 分页参数
+     * @param actorId 当前操作人 ID，需具备受控领取读取权限
+     * @param request 请求元数据
+     * @return 领取访问事件分页结果
+     */
+    @Transactional(readOnly = true)
+    public PageResult<ClaimAccessEvent> claimEvents(
+            UUID workspaceId, UUID claimId, PageRequest page, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_READ, request);
+        Claim claim = requireClaim(workspaceId, claimId);
+        requireClaimVisible(context, claim);
+        return PageResult.fromFetched(
+                distribution.listClaimEvents(workspaceId, claimId, page.offset(), page.fetchSize()), page);
+    }
+
+    /**
+     * 构建领取详情视图；有效领取加载最近 100 条访问事件，已失效领取不加载事件。
+     *
+     * @param claim 领取记录
+     * @return 领取详情视图
+     */
+    private ClaimView claimView(Claim claim) {
+        List<ClaimAccessEvent> events = claim.status() == ClaimStatus.ACTIVE
+                ? distribution.listClaimEvents(claim.workspaceId(), claim.id(), 0, 100)
+                : List.of();
+        return claimView(claim, events);
+    }
+
+    /**
+     * 构建领取详情视图，汇总领取、清单、修订、内容项、版本文件、访问事件与当前访问阻断原因。
+     *
+     * @param claim 领取记录
+     * @param events 已加载的访问事件列表
+     * @return 领取详情视图
+     */
+    private ClaimView claimView(Claim claim, List<ClaimAccessEvent> events) {
+        Release release = lookup.requireRelease(claim.workspaceId(), claim.releaseId());
+        ReleaseRevision revision = revisionForClaim(claim, release);
+        ReleaseItem item = distribution
+                .findItem(claim.workspaceId(), revision.id(), claim.releaseItemId())
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("发布清单内容项不存在"));
+        String blocked = claimBlockedReason(claim, release, item, revision);
+        AssetVersion version =
+                version(claim.workspaceId(), claim.assetVersionId()).orElse(null);
+        // 仅暴露仍存在的内容文件，版本缺失时返回空文件列表
+        List<ContentFile> claimFiles = version == null
+                ? List.of()
+                : version.content().fileIds().stream()
+                        .map(fileId ->
+                                files.findById(claim.workspaceId(), fileId).orElse(null))
+                        .filter(Objects::nonNull)
+                        .toList();
+        return new ClaimView(
+                claim, release, revision, item, claimFiles, events, blocked == null, blocked == null ? "" : blocked);
+    }
+
+    /**
+     * 判断领取当前是否被阻断并返回原因：领取失效、清单不可用或内容项版本资格失效。
+     *
+     * @param claim 领取记录
+     * @param release 领取对应的发布清单
+     * @param item 领取对应的内容项
+     * @param revision 领取对应的清单修订
+     * @return 阻断原因；可正常访问时返回 null
+     */
+    private String claimBlockedReason(Claim claim, Release release, ReleaseItem item, ReleaseRevision revision) {
+        if (claim.status() != ClaimStatus.ACTIVE) return claim.invalidationReason();
+        if (!release.isAvailable()) return "发布清单未开放、已关闭或已失效";
+        return eligibility.problem(release.workspaceId(), item, revision);
+    }
+
+    /**
+     * 获取领取对应的发布清单当前修订；若领取基于旧修订则拒绝访问。
+     *
+     * @param claim 领取记录
+     * @param release 领取对应的发布清单
+     * @return 与领取修订一致的当前修订
+     */
+    private ReleaseRevision revisionForClaim(Claim claim, Release release) {
+        ReleaseRevision revision = lookup.currentRevision(release);
+        // 领取锁定在创建时的修订上，清单修订变更后旧领取不能继续使用
+        if (!revision.id().equals(claim.releaseRevisionId())) {
+            throw new ApplicationExceptions.Conflict("领取对应的发布清单修订已过期");
+        }
+        return revision;
+    }
+
+    /**
+     * 校验当前成员是否可以查看指定领取记录：仅领取人本人或具备运营、发布或只读角色可见。
+     *
+     * @param context 当前工作空间上下文
+     * @param claim 目标领取记录
+     */
+    private void requireClaimVisible(WorkspaceContext context, Claim claim) {
+        // 不可见时按记录不存在处理，避免泄露他人领取信息
+        if (!context.membership().hasBroadReadRole() && !claim.consumerId().equals(context.actorId())) {
+            throw new ApplicationExceptions.NotFound("领取记录不存在");
+        }
+    }
+
+    /**
+     * 按工作空间和领取 ID 获取领取记录，不存在时抛出未找到异常。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @return 领取记录
+     */
+    private Claim requireClaim(UUID workspaceId, UUID claimId) {
+        return distribution
+                .findClaim(workspaceId, claimId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("领取记录不存在"));
+    }
+
+    /**
+     * 按工作空间和版本 ID 查询资产版本。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param versionId 资产版本 ID
+     * @return 资产版本，可为空
+     */
+    private java.util.Optional<AssetVersion> version(UUID workspaceId, UUID versionId) {
+        return versions.findByWorkspaceAndId(workspaceId, versionId);
+    }
+
+    /** 查看、确认使用和下载均须由领取人本人执行，宽泛读权限不能代替本人身份。 */
+    private Claim requireOwnClaim(UUID workspaceId, UUID claimId, UUID actorId, RequestMetadata request) {
+        access.require(workspaceId, actorId, WorkspacePermission.CLAIM_USE, request);
+        Claim claim = requireClaim(workspaceId, claimId);
+        if (!claim.consumerId().equals(actorId)) throw new ApplicationExceptions.NotFound("领取记录不存在");
+        return claim;
+    }
+
+    /** 查看和下载时，先拒绝已失效领取并记录审计，再读取对应清单。 */
+    private Release requireActiveClaimRelease(Claim claim, UUID actorId, RequestMetadata request) {
+        if (claim.status() != ClaimStatus.ACTIVE) {
+            denyClaim(claim.workspaceId(), actorId, claim.releaseId(), "领取记录已失效", AuditAction.CLAIM_ACCESS, request);
+        }
+        return lookup.requireRelease(claim.workspaceId(), claim.releaseId());
+    }
+
+    /** 领取后的访问仍要求清单开放，无需再次判断新领取的时间窗口。 */
+    private void requireOpen(Release release, UUID actorId, RequestMetadata request) {
+        if (!release.isAvailable()) {
+            denyClaim(
+                    release.workspaceId(), actorId, release.id(), "发布清单未开放、已关闭或已失效", AuditAction.CLAIM_ACCESS, request);
+        }
+    }
+
+    /** 复核领取绑定的内容项，许可或文件资格变化时拒绝并保留审计。 */
+    private void requireEligibleItem(Claim claim, ReleaseRevision revision, UUID actorId, RequestMetadata request) {
+        ReleaseItem item = distribution
+                .findItem(claim.workspaceId(), revision.id(), claim.releaseItemId())
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("发布清单内容项不存在"));
+        String problem = eligibility.problem(claim.workspaceId(), item, revision);
+        if (problem != null) {
+            denyClaim(claim.workspaceId(), actorId, claim.releaseId(), problem, AuditAction.CLAIM_ACCESS, request);
+        }
+    }
+
+    /**
+     * 记录拒绝访问审计并抛出禁止访问异常，用于领取相关的权限与状态拦截。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param actorId 操作人 ID
+     * @param releaseId 关联发布清单 ID，作为审计对象
+     * @param detail 拒绝原因说明
+     * @param action 审计动作
+     * @param request 请求元数据
+     */
+    private void denyClaim(
+            UUID workspaceId,
+            UUID actorId,
+            UUID releaseId,
+            String detail,
+            AuditAction action,
+            RequestMetadata request) {
+        audit.recordDenied(AuditContext.actor(workspaceId, actorId, request), action, "Release", releaseId);
+        throw new ApplicationExceptions.Forbidden(detail);
+    }
+
+    /** 领取和访问事件的成功审计随业务事务提交。 */
+    private void recordClaim(
+            UUID workspaceId, UUID actorId, AuditAction action, UUID claimId, RequestMetadata request) {
+        audit.recordSuccess(AuditContext.actor(workspaceId, actorId, request), action, "Claim", claimId);
+    }
+}

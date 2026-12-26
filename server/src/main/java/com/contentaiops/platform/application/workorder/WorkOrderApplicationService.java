@@ -5,6 +5,7 @@ import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.file.DownloadedFile;
+import com.contentaiops.platform.application.file.FileDownloadPolicy;
 import com.contentaiops.platform.application.pagination.*;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.port.out.asset.AssetVersionRepository;
@@ -580,15 +581,7 @@ public class WorkOrderApplicationService {
         ContentFile file =
                 files.findById(workspaceId, fileId).orElseThrow(() -> new ApplicationExceptions.NotFound("文件不存在"));
         // 按安全扫描状态限制下载：隔离或扫描失败禁止，扫描中暂不可下载
-        if (file.securityStatus() == SecurityStatus.INFECTED) {
-            throw new ApplicationExceptions.Forbidden("隔离文件不能下载");
-        }
-        if (file.securityStatus() == SecurityStatus.SCAN_FAILED) {
-            throw new ApplicationExceptions.Forbidden("安全检查失败的文件不能下载");
-        }
-        if (file.securityStatus() != SecurityStatus.CLEAN) {
-            throw new ApplicationExceptions.Conflict("文件仍在安全扫描中");
-        }
+        FileDownloadPolicy.DELIVERY.requireClean(file);
         try {
             var stream = storage.open(file.objectKey());
             // 文件内容成功打开后记录下载审计

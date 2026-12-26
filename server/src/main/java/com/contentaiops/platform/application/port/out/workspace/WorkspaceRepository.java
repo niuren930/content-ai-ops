@@ -38,7 +38,7 @@ public interface WorkspaceRepository {
     /** 批量查询本空间成员的展示名，避免列表逐条查询。 */
     Map<UUID, String> findUserDisplayNames(UUID workspaceId, Collection<UUID> userIds);
 
-    /** 写入成员关系并返回领域对象。 */
+    /** 写入成员关系并返回领域对象，空间内成员重复时抛出业务冲突。 */
     WorkspaceMembership addMember(
             UUID workspaceId,
             UUID userId,

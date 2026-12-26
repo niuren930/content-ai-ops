@@ -77,6 +77,13 @@ public record WorkspaceMembership(
         return allows(WorkspacePermission.WORKSPACE_MANAGE_MEMBERS);
     }
 
+    /** 已授权的运营、发布或查看角色可跨归属读取内容、领取和反馈，仍须单独校验用例权限和领取受众。 */
+    public boolean hasBroadReadRole() {
+        return roles.contains(WorkspaceRole.OPERATOR)
+                || roles.contains(WorkspaceRole.PUBLISHER)
+                || roles.contains(WorkspaceRole.VIEWER);
+    }
+
     /** 成员是否有效。 */
     public boolean isActive() {
         return status == MembershipStatus.ACTIVE;

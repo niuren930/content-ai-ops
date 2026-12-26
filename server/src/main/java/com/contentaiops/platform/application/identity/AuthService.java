@@ -15,7 +15,6 @@ import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.Locale;
 import java.util.UUID;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -53,13 +52,8 @@ public class AuthService {
         if (users.findByUsername(normalized).isPresent()) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.USERNAME_ALREADY_EXISTS);
         }
-        UserAccount user;
-        try {
-            user = users.save(UserAccount.create(
-                    normalized, passwordEncoder.encode(password), displayName.trim(), OffsetDateTime.now(clock)));
-        } catch (DataIntegrityViolationException exception) {
-            throw new ApplicationExceptions.Conflict(ErrorMessages.USERNAME_ALREADY_EXISTS);
-        }
+        UserAccount user = users.save(UserAccount.create(
+                normalized, passwordEncoder.encode(password), displayName.trim(), OffsetDateTime.now(clock)));
         audit.recordSuccess(
                 AuditContext.subject(null, user.id(), user.username(), request),
                 AuditAction.AUTH_REGISTER,

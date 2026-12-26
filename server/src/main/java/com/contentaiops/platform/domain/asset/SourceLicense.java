@@ -64,12 +64,20 @@ public record SourceLicense(
      * 且发布使用窗口必须完整落在许可有效期内。
      */
     public boolean covers(PublicationScope scope) {
-        // 许可声明有效期必须完整，且四个维度均被允许、使用窗口不超出许可有效期
+        return coversDimensions(scope) && coversPeriod(scope);
+    }
+
+    /** 用途、受众、渠道和地域须全部匹配，便于覆盖计算单独报告范围不符。 */
+    public boolean coversDimensions(PublicationScope scope) {
         return purposes.contains(scope.purpose())
                 && audiences.contains(scope.audience())
                 && channels.contains(scope.channel())
-                && regions.contains(scope.region())
-                && validFrom != null
+                && regions.contains(scope.region());
+    }
+
+    /** 授权期限必须完整包含使用窗口，允许两个区间的起止边界重合。 */
+    public boolean coversPeriod(PublicationScope scope) {
+        return validFrom != null
                 && validUntil != null
                 && !scope.from().isBefore(validFrom)
                 && !scope.until().isAfter(validUntil);

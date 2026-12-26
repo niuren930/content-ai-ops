@@ -1,8 +1,10 @@
 package com.contentaiops.platform.interfaces.rest.distribution;
 
-import com.contentaiops.platform.application.distribution.DistributionApplicationService;
+import com.contentaiops.platform.application.distribution.ReleaseApplicationService;
 import com.contentaiops.platform.application.distribution.ReleaseDetail;
+import com.contentaiops.platform.application.distribution.ReleaseInvalidationService;
 import com.contentaiops.platform.application.distribution.ReleaseItemCommand;
+import com.contentaiops.platform.application.distribution.ReleaseQueryService;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.in.CurrentUser;
 import com.contentaiops.platform.domain.distribution.ReleaseStatus;
@@ -32,17 +34,27 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/workspaces/{workspaceId}/releases")
 @Validated
 public class ReleaseController {
-    private final DistributionApplicationService distribution;
+    private final ReleaseApplicationService distribution;
+    private final ReleaseQueryService queries;
+    private final ReleaseInvalidationService invalidations;
     private final CurrentUser user;
 
     /**
      * 构造发布清单 REST 适配器，注入发布应用服务和当前用户上下文。
      *
-     * @param distribution 发布分发应用服务
+     * @param distribution 清单写入应用服务
+     * @param queries 清单读取服务
+     * @param invalidations 清单撤回服务
      * @param user 当前登录用户提供者
      */
-    public ReleaseController(DistributionApplicationService distribution, CurrentUser user) {
+    public ReleaseController(
+            ReleaseApplicationService distribution,
+            ReleaseQueryService queries,
+            ReleaseInvalidationService invalidations,
+            CurrentUser user) {
         this.distribution = distribution;
+        this.queries = queries;
+        this.invalidations = invalidations;
         this.user = user;
     }
 
@@ -62,7 +74,7 @@ public class ReleaseController {
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
         return ApiResponse.success(PageResponse.from(
-                distribution.listReleases(
+                queries.listReleases(
                         workspaceId,
                         status,
                         new PageRequest(page, size),
@@ -109,7 +121,7 @@ public class ReleaseController {
     @GetMapping("/{releaseId}")
     public ApiResponse<DistributionResponses.ReleaseView> detail(
             @PathVariable UUID workspaceId, @PathVariable UUID releaseId) {
-        return release(distribution.detail(workspaceId, releaseId, user.requireId(), RequestMetadataFactory.current()));
+        return release(queries.detail(workspaceId, releaseId, user.requireId(), RequestMetadataFactory.current()));
     }
 
     /**
@@ -233,7 +245,7 @@ public class ReleaseController {
             @PathVariable UUID workspaceId,
             @PathVariable UUID releaseId,
             @Valid @RequestBody DistributionRequests.Invalidate body) {
-        return release(distribution.invalidateRelease(
+        return release(invalidations.invalidateRelease(
                 workspaceId,
                 releaseId,
                 body.lockVersion(),
@@ -258,7 +270,7 @@ public class ReleaseController {
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
         return ApiResponse.success(PageResponse.from(
-                distribution.listDispositions(
+                queries.listDispositions(
                         workspaceId,
                         releaseId,
                         new PageRequest(page, size),

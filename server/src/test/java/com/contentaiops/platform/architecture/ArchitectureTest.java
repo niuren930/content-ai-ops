@@ -133,16 +133,33 @@ class ArchitectureTest {
                 .check(classes);
     }
 
+    /** 领域只能依赖自身和 JDK，禁止通过无框架的应用接口或适配器形成反向依赖。 */
     @Test
-    void domainDoesNotDependOnFrameworks() {
-        noClasses()
+    void domainOnlyDependsOnDomainAndJdk() {
+        classes()
                 .that()
                 .resideInAnyPackage(ROOT + ".domain..")
                 .should()
+                .onlyDependOnClassesThat()
+                .resideInAnyPackage(ROOT + ".domain..", "java..")
+                .because("领域规则不得依赖应用、共享上下文、适配器或第三方框架")
+                .check(classes);
+    }
+
+    /** 数据库异常和驱动细节应由持久化适配器解释。 */
+    @Test
+    void applicationDoesNotDependOnPersistenceDetails() {
+        noClasses()
+                .that()
+                .resideInAnyPackage(ROOT + ".application..")
+                .should()
                 .dependOnClassesThat()
                 .resideInAnyPackage(
-                        "org.springframework..", "com.baomidou..", "org.apache.ibatis..", "jakarta..", "cn.dev33..")
-                .because("领域层必须保持纯净，不依赖任何框架")
+                        "org.springframework.dao..",
+                        "org.postgresql..",
+                        "org.apache.ibatis..",
+                        "com.baomidou..",
+                        "java.sql..")
                 .check(classes);
     }
 

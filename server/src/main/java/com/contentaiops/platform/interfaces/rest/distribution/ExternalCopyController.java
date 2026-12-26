@@ -1,6 +1,6 @@
 package com.contentaiops.platform.interfaces.rest.distribution;
 
-import com.contentaiops.platform.application.distribution.DistributionApplicationService;
+import com.contentaiops.platform.application.distribution.ReleaseInvalidationService;
 import com.contentaiops.platform.application.port.in.CurrentUser;
 import com.contentaiops.platform.interfaces.rest.common.ApiResponse;
 import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
@@ -18,16 +18,16 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/workspaces/{workspaceId}/external-copies")
 public class ExternalCopyController {
-    private final DistributionApplicationService distribution;
+    private final ReleaseInvalidationService distribution;
     private final CurrentUser user;
 
     /**
      * 构造外部副本处置 REST 适配器，注入发布应用服务和当前用户上下文。
      *
-     * @param distribution 发布分发应用服务
+     * @param distribution 失效处置应用服务
      * @param user 当前登录用户提供者
      */
-    public ExternalCopyController(DistributionApplicationService distribution, CurrentUser user) {
+    public ExternalCopyController(ReleaseInvalidationService distribution, CurrentUser user) {
         this.distribution = distribution;
         this.user = user;
     }

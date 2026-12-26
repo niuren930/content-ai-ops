@@ -1,6 +1,6 @@
 package com.contentaiops.platform.interfaces.rest.distribution;
 
-import com.contentaiops.platform.application.distribution.DistributionApplicationService;
+import com.contentaiops.platform.application.distribution.ClaimApplicationService;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.in.CurrentUser;
 import com.contentaiops.platform.interfaces.rest.common.ApiResponse;
@@ -35,16 +35,16 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/workspaces/{workspaceId}")
 @Validated
 public class ClaimController {
-    private final DistributionApplicationService distribution;
+    private final ClaimApplicationService distribution;
     private final CurrentUser user;
 
     /**
      * 构造受控领取 REST 适配器，注入发布应用服务和当前用户上下文。
      *
-     * @param distribution 发布分发应用服务
+     * @param distribution 受控领取应用服务
      * @param user 当前登录用户提供者
      */
-    public ClaimController(DistributionApplicationService distribution, CurrentUser user) {
+    public ClaimController(ClaimApplicationService distribution, CurrentUser user) {
         this.distribution = distribution;
         this.user = user;
     }

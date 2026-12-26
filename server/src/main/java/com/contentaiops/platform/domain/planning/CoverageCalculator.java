@@ -1,5 +1,6 @@
 package com.contentaiops.platform.domain.planning;
 
+import com.contentaiops.platform.domain.asset.PublicationScope;
 import java.util.*;
 
 /** 纯领域覆盖算法：按用途、许可全期、类型、内容去重、需求上限和渠道回执计算覆盖。 */
@@ -89,8 +90,9 @@ public final class CoverageCalculator {
         EnumMap<CoverageReason, Integer> exclusions = new EnumMap<>(CoverageReason.class);
         Set<String> digests = new HashSet<>();
         List<CoverageCandidate> selected = new ArrayList<>();
+        var scope = plan.publicationScope();
         for (CoverageCandidate candidate : candidates) {
-            CoverageReason reason = exclusionReason(plan, revision, candidate);
+            CoverageReason reason = exclusionReason(scope, revision, candidate);
             // 先判断硬性排除条件，再按逻辑摘要去重，保证同一内容只入选一次
             if (reason == null && !digests.add(candidate.logicalDigest())) {
                 reason = CoverageReason.DUPLICATE_CONTENT;
@@ -131,7 +133,7 @@ public final class CoverageCalculator {
 
     /** 判定候选的排除原因：类型、资产撤回、版本当前性与发布状态、许可核验、许可范围与全期覆盖、文件安全就绪；全部通过返回 null。 */
     private static CoverageReason exclusionReason(
-            PreparationPlan plan, RequirementRevision revision, CoverageCandidate candidate) {
+            PublicationScope scope, RequirementRevision revision, CoverageCandidate candidate) {
         if (!candidate.content().typeCode().equals(revision.typeCode())) return CoverageReason.TYPE_MISMATCH;
         if (candidate.assetStatus() == com.contentaiops.platform.domain.asset.AssetStatus.WITHDRAWN)
             return CoverageReason.ASSET_WITHDRAWN;
@@ -140,21 +142,10 @@ public final class CoverageCalculator {
             return CoverageReason.VERSION_NOT_PUBLISHED;
         if (candidate.licenseStatus() != com.contentaiops.platform.domain.asset.LicenseStatus.VERIFIED)
             return CoverageReason.LICENSE_NOT_VERIFIED;
-        // 许可范围须同时覆盖计划的用途、受众、渠道和地域
+        // 先报范围不匹配，再报期限不足，保持历史覆盖批次的原因分类。
         var license = candidate.content().sourceLicense();
-        if (!license.purposes().contains(plan.purpose())
-                || !license.audiences().contains(plan.audience())
-                || !license.channels().contains(plan.channel())
-                || !license.regions().contains(plan.region())) {
-            return CoverageReason.LICENSE_SCOPE_MISMATCH;
-        }
-        // 许可有效期须完整覆盖计划的使用窗口（使用开始不得早于许可起始，使用结束不得晚于许可截止）
-        if (license.validFrom() == null
-                || license.validUntil() == null
-                || plan.useFrom().isBefore(license.validFrom())
-                || plan.useUntil().isAfter(license.validUntil())) {
-            return CoverageReason.LICENSE_PERIOD_MISMATCH;
-        }
+        if (!license.coversDimensions(scope)) return CoverageReason.LICENSE_SCOPE_MISMATCH;
+        if (!license.coversPeriod(scope)) return CoverageReason.LICENSE_PERIOD_MISMATCH;
         if (!candidate.filesSafe()) return CoverageReason.FILE_NOT_READY;
         return null;
     }

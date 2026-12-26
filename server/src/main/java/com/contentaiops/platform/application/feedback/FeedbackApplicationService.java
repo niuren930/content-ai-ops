@@ -29,14 +29,11 @@ import com.contentaiops.platform.domain.feedback.FeedbackStatus;
 import com.contentaiops.platform.domain.planning.PlanStatus;
 import com.contentaiops.platform.domain.planning.PreparationPlan;
 import com.contentaiops.platform.domain.planning.RequirementSnapshot;
-import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
-import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -155,7 +152,7 @@ public class FeedbackApplicationService {
             UUID workspaceId, FeedbackStatus status, PageRequest page, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FEEDBACK_READ, request);
         // 非运营/发布/查看角色仅能查询本人提交的反馈
-        UUID reporterId = isBroadReader(context.membership()) ? null : actorId;
+        UUID reporterId = context.membership().hasBroadReadRole() ? null : actorId;
         return PageResult.fromFetched(
                 feedbacks.list(workspaceId, reporterId, status, page.offset(), page.fetchSize()), page);
     }
@@ -378,15 +375,9 @@ public class FeedbackApplicationService {
 
     /** 非广泛阅读角色只能查看本人提交的反馈，其余按不存在隐藏。 */
     private void requireVisible(WorkspaceContext context, Feedback feedback) {
-        if (!isBroadReader(context.membership()) && !feedback.reporterId().equals(context.actorId())) {
+        if (!context.membership().hasBroadReadRole() && !feedback.reporterId().equals(context.actorId())) {
             throw new ApplicationExceptions.NotFound("反馈不存在");
         }
-    }
-
-    /** 判断成员是否属于可查看全部反馈的运营/发布/查看角色。 */
-    private boolean isBroadReader(WorkspaceMembership membership) {
-        return membership.roles().stream()
-                .anyMatch(Set.of(WorkspaceRole.OPERATOR, WorkspaceRole.PUBLISHER, WorkspaceRole.VIEWER)::contains);
     }
 
     /** 记录反馈管理操作成功审计。 */

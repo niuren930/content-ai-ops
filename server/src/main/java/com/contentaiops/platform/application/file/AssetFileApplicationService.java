@@ -201,15 +201,7 @@ public class AssetFileApplicationService {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, request);
         ContentFile file = files.findById(context.workspaceId(), fileId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.FILE_NOT_FOUND));
-        if (file.securityStatus() == SecurityStatus.INFECTED) {
-            throw new ApplicationExceptions.Forbidden(ErrorMessages.FILE_QUARANTINED);
-        }
-        if (file.securityStatus() == SecurityStatus.SCAN_FAILED) {
-            throw new ApplicationExceptions.Forbidden(ErrorMessages.FILE_SCAN_FAILED_BLOCKED);
-        }
-        if (file.securityStatus() != SecurityStatus.CLEAN) {
-            throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_SECURITY_PENDING);
-        }
+        FileDownloadPolicy.ASSET.requireClean(file);
         if (!assetFiles.hasActiveAsset(context.workspaceId(), fileId)
                 || (ContentScope.restrictedActor(context) != null
                         && !assetFiles.hasAccessibleAsset(workspaceId, fileId, actorId))) {

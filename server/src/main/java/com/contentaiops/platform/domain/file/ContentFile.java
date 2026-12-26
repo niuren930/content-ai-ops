@@ -165,6 +165,11 @@ public final class ContentFile {
                 lockVersion);
     }
 
+    /** 发布所需的文件必须已确认登记且安全扫描通过。 */
+    public boolean isReadyForPublication() {
+        return uploadStatus == UploadStatus.IMPORTED && securityStatus == SecurityStatus.CLEAN;
+    }
+
     /** 将文件置为扫描中；允许初始、失败重试或僵死任务重新领取。 */
     public void beginSecurityScan(OffsetDateTime now) {
         if (securityStatus != SecurityStatus.NOT_SCANNED

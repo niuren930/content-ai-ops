@@ -6,7 +6,7 @@ import static org.mockito.Mockito.*;
 
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
-import com.contentaiops.platform.application.distribution.DistributionApplicationService;
+import com.contentaiops.platform.application.distribution.ReleaseQueryService;
 import com.contentaiops.platform.application.planning.PlanningApplicationService;
 import com.contentaiops.platform.application.port.out.planning.PlanningCandidateRepository;
 import com.contentaiops.platform.application.port.out.planning.PlanningRepository;
@@ -45,7 +45,7 @@ class PlanningApplicationServiceTest {
     AuditService audit;
 
     @Mock
-    DistributionApplicationService distribution;
+    ReleaseQueryService distribution;
 
     PlanningApplicationService service;
     final RequestMetadata request = new RequestMetadata("request", "trace");

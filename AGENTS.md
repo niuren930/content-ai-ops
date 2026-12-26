@@ -1,7 +1,9 @@
-# 项目开发约定
+# 开发约定
 
-- 新建表和所有字段（包括 `ALTER TABLE ... ADD COLUMN`）必须在同一 SQL 迁移中提供中文 `COMMENT ON TABLE` / `COMMENT ON COLUMN`，说明业务含义；状态说明取值，数量和时间说明单位或时区，JSON 说明内容。不得仅以 Java 注释代替数据库注释。
-- 已发布的 Flyway 迁移不可修改；历史缺失注释通过新迁移补齐。尚未发布的新脚本须在提交前补齐本文件内的表、字段注释。
-- YAML/YML 配置新增或修改时必须同步维护中文注释，说明用途、默认值、单位、取值边界和环境变量覆盖方式。OpenAPI 契约同时使用 `summary` / `description` 表达接口语义。
-- 接口文档必须使用中文：标题、分组、摘要、操作说明、参数、响应及模型字段说明均须中文。路径、字段名、`operationId`、枚举值和真实协议示例保留技术标识，不做翻译。新增或修改接口后执行 `web` 目录下的 `npm run lint:openapi`，其中包含中文文案检查。
-- 其他开发规则见 [贡献指南](CONTRIBUTING.md) 和 [架构说明](docs/architecture.md)。
+- 优先复用，最小改动。避免过度设计、无关重构，不擅改行为或契约。
+- DDD 单体，REST → 应用 → 纯 Java 领域，禁止循环依赖。领域管规则与状态流转，应用管授权、事务、审计，基础设施实现端口。按 workspaceId 隔离。
+- 按业务命名，避免魔法值。类型、方法、函数、业务字段均须写中文注释，说明职责、边界和原因。
+- Flyway 已发布脚本不改，遗漏另补迁移。新表、新列（含 ADD COLUMN）须在同一迁移写中文 COMMENT ON TABLE/COLUMN，注明含义、状态值、单位、时区、JSON 内容。
+- YAML 变更用中文注明用途、默认值、单位、边界和环境变量覆盖方式。
+- 接口变更同步 contracts/openapi.yaml，含 summary、description。文档全中文，保留协议标识、枚举和真实示例。在 web/ 执行 npm run lint:openapi。
+- 补回归测试，报告结果。禁止以删测试、弱化断言或跳过检查掩盖失败。按需查[架构](docs/architecture.md)和[贡献指南](CONTRIBUTING.md)。

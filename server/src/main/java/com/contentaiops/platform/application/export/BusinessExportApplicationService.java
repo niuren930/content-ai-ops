@@ -16,7 +16,6 @@ import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,12 +56,7 @@ public class BusinessExportApplicationService {
         if (membership.allows(WorkspacePermission.PLAN_READ)) visible.put("plans", counts.plans());
         if (membership.allows(WorkspacePermission.RELEASE_READ)) visible.put("releases", counts.releases());
         // 领取数量仅对具备领取读权限且属于运营/发布/查看角色的成员可见
-        if (membership.allows(WorkspacePermission.CLAIM_READ)
-                && membership.roles().stream()
-                        .anyMatch(Set.of(
-                                com.contentaiops.platform.domain.workspace.WorkspaceRole.OPERATOR,
-                                com.contentaiops.platform.domain.workspace.WorkspaceRole.PUBLISHER,
-                                com.contentaiops.platform.domain.workspace.WorkspaceRole.VIEWER)::contains)) {
+        if (membership.allows(WorkspacePermission.CLAIM_READ) && membership.hasBroadReadRole()) {
             visible.put("claims", counts.claims());
         }
         if (membership.allows(WorkspacePermission.FEEDBACK_READ)) visible.put("feedbacks", counts.feedbacks());

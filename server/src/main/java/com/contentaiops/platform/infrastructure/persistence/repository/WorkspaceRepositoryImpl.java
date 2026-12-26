@@ -21,6 +21,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Repository;
 
 /** 工作空间持久化适配器。 */
@@ -140,7 +141,15 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
         entity.setLockVersion(0L);
         entity.setStatus(status.name());
         entity.setCreatedAt(OffsetDateTime.now(clock));
-        membershipMapper.insert(entity);
+        try {
+            membershipMapper.insert(entity);
+        } catch (DuplicateKeyException duplicate) {
+            throw UniqueConstraintConflict.translate(
+                    duplicate,
+                    ErrorMessages.USER_ALREADY_WORKSPACE_MEMBER,
+                    "membership_workspace_user_key",
+                    "membership_workspace_id_subject_key");
+        }
         // 写入多角色关联记录
         for (WorkspaceRole role : roles) {
             membershipMapper.insertRole(workspaceId, userId, role.name());

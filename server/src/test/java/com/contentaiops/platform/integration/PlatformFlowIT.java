@@ -14,11 +14,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
+import com.contentaiops.platform.application.port.out.identity.UserAccountRepository;
 import com.contentaiops.platform.application.port.out.security.MalwareScanResult;
 import com.contentaiops.platform.application.port.out.security.MalwareScanner;
 import com.contentaiops.platform.application.port.out.security.MalwareVerdict;
+import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.processing.FileProcessingCoordinator;
 import com.contentaiops.platform.domain.asset.Asset;
+import com.contentaiops.platform.domain.identity.UserAccount;
+import com.contentaiops.platform.domain.workspace.MembershipStatus;
+import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -30,6 +35,7 @@ import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
@@ -41,6 +47,8 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -106,6 +114,54 @@ class PlatformFlowIT {
                 }
             });
         }
+    }
+
+    /** 绕过应用层预查，直接验证数据库并发兜底只识别用户名和空间成员的唯一约束。 */
+    @Test
+    void translatesOnlyKnownIdentityConstraints(
+            @Autowired UserAccountRepository users, @Autowired WorkspaceRepository workspaces) {
+        var now = OffsetDateTime.now(clock);
+        var account = users.save(UserAccount.create("constraint-" + UUID.randomUUID(), "hash", "成员", now));
+        assertThatThrownBy(() -> users.save(UserAccount.create(account.username(), "hash", "同名用户", now)))
+                .isInstanceOf(ApplicationExceptions.Conflict.class)
+                .hasMessage(ErrorMessages.USERNAME_ALREADY_EXISTS);
+        var duplicateId =
+                new UserAccount(account.id(), "different-" + UUID.randomUUID(), "hash", "主键重复", account.status(), now);
+        assertThatThrownBy(() -> users.save(duplicateId)).isInstanceOf(DuplicateKeyException.class);
+
+        var workspace = workspaces.create("约束回归", "Asia/Shanghai", account.id());
+        assertThatThrownBy(() -> workspaces.addMember(
+                        workspace.id(),
+                        account.id(),
+                        account.username(),
+                        account.displayName(),
+                        Set.of(WorkspaceRole.VIEWER),
+                        MembershipStatus.ACTIVE))
+                .isInstanceOf(ApplicationExceptions.Conflict.class)
+                .hasMessage(ErrorMessages.USER_ALREADY_WORKSPACE_MEMBER);
+        // 历史成员的 subject 可能不同，此时只触发 (workspace_id, user_id) 唯一约束。
+        jdbcTemplate.update(
+                "UPDATE membership SET subject = ? WHERE workspace_id = ? AND user_id = ?",
+                "legacy",
+                workspace.id(),
+                account.id());
+        assertThatThrownBy(() -> workspaces.addMember(
+                        workspace.id(),
+                        account.id(),
+                        account.username(),
+                        account.displayName(),
+                        Set.of(WorkspaceRole.VIEWER),
+                        MembershipStatus.ACTIVE))
+                .isInstanceOf(ApplicationExceptions.Conflict.class)
+                .hasMessage(ErrorMessages.USER_ALREADY_WORKSPACE_MEMBER);
+        assertThatThrownBy(() -> workspaces.addMember(
+                        workspace.id(),
+                        UUID.randomUUID(),
+                        "missing",
+                        "用户不存在",
+                        Set.of(WorkspaceRole.VIEWER),
+                        MembershipStatus.ACTIVE))
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test

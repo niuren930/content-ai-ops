@@ -267,7 +267,7 @@ public class AssetVersionApplicationService {
         for (UUID fileId : current.content().fileIds()) {
             ContentFile file =
                     files.findById(workspaceId, fileId).orElseThrow(() -> new ApplicationExceptions.NotFound("文件不存在"));
-            if (file.uploadStatus() != UploadStatus.IMPORTED || file.securityStatus() != SecurityStatus.CLEAN) {
+            if (!file.isReadyForPublication()) {
                 throw new ApplicationExceptions.Conflict("文件必须已确认登记并通过安全检查，才能发布");
             }
         }

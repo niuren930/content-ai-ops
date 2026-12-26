@@ -22,7 +22,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -120,24 +119,19 @@ public class WorkspaceApplicationService {
         if (workspaces.findMembership(context.workspaceId(), user.id()).isPresent()) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.USER_ALREADY_WORKSPACE_MEMBER);
         }
-        try {
-            WorkspaceMembership membership = workspaces.addMember(
-                    context.workspaceId(),
-                    user.id(),
-                    user.username(),
-                    user.displayName(),
-                    assignedRoles,
-                    MembershipStatus.ACTIVE);
-            audit.recordSuccess(
-                    AuditContext.subject(context.workspaceId(), context.actorId(), user.username(), request),
-                    AuditAction.MEMBERSHIP_ADD,
-                    "Membership",
-                    user.id());
-            return membership;
-        } catch (DataIntegrityViolationException exception) {
-            // 先查后写仍可能并发冲突，由数据库唯一约束兜底并统一转换为业务冲突。
-            throw new ApplicationExceptions.Conflict(ErrorMessages.USER_ALREADY_WORKSPACE_MEMBER);
-        }
+        WorkspaceMembership membership = workspaces.addMember(
+                context.workspaceId(),
+                user.id(),
+                user.username(),
+                user.displayName(),
+                assignedRoles,
+                MembershipStatus.ACTIVE);
+        audit.recordSuccess(
+                AuditContext.subject(context.workspaceId(), context.actorId(), user.username(), request),
+                AuditAction.MEMBERSHIP_ADD,
+                "Membership",
+                user.id());
+        return membership;
     }
 
     /** 返回自己的角色和当前操作权，供客户端决定入口；服务端仍独立鉴权。 */

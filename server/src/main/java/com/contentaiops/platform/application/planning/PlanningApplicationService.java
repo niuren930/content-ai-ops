@@ -3,7 +3,7 @@ package com.contentaiops.platform.application.planning;
 import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
-import com.contentaiops.platform.application.distribution.DistributionApplicationService;
+import com.contentaiops.platform.application.distribution.ReleaseQueryService;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.pagination.*;
 import com.contentaiops.platform.application.port.out.planning.*;
@@ -29,7 +29,7 @@ public class PlanningApplicationService {
     private final WorkspaceRepository workspaces;
     private final WorkspaceAccessService access;
     private final AuditService audit;
-    private final DistributionApplicationService distribution;
+    private final ReleaseQueryService distribution;
     private final Clock clock;
 
     /** 注入计划持久化端口、候选查询、成员服务、审计服务、分发服务与系统时钟。 */
@@ -39,7 +39,7 @@ public class PlanningApplicationService {
             WorkspaceRepository workspaces,
             WorkspaceAccessService access,
             AuditService audit,
-            DistributionApplicationService distribution,
+            ReleaseQueryService distribution,
             Clock clock) {
         this.planning = planning;
         this.candidates = candidates;

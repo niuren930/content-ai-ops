@@ -18,6 +18,20 @@ class CoverageCalculatorTest {
     private static final OffsetDateTime USE_FROM = NOW.plusDays(10);
     private static final OffsetDateTime USE_UNTIL = NOW.plusDays(20);
 
+    /** 相等边界可覆盖完整时段，范围和时段同时不符时优先报告范围错误。 */
+    @Test
+    void keepsLicenseBoundaryAndExclusionPriority() {
+        var plan = plan();
+        assertTrue(license("consultants", USE_FROM, USE_UNTIL).covers(plan.publicationScope()));
+        var invalid = license("other", USE_FROM.plusHours(1), USE_UNTIL.minusHours(1));
+        var candidate = withLicense(candidate("guide", "guide", "digest", NOW, true, LicenseStatus.VERIFIED), invalid);
+        var result =
+                CoverageCalculator.calculate(plan, List.of(requirement("guide", "guide", 1, true)), List.of(candidate));
+        assertEquals(
+                List.of(new CoverageExclusion(CoverageReason.LICENSE_SCOPE_MISMATCH, 1)),
+                line(result, "guide").exclusions());
+    }
+
     @Test
     void capsEligibleCountDeduplicatesContentAndExplainsExclusions() {
         PreparationPlan plan = plan();

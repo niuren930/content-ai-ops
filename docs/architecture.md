@@ -1,80 +1,156 @@
-# Architecture Guide
+# Content AI Ops 架构说明
 
-## Runtime shape
+## 系统形态
 
-Content AI Ops is a modular monolith. The API is a Spring Boot application, the web client is a Vue SPA, and PostgreSQL is the source of truth. Keep the monolith until a module has a concrete scaling, deployment, or ownership boundary; split modules with explicit contracts before considering microservices.
+平台采用模块化单体。Spring Boot 提供 API，Vue 单页应用负责交互，业务数据以 PostgreSQL 为准。先用明确的契约划分模块。只有出现独立扩容、部署或团队职责需求时，才考虑将模块拆为微服务。设计依据见 [ADR 0001](adr/0001-modular-monolith-and-explicit-contexts.md)，业务术语见 [CONTEXT.md](../CONTEXT.md)。
 
-## Backend dependency rules
+## 后端分层与依赖
+
+后端采用领域驱动设计（DDD）和六边形架构。下图的箭头表示代码依赖方向。
 
 ```text
-interfaces.rest -> application -> domain
-infrastructure -> application ports
-common.context <- interfaces + infrastructure
+interfaces.rest  → application → domain
+infrastructure   → application.port.out
+interfaces       → common.context
+infrastructure   → common.context
 ```
 
-`application` must not depend on `common`, `interfaces`, or `infrastructure`. `domain` must remain framework-free. `common` is a shared kernel and must not depend on inner or adapter layers. ArchUnit enforces these directions and rejects package cycles between application and domain slices.
+| 层或包 | 职责与约束 |
+| --- | --- |
+| `interfaces.rest` | 校验 HTTP 请求，在 DTO 和用例参数之间转换，调用应用服务并映射响应。控制器不得直接访问基础设施。 |
+| `application` | 编排授权、事务、聚合加载、持久化和审计。禁止依赖 `common`、`interfaces`、`infrastructure`、Web、Servlet、Sa-Token 和数据库实现细节。 |
+| `domain` | 聚合维护状态流转和业务不变量，值对象负责自身校验，领域服务承载跨对象的纯业务计算。仅依赖 JDK 和领域代码。 |
+| `infrastructure` | 实现出站端口，负责持久化、文件存储和安全框架接入。持久化使用 MyBatis-Plus。 |
+| `common.context` | 保存接口层和基础设施层共享的请求上下文，保持独立，不依赖应用层、领域层或适配器。 |
 
-Application use cases receive `RequestMetadata` explicitly. `WorkspaceAccessService.require(...)` returns a `WorkspaceContext`; repositories and audit events use the workspace and actor IDs from that context rather than re-reading a request header. Audit writes use `AuditContext`.
+[ArchitectureTest](../server/src/test/java/com/contentaiops/platform/architecture/ArchitectureTest.java) 使用 ArchUnit 检查分层依赖，并分别检查应用层和领域层各业务包之间的循环依赖。
 
-Memberships have explicit role sets. OWNER/ADMIN grant member administration, audit metadata access and permission-filtered export only. Content roles must be explicitly assigned; editing is separate from publication, release control and withdrawal. The legacy `roleCode` is a display compatibility field, never an authorization source. Producer and reviewer access follows ownership and assignment; explicit OPERATOR, PUBLISHER and VIEWER roles grant broader reads. Broader reads never imply broader writes. Consumer access additionally requires explicit audience-group assignments; configurable deny policies remain open.
+## 请求上下文与工作空间
 
-Member configuration changes lock the workspace row with `FOR NO KEY UPDATE`, recheck the actor after acquiring the lock, compare the membership revision, and preserve at least one active administrator. This serializes concurrent removals while allowing separate audit transactions to acquire foreign-key key-share locks. Role replacement and member status update commit together.
+用例显式接收 `RequestMetadata`。HTTP 入口通过 `RequestMetadataFactory` 提取请求信息，后台任务自行构造所需上下文。用例不得从请求头或线程变量重新读取身份和租户信息。
 
-## Transactions and concurrency
+`WorkspaceAccessService.require(...)` 校验成员和权限，返回 `WorkspaceContext`。仓储操作和审计使用其中的工作空间 ID 和操作者 ID。空间资源按 ID 查询、加锁、更新或删除时必须同时限定 `workspaceId`。审计写入统一使用 `AuditContext`。
 
-- Success audit for writes joins the business transaction.
-- Read audit uses `recordReadSuccess` in a separate transaction so a read-only query transaction never writes.
-- Denied audit uses `REQUIRES_NEW` so a rejected permission check is still recorded.
-- Aggregate updates carry the expected version from the loaded aggregate. Asset updates use an explicit `UPDATE ... WHERE id AND workspace_id AND lock_version`; zero affected rows become a conflict.
-- File uploads stream through a bounded temporary file, compute SHA-256 while copying, and persist one file object per `(workspace_id, sha256, storage_revision)`.
-- File content is written through the outbound `FileStorage` port before the database unique-key race is resolved. Candidate objects use unique keys and register transaction-rollback cleanup, so losing or rolled-back uploads cannot remove a committed object.
-- Asset-to-file links are stored separately in `asset_file`; composite workspace foreign keys prevent cross-tenant relationships at the database boundary.
-- File upload transactions append `outbox_event` rows instead of performing scans inline. A relay transaction claims events with `SKIP LOCKED` and idempotently creates `file_processing_task` rows keyed by workspace, file and task type.
-- Task claim and result commit use separate short transactions; content scanning runs outside database transactions. Expired processing leases are reclaimable, failed tasks back off and stop after their configured attempt limit.
-- Security transitions use optimistic locking on `file_object`; only `CLEAN` files may be downloaded. Pending scans return a state conflict, while `INFECTED` and terminal `SCAN_FAILED` files are rejected before storage content is opened.
-- Version creation locks the parent asset with `FOR NO KEY UPDATE`, rechecks authorization, allocates a version number and freezes content, file references, source declarations and acceptance items. An actor-scoped idempotency key returns the same snapshot on a matching retry and rejects different content.
-- Version state transitions use optimistic locking. Only the assigned non-author reviewer can decide; approval requires every frozen acceptance item. Manual license verification is separate from review and records its evidence and decision.
-- Catalog publication requires an approved version, verified license coverage for every requested dimension and the full time interval, and imported, clean files. Only successful publication changes `current_version_id`; withdrawal or license revocation clears it only when it points at that version and never falls back to older content.
-- Internal file downloads require an authorized, active association in the same workspace. Version withdrawal, license denial/revocation and expired published licenses block new downloads through both exact-version and legacy file routes. Authorization and validity must come from the same association; independent valid reuse does not mutate the shared file.
-- The legacy asset publication use case remains disabled. New publication uses the version workflow and is catalog admission. Release, external receipts, Claim and UsageEvent are separate distribution records; catalog admission never automatically opens access to consumers.
-- Plan configuration and requirement revisions are append-only history. A coverage run locks a workspace qualification guard before the plan, freezes its revision, rule version and input watermark, and writes the run, result lines and persistent gap updates in one transaction; qualification-changing version, asset and work-order publication actions acquire the same guard. Later calculations never overwrite old batches.
-- Work-order creation locks the plan before the gap, validates the current required revision, remaining allocatable quantity and frozen requirement deadline, reserves the gap, creates the staging asset and records the order in one transaction. The first phase enforces one deliverable unit per order; multi-unit demand is split into separate orders. An actor-scoped idempotency key returns the existing order without a second reservation.
-- Deliverables freeze files, SHA-256 digests, evidence, source declaration and submitter. Review only changes the deliverable outcome and work-order status with optimistic locking; publishing rechecks license coverage, file safety and digests, creates exactly one formal asset version and converts the reservation into fulfilled quantity.
-- Release revisions are append-only while the release is DRAFT. Locking freezes the current revision; later content changes require a new release rather than changing locked items. Channel receipts are immutable and tied to the current revision and item. Opening requires each item's latest receipt to be VERIFIED and rechecks the exact version, license coverage, asset state and imported clean files.
-- Release receipt entry, close and invalidation acquire the workspace qualification guard before locking the release row, so coverage runs cannot freeze a mixed channel-readiness snapshot. Claim creation and invalidation lock the same release row; invalidation cannot miss a concurrent claim, and a claim cannot start after the release locked for invalidation.
-- Consumers can claim only an OPEN release during its open window and only when their active membership is explicitly assigned the release audience. Claim creation locks the exact asset version. View, download and confirmed use are separate append-only events; downloading does not rely on backend `FILE_READ` and rechecks release state, version state, license, files and claim state every time.
-- Withdrawing a version or denying/revoking its license invalidates all affected non-invalidated releases and active claims in the same transaction. Verified channel receipts become pending external-copy dispositions that a publisher must resolve with evidence. Closing a release blocks new claims and downloads while retaining its history.
-- Channel readiness in coverage is a projection of current LOCKED/OPEN releases and the latest verified receipt for each item. Eligible content without a current verified receipt remains pending listing, so a complete package requires both no content gap and no pending listing.
-- Feedback always binds a concrete asset version and use scenario, with optional release and claim linkage. Triage, revision/next-round actions, close, rejection and reopen append events. Next-round requirements are created only in a mutable plan through the planning use case; feedback is not closed automatically by creating an action.
+### 角色与访问范围
 
-Source licenses are currently immutable declarations within version snapshots, with separate verification decisions. They are not shared license identities with cross-version revocation propagation. License and publication timestamps are normalized to UTC and stored as ISO strings in JSON snapshots; the web client interprets local input in the workspace's IANA timezone.
+成员可以拥有多个明确分配的角色。授权依据是有效成员的角色集合与 `WorkspacePermission`。`roleCode` 仅用于兼容旧版展示。计划权限与资产权限分别校验，内容编辑、入库、发放控制和撤回也分别授权。
 
-Planning access is separate from asset access. OPERATOR manages plans, coverage runs, gaps, work orders, release drafts and feedback disposition; PRODUCER and REVIEWER read and act only on assigned work orders; PUBLISHER locks releases, records receipts, opens/closes/invalidates releases and resolves external copies; CONSUMER claims only audience-matched open content and can manage only their own feedback; VIEWER receives broader read access. Broad read roles never waive the audience check on `CLAIM_USE`. Assignment, audience and object checks are repeated in the use case rather than inferred from list filtering alone. The basic business export uses the same permission checks before adding each count section or file manifest entry, filters out files that only belong to work-order staging assets, and never exposes internal object keys.
+| 角色 | 主要权限与限制 |
+| --- | --- |
+| `OWNER`、`ADMIN` | 管理成员、读取审计元数据、按权限导出。访问内容须另行授予业务角色。 |
+| `OPERATOR` | 管理计划、覆盖计算、缺口、制作单、发放清单草稿和反馈处置。 |
+| `PRODUCER`、`REVIEWER` | 按归属和指派范围访问内容，只能读取和处理分配给自己的制作单。 |
+| `PUBLISHER` | 锁定清单、登记渠道回执、开放或关闭领取、使清单失效，并处置外部副本。 |
+| `CONSUMER` | 只能领取与本人受众组匹配且处于开放窗口的内容，只能管理自己的反馈。 |
+| `VIEWER` | 具有较广的只读范围。 |
 
-## HTTP conventions
+`WorkspaceMembership.hasBroadReadRole()` 统一识别 `OPERATOR`、`PUBLISHER` 和 `VIEWER`。扩大读取范围不会扩大写入范围，也不会免除 `CLAIM_USE` 的受众校验。用例必须复核对象归属、指派和受众，不能仅依赖列表过滤。可配置的拒绝策略尚未实现。
 
-- Workspace-scoped resources live under `/api/v1/workspaces/{workspaceId}/...`.
-- List endpoints use zero-based `page`, `size` between 1 and 100, and return `PageResponse`.
-- Successful responses use the `{code,message,data,requestId}` envelope.
-- Errors use RFC 9457 Problem Details with `application/problem+json`.
-- API changes in code and `contracts/openapi.yaml` belong in the same pull request.
-- All human-readable API documentation must be in Chinese, including titles, tags, summaries, operation rules, parameter and response descriptions, and model fields. Preserve protocol identifiers and actual example values. `npm run lint:openapi` checks Chinese coverage before validating the OpenAPI contract.
+业务导出按权限分别筛选各项统计和文件清单，排除仅关联制作单暂存资产的文件，不暴露内部存储键。
 
-## Data and migrations
+### 成员变更
 
-Flyway files under `server/src/main/resources/db/migration` are append-only. Add a new version for every schema or constraint change. Do not put speculative tables in the baseline without a use case and tests.
+修改成员配置时，先用 `FOR NO KEY UPDATE` 锁定工作空间行，再复核操作者权限、比较成员版本，并确保至少保留一名有效管理员。角色替换和成员状态更新在同一事务提交。这一锁模式能串行处理并发移除操作，同时允许独立审计事务取得外键校验所需的键共享锁。
 
-Every new table and column, including columns introduced by `ALTER TABLE`, must have meaningful Chinese `COMMENT ON TABLE` / `COMMENT ON COLUMN` statements in the same migration. Explain status values, units, timezone semantics and JSON contents. Fill omissions in published migrations with a new migration rather than changing their checksums. YAML configuration must have Chinese comments describing purpose, defaults, units, supported values and environment overrides; document configuration as it is added.
+## 事务、审计与并发
 
-## File storage boundary
+| 场景 | 事务约定 |
+| --- | --- |
+| 写操作成功 | `recordSuccess` 加入业务事务，业务回滚时审计一并回滚。 |
+| 读操作成功 | `recordReadSuccess` 使用 `REQUIRES_NEW` 独立提交，避免在只读事务中写入。 |
+| 权限拒绝 | `recordDenied` 使用 `REQUIRES_NEW` 独立提交，保留被拒绝的访问记录。 |
 
-`application.port.out.file.FileStorage` isolates content storage from the application use cases. The default `LocalFileStorage` adapter writes under `content-ai-ops.storage.root` using temporary files and atomic moves. Internal object keys are never returned over HTTP; downloads always stream through a workspace-scoped use case that authorizes the caller and records audit.
+更新可变聚合时携带加载时的预期版本。资产更新在 `UPDATE` 的 `WHERE` 条件中同时匹配 `id`、`workspace_id` 和 `lock_version`，影响零行按并发冲突处理。
 
-## Adding a feature
+账户和成员仓储通过 `UniqueConstraintConflict` 识别 PostgreSQL 返回的唯一约束名。仅将已知的用户名重复、空间成员重复映射为相应业务冲突。其他数据库异常保留原异常，交由统一异常处理器处理。
 
-1. Define or extend the domain behavior and invariants.
-2. Add inbound/outbound ports only where an adapter boundary is needed.
-3. Implement the use case in an application service with explicit metadata, workspace, and audit contexts.
-4. Add the persistence adapter with workspace-scoped queries and optimistic locking where updates are possible.
-5. Add REST DTOs/controller mapping and update `contracts/openapi.yaml`.
-6. Add unit, architecture, and PostgreSQL integration tests, then update the web API client and view components.
+## 文件存储与异步扫描
+
+### 上传与去重
+
+1. 上传流先写入有大小限制的临时文件，复制时计算 SHA-256。按 `(workspace_id, sha256, storage_revision)` 唯一确定文件对象。
+2. 应用通过出站端口 `application.port.out.file.FileStorage` 写入内容。默认适配器 `LocalFileStorage` 在 `content-ai-ops.storage.root` 下使用临时文件和原子移动。
+3. 内容写入先于数据库唯一键冲突判定。每个候选对象使用独立存储键并注册事务回滚清理，避免并发上传失败或回滚时误删已提交的对象。
+4. 资产与文件的关联单独保存在 `asset_file`，包含工作空间 ID 的复合外键阻止跨空间关联。
+
+### 扫描与下载
+
+上传事务追加 `outbox_event`。中继事务用 `SKIP LOCKED` 领取事件，按工作空间、文件和任务类型幂等创建 `file_processing_task`。任务领取和结果提交各用一个短事务，扫描在数据库事务外执行。租约过期后可重新领取，失败后按退避策略重试，达到配置的尝试上限后停止。
+
+`file_object` 的安全状态通过乐观锁更新。`FileDownloadPolicy` 只允许下载 `CLEAN` 文件。扫描未完成时返回状态冲突，`INFECTED` 或最终状态为 `SCAN_FAILED` 时在打开存储流前拒绝访问。下载须经过工作空间内的用例授权和审计，HTTP 响应不得返回内部存储键。
+
+内部下载要求同一工作空间内存在一条既有效又已授权的关联。指定版本下载和旧版文件下载都须排除版本撤回、许可被拒绝或撤销、已发布版本许可过期的关联。不能拼接不同关联的授权和有效性。其他资产独立合法复用同一文件时，原关联失效不改变共享文件的状态。
+
+## 资产版本与许可
+
+1. **创建版本**时用 `FOR NO KEY UPDATE` 锁定父资产，锁内复核权限，分配版本号，冻结内容、文件引用、来源声明和验收项。幂等键按操作者区分，同键同内容返回原快照，同键异参拒绝。
+2. **审核与核验**分别进行。版本状态流转使用乐观锁。只有受派且非作者本人的审核员可以作出审核决定，通过时必须满足全部冻结验收项。人工许可核验另行记录证据和结论。
+3. **版本入库**要求审核通过、许可已核验且完整覆盖用途、受众、渠道、地域及整个使用时段，所有文件均须已确认登记且扫描通过。仅入库成功才切换 `current_version_id`。版本撤回或许可撤销时，仅在指针指向该版本时清空，不自动回退到旧版。
+
+来源许可是版本快照中的不可变声明，核验结果单独记录。当前没有跨版本共享的许可标识，撤销不会按同一来源自动传播到其他版本。许可与发布时间统一为 UTC，在 JSON 快照中保存为 ISO 格式字符串。前端按工作空间的 IANA 时区解释本地输入。
+
+旧版资产直接发布入口保持停用。版本入库只让内容进入可选目录。向受众开放还需独立的发放清单和渠道回执，领取与实际使用另行记录。
+
+## 计划、覆盖计算与制作单
+
+计划配置和需求修订只追加历史。覆盖计算先取得工作空间的资格锁，再锁定计划，冻结计划修订、规则版本和本批次纳入计算的数据截止位置（输入水位）。计算批次、结果明细和持久化缺口在同一事务中写入，后续计算不得覆盖历史批次。影响资格的版本变更、资产变更和制作单发布也须取得同一把资格锁。
+
+创建制作单先锁计划，再锁缺口。校验当前需求修订、剩余可分配数量及冻结的需求截止时间后，在同一事务内预占缺口、创建暂存资产并写入制作单。当前每单交付一份，多份需求拆单。相同操作者使用同一幂等键重试时返回已有制作单，避免重复预占。
+
+交付时冻结文件、SHA-256 摘要、证据、来源声明和提交人。审核时使用乐观锁，只更新稿件审核结果和制作单状态。发布时重新核验许可范围、文件安全和摘要，只生成一个正式资产版本，并将预占数量转为已完成数量。
+
+## 发放、领取与反馈
+
+### 分发服务职责
+
+| 服务 | 职责 |
+| --- | --- |
+| `ReleaseApplicationService` | 创建、修订、锁定清单，登记回执，开放和关闭领取。 |
+| `ReleaseQueryService` | 查询清单、开放阻断原因、外部副本处置记录和渠道就绪版本。 |
+| `ClaimApplicationService` | 查询可领取内容，办理领取、查看、下载和使用确认。 |
+| `ReleaseInvalidationService` | 撤回清单，联动失效领取，生成和处理外部副本处置记录。 |
+
+清单及当前修订由 `ReleaseLookup` 统一读取，版本资格由 `ReleaseEligibility` 统一校验。创建或修订时以计划为准，开放和领取时以冻结的清单修订为准。
+
+### 清单与渠道就绪
+
+- 仅 `DRAFT` 清单允许追加修订。锁定后冻结当前修订，变更内容须新建清单。渠道回执不可修改，绑定具体修订和内容项。开放前要求每项最新回执均为 `VERIFIED`，并复核指定版本、许可范围、资产状态和文件登记及安全状态。
+- 登记回执、关闭或撤回清单时先取得工作空间资格锁，再锁清单行，避免覆盖计算混用不同时刻的渠道状态。领取和撤回锁定同一清单行，确保撤回能处理并发创建的领取，并阻止撤回后的新领取。
+- 覆盖计算只考虑与当前计划范围一致、尚未超过开放截止时间的 `LOCKED` 或 `OPEN` 清单。每项以最新回执为准，合格内容缺少有效核验回执时计为待上架。至少有一项必选需求，且必选需求的内容缺口和待上架数量均为零，才算完全覆盖。
+
+### 领取与失效
+
+有效成员仅可在 `OPEN` 清单的开放窗口内领取明确分配给本人受众组的内容。领取记录绑定清单修订、内容项和具体资产版本。领取、查看、下载和确认使用分别向 `claim_access_event` 追加事件。
+
+领取下载不依赖后台 `FILE_READ` 权限。每次下载都要核对领取人、领取状态、清单状态、修订、版本、许可和文件。关闭清单后禁止新增领取和下载，保留历史记录。
+
+版本撤回或许可被拒绝、撤销时，在同一事务内使所有受影响且尚未失效的清单及其有效领取失效。已核验的渠道回执生成待处理的外部副本处置记录，由发布负责人提供证据完成处置。
+
+### 反馈
+
+反馈必须绑定具体资产版本和使用场景，可关联清单和领取记录。分诊、修订、转入下一轮、关闭、驳回和重新打开都追加事件。下一轮需求只能通过计划用例写入可修改的计划。创建处理动作不会自动关闭反馈。
+
+## HTTP 接口约定
+
+- 工作空间资源统一使用 `/api/v1/workspaces/{workspaceId}/...`。
+- 列表页码 `page` 从 0 开始，`size` 为 1–100，返回 `PageResponse`，包含 `items`、`page`、`size` 和 `hasMore`。
+- JSON 成功响应使用 `{code,message,data,requestId}`。错误响应遵循 RFC 9457 Problem Details，媒体类型为 `application/problem+json`。
+- 接口实现与 [OpenAPI 契约](../contracts/openapi.yaml) 须在同一个拉取请求中提交。使用 `summary` 和 `description` 说明接口语义。标题、分组、摘要、操作说明、参数、响应、模型和字段说明均用中文。保留路径、字段名、`operationId`、枚举值和真实协议示例。
+- 接口变更后在 `web/` 运行 `npm run lint:openapi`，先检查中文文案，再校验契约格式。
+
+## 数据库迁移与配置
+
+Flyway 迁移位于 `server/src/main/resources/db/migration/`。表结构和约束变更须新增版本，已发布脚本不可修改。没有对应用例和测试时，不在基线中预建表。
+
+新表及所有新列（含 `ALTER TABLE ... ADD COLUMN`）须在同一迁移中提供中文 `COMMENT ON TABLE` 和 `COMMENT ON COLUMN`，说明业务含义、状态取值、数量单位、时间单位或时区及 JSON 内容。未发布脚本在提交前补齐注释，已发布脚本的遗漏通过新迁移补齐。
+
+新增或修改 YAML/YML 配置时，同步用中文注明用途、默认值、单位、支持的取值范围和环境变量覆盖方式。
+
+## 新增功能的步骤
+
+1. 查找相似用例和已有测试，明确需要扩展的领域行为与不变量。
+2. 仅在需要隔离适配器时新增入站或出站端口。
+3. 在应用服务中编排用例，显式传递请求、工作空间和审计上下文。
+4. 实现持久化适配器，查询限定工作空间，可变聚合更新使用乐观锁。
+5. 添加 REST DTO 和控制器映射，同步更新 OpenAPI 契约。
+6. 补充单元测试、架构检查和 PostgreSQL 集成测试，更新前端 API 客户端和视图组件。验证命令见[贡献指南](../CONTRIBUTING.md)。

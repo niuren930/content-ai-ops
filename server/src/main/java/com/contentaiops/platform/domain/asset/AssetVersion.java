@@ -158,6 +158,12 @@ public record AssetVersion(
         return next(status, decision, reviewerId, reviewComment, publication);
     }
 
+    /** 仅核验通过且完整覆盖目标用途和使用时段的许可可用于发布或分发。 */
+    public boolean hasVerifiedLicenseFor(PublicationScope scope) {
+        return licenseStatus == LicenseStatus.VERIFIED
+                && content.sourceLicense().covers(scope);
+    }
+
     /**
      * 将审核通过且许可已核验的版本按指定发布范围发布，要求许可覆盖完整范围且使用窗口尚未结束。
      *
@@ -166,7 +172,7 @@ public record AssetVersion(
     public AssetVersion publish(PublicationScope scope, OffsetDateTime now) {
         requireStatus(VersionStatus.APPROVED);
         // 许可必须已验证并完整覆盖用途、受众、渠道、地域与使用时间窗口
-        if (licenseStatus != LicenseStatus.VERIFIED || !content.sourceLicense().covers(scope)) {
+        if (!hasVerifiedLicenseFor(scope)) {
             throw new AssetStateException("许可尚未核验或未覆盖完整用途、受众、渠道、地域和使用时间");
         }
         // 截止时间不晚于当前时刻说明使用窗口已经结束，禁止发布
