@@ -18,6 +18,7 @@ import org.springframework.stereotype.Repository;
 public class ContentFileRepositoryImpl implements ContentFileRepository {
     private final ContentFileMapper mapper;
 
+    /** 将状态为 UPLOADED 的文件对象标记为已导入。 */
     @Override
     public void markImported(UUID workspaceId, UUID fileId) {
         mapper.markImported(workspaceId, fileId);
@@ -52,7 +53,9 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
     @Override
     public ContentFile createOrGet(ContentFile file) {
         ContentFileEntity entity = toEntity(file);
+        // 依赖唯一键幂等写入，冲突时忽略插入
         mapper.insertIgnoreConflict(entity);
+        // 回查唯一键对应的胜出记录，保证并发调用返回同一对象
         ContentFileEntity persisted =
                 mapper.selectOneByWorkspaceAndSha(file.workspaceId(), file.sha256(), file.storageRevision());
         if (persisted == null) {
@@ -66,6 +69,7 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
     public ContentFile updateSecurityStatus(ContentFile file) {
         int updated = mapper.updateSecurityStatus(
                 file.workspaceId(), file.id(), file.securityStatus().name(), file.updatedAt(), file.lockVersion());
+        // 乐观锁版本不匹配或记录不存在时抛出并发冲突
         if (updated != 1) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_UPDATE_CONFLICT);
         }

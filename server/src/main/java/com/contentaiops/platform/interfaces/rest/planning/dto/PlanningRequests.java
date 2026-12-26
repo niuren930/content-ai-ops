@@ -8,6 +8,7 @@ import java.util.UUID;
 
 /** 计划、需求与覆盖接口请求体，字段约束同时供 Spring 校验和 OpenAPI 对照。 */
 public final class PlanningRequests {
+    /** 工具类私有构造器，禁止实例化。 */
     private PlanningRequests() {}
 
     /** 创建计划。 */

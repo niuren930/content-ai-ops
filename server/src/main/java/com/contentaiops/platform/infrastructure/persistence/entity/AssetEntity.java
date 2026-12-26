@@ -22,10 +22,12 @@ public class AssetEntity {
 
     private UUID currentVersionId;
 
+    /** 获取资产当前版本 ID。 */
     public UUID getCurrentVersionId() {
         return currentVersionId;
     }
 
+    /** 设置资产当前版本 ID。 */
     public void setCurrentVersionId(UUID currentVersionId) {
         this.currentVersionId = currentVersionId;
     }

@@ -25,6 +25,7 @@ public record CoverageLine(
         List<UUID> selectedVersionIds,
         List<UUID> selectedAssetIds) {
 
+    /** 规范化结果行：排除列表与入选版本/资产标识为空时置空列表，非空时复制为不可变列表。 */
     public CoverageLine {
         exclusions = exclusions == null ? List.of() : List.copyOf(exclusions);
         selectedVersionIds = selectedVersionIds == null ? List.of() : List.copyOf(selectedVersionIds);

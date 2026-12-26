@@ -279,6 +279,7 @@ public class ImportRowPlanner {
                     now);
         }
 
+        // 必填字段与证据字段分开统计：缺必填直接失败，仅缺证据仍允许保存待补证据草稿。
         List<String> missingFields = new ArrayList<>();
         if (title.isEmpty()) {
             missingFields.add("title");
@@ -344,6 +345,7 @@ public class ImportRowPlanner {
             firstCode = firstError(firstCode, "INVALID_FIELD");
             errors.add("许可引用不能超过 2000 个字符");
         }
+        // 业务日期按工作空间时区解析；结束日包含当天，因此转换为次日零点作为排他上限。
         OffsetDateTime validFrom = null;
         OffsetDateTime validUntil = null;
         LocalDate fromDate = null;
@@ -412,6 +414,7 @@ public class ImportRowPlanner {
                     joinMessages(errors),
                     now);
         }
+        // 基础校验通过后再登记行键与文件键，重复引用只让后续行失败，不覆盖首行结果。
         if (!externalKey.isEmpty() && seenExternalKeys.contains(externalKey)) {
             return failedRow(
                     workspaceId,
@@ -471,6 +474,7 @@ public class ImportRowPlanner {
         }
         seenFileKeys.add(normalizedFileKey);
 
+        // 文件键只在指定批次内按规范化文件名匹配，仅待确认或已登记任务可作为导入来源。
         List<UploadJob> namedJobs = jobsByName.getOrDefault(normalizedFileKey, List.of());
         List<UploadJob> eligibleJobs = namedJobs.stream()
                 .filter(job ->
@@ -661,6 +665,7 @@ public class ImportRowPlanner {
                     "文件安全扫描失败，禁止导入：" + fileKey,
                     now);
         }
+        // 先按文件摘要收集同内容候选，再补充同名异文候选，并按资产去重保留更具体的重复原因。
         List<ImportCandidate> candidates = new ArrayList<>();
         Set<UUID> seenAssetIds = new HashSet<>();
         for (ImportCandidate candidate : lookup.byFile(file.id())) {
@@ -673,6 +678,7 @@ public class ImportRowPlanner {
                 candidates.add(candidate);
             }
         }
+        // 只有草稿资产可被关联或追加版本；建议优先级：同摘要草稿 > 同名草稿 > 待补证据 > 新建。
         ImportCandidate draftDuplicate = firstDraftCandidate(candidates, ImportCandidateReason.DUPLICATE_CONTENT);
         ImportCandidate draftSameTitle = firstDraftCandidate(candidates, ImportCandidateReason.SAME_TITLE);
         ConfirmAction suggestedAction;
@@ -694,6 +700,7 @@ public class ImportRowPlanner {
             suggestedAction = ConfirmAction.CREATE_ASSET;
             suggestedResult = ImportSuggestion.CREATE_ASSET;
         }
+        // 展示候选截断到上限，但建议计算已基于完整候选集合完成，避免长列表挤出草稿目标。
         List<ImportCandidate> displayCandidates = candidates.size() > MAX_CANDIDATES
                 ? List.copyOf(candidates.subList(0, MAX_CANDIDATES))
                 : List.copyOf(candidates);

@@ -5,6 +5,7 @@ import java.util.UUID;
 
 /** D4 发布、回执、领取与外部副本持久化行集合。 */
 public final class DistributionRows {
+    /** 工具类禁止实例化。 */
     private DistributionRows() {}
 
     /** 发布清单主表行。 */

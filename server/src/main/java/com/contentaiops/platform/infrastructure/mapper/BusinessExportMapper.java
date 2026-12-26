@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface BusinessExportMapper {
+    /** 按工作空间统计成员、资产、版本、可导出文件对象及计划、发布、领取、反馈和审计事件数量。 */
     @Select(
             """
             SELECT
@@ -38,6 +39,7 @@ public interface BusinessExportMapper {
             """)
     BusinessExportRows.CountRow counts(@Param("workspaceId") UUID workspaceId);
 
+    /** 按创建时间与 ID 分页查询可导出文件对象清单，排除仍处于未完成暂存制作单流程中的文件。 */
     @Select(
             """
             SELECT f.id AS file_id, f.original_name, f.size_bytes, f.mime_type, f.sha256,

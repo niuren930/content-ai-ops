@@ -10,21 +10,30 @@ import java.util.UUID;
 
 /** 反馈、后续行动和时间线的持久化端口。 */
 public interface FeedbackRepository {
+    /** 按工作空间与反馈 ID 查询反馈，防止跨租户访问。 */
     Optional<Feedback> find(UUID workspaceId, UUID feedbackId);
 
+    /** 按提交人幂等键查询已登记反馈，用于创建请求幂等判断。 */
     Optional<Feedback> findByRequest(UUID workspaceId, UUID reporterId, UUID requestKey);
 
+    /** 分页查询反馈；reporterId 非空时仅返回该提交人的反馈，status 可空表示不过滤状态。 */
     List<Feedback> list(UUID workspaceId, UUID reporterId, FeedbackStatus status, long offset, int limit);
 
+    /** 新增反馈记录。 */
     void create(Feedback feedback);
 
+    /** 按乐观锁版本号更新反馈状态与处置信息。 */
     Feedback update(Feedback feedback);
 
+    /** 新增反馈处置行动记录，关联修订资产或下一轮需求。 */
     void createAction(FeedbackAction action);
 
+    /** 按工作空间与反馈 ID 查询全部处置行动。 */
     List<FeedbackAction> listActions(UUID workspaceId, UUID feedbackId);
 
+    /** 追加反馈处理时间线事件。 */
     void appendEvent(FeedbackEvent event);
 
+    /** 按工作空间与反馈 ID 查询时间线事件列表。 */
     List<FeedbackEvent> listEvents(UUID workspaceId, UUID feedbackId);
 }

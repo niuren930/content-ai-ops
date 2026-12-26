@@ -14,6 +14,7 @@ public record ExportResponse(
         Map<String, Long> counts,
         List<FileManifest> fileManifest,
         boolean fileManifestComplete) {
+    /** 将应用层业务导出摘要转换为 REST 响应 DTO。 */
     public static ExportResponse from(BusinessExport export) {
         return new ExportResponse(
                 export.workspaceId(),
@@ -23,6 +24,7 @@ public record ExportResponse(
                 export.fileManifestComplete());
     }
 
+    /** 文件清单响应条目，仅包含文件元数据与摘要，不暴露内部存储键。 */
     public record FileManifest(
             UUID fileId,
             String originalName,
@@ -31,6 +33,7 @@ public record ExportResponse(
             String sha256,
             String uploadStatus,
             String securityStatus) {
+        /** 将领域文件清单条目转换为响应条目。 */
         public static FileManifest from(FileManifestEntry entry) {
             return new FileManifest(
                     entry.fileId(),

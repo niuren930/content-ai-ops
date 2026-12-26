@@ -12,6 +12,7 @@ public record CoverageSummary(
         boolean fullyCovered,
         String emptyReason) {
 
+    /** 构造空汇总：所有数量为零、未完全覆盖，并记录空结果原因码。 */
     public static CoverageSummary empty(String reason) {
         return new CoverageSummary(0, 0, 0, 0, 0, 0, 0, false, reason);
     }

@@ -28,6 +28,7 @@ public record WorkspaceMemberResponse(
                 membership.roleCode().name(),
                 membership.status().name(),
                 membership.roles().stream().sorted().map(Enum::name).toList(),
+                // 仅输出该成员实际拥有的权限，供客户端控制操作入口；服务端仍会独立鉴权
                 Arrays.stream(WorkspacePermission.values())
                         .filter(membership::allows)
                         .map(Enum::name)

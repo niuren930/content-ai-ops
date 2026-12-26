@@ -19,11 +19,13 @@ public class PlanningRepositoryImpl implements PlanningRepository {
     private final PlanningMapper mapper;
     private final ObjectMapper json;
 
+    /** 创建计划仓储并注入 Mapper 与 ObjectMapper，禁用日期时间戳序列化。 */
     public PlanningRepositoryImpl(PlanningMapper mapper, ObjectMapper json) {
         this.mapper = mapper;
         this.json = json.copy().disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
+    /** 锁定计划行，计划不存在时抛出未找到异常。 */
     @Override
     public void lockPlan(UUID workspaceId, UUID planId) {
         if (mapper.lockPlan(workspaceId, planId) == null) {
@@ -31,17 +33,20 @@ public class PlanningRepositoryImpl implements PlanningRepository {
         }
     }
 
+    /** 按工作空间与计划 ID 查询计划。 */
     @Override
     public Optional<PreparationPlan> findPlan(UUID workspaceId, UUID planId) {
         return Optional.ofNullable(mapper.findPlan(workspaceId, planId)).map(this::plan);
     }
 
+    /** 按工作空间、创建人与幂等请求键查询计划。 */
     @Override
     public Optional<PreparationPlan> findPlanByRequest(UUID workspaceId, UUID actorId, UUID requestKey) {
         return Optional.ofNullable(mapper.findPlanByRequest(workspaceId, actorId, requestKey))
                 .map(this::plan);
     }
 
+    /** 按创建时间与 ID 倒序分页查询工作空间计划。 */
     @Override
     public List<PreparationPlan> listPlans(UUID workspaceId, long offset, int limit) {
         return mapper.listPlans(workspaceId, offset, limit).stream()
@@ -49,32 +54,39 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 .toList();
     }
 
+    /** 写入新计划。 */
     @Override
     public void createPlan(PreparationPlan plan) {
         mapper.insertPlan(planRow(plan));
     }
 
+    /** 以乐观锁更新计划，影响行数不为 1 时抛出并发冲突异常。 */
     @Override
     public void updatePlan(PreparationPlan plan) {
+        // 乐观锁不匹配或记录不存在时抛出并发冲突
         if (mapper.updatePlan(planRow(plan)) != 1) {
             throw new ApplicationExceptions.Conflict("计划已被其他请求修改，请刷新后重试");
         }
     }
 
+    /** 按工作空间、计划与需求 ID 查询需求。 */
     @Override
     public Optional<PlanRequirement> findRequirement(UUID workspaceId, UUID planId, UUID requirementId) {
         return Optional.ofNullable(mapper.findRequirement(workspaceId, planId, requirementId))
                 .map(this::requirement);
     }
 
+    /** 按工作空间、计划与稳定业务键查询需求。 */
     @Override
     public Optional<PlanRequirement> findRequirementByKey(UUID workspaceId, UUID planId, String stableKey) {
         return Optional.ofNullable(mapper.findRequirementByKey(workspaceId, planId, stableKey))
                 .map(this::requirement);
     }
 
+    /** 查询计划的需求及其当前修订快照，并还原为领域对象。 */
     @Override
     public List<RequirementSnapshot> listSnapshots(UUID workspaceId, UUID planId, boolean activeOnly) {
+        // 组装需求与当前修订快照，并解析验收项 JSON
         return mapper.listSnapshotRows(workspaceId, planId, activeOnly).stream()
                 .map(row -> new RequirementSnapshot(
                         new PlanRequirement(
@@ -106,49 +118,60 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 .toList();
     }
 
+    /** 查询单个需求及其当前修订组成的需求快照。 */
     @Override
     public Optional<RequirementSnapshot> findCurrentSnapshot(UUID workspaceId, UUID planId, UUID requirementId) {
+        // 按需求当前修订号加载不可变修订并组装快照
         return findRequirement(workspaceId, planId, requirementId)
                 .map(requirement -> new RequirementSnapshot(
                         requirement,
                         revision(mapper.findRevision(workspaceId, requirement.id(), requirement.currentRevisionNo()))));
     }
 
+    /** 同时写入需求稳定身份行与首个需求修订。 */
     @Override
     public void createRequirement(PlanRequirement requirement, RequirementRevision revision) {
         mapper.insertRequirement(requirementRow(requirement));
         mapper.insertRevision(revisionRow(revision));
     }
 
+    /** 追加新需求修订并以乐观锁更新需求当前修订号，冲突时抛出并发冲突异常。 */
     @Override
     public void reviseRequirement(PlanRequirement requirement, RequirementRevision revision) {
+        // 先追加不可变修订，再以乐观锁切换当前修订号
         mapper.insertRevision(revisionRow(revision));
+        // 需求已被其他请求修改时抛出并发冲突
         if (mapper.updateRequirement(requirementRow(requirement)) != 1) {
             throw new ApplicationExceptions.Conflict("需求已被其他请求修改，请刷新后重试");
         }
     }
 
+    /** 统计计划下有效需求数量。 */
     @Override
     public int activeRequirementCount(UUID workspaceId, UUID planId) {
         return mapper.activeRequirementCount(workspaceId, planId);
     }
 
+    /** 按工作空间、计划与批次 ID 查询覆盖计算批次。 */
     @Override
     public Optional<CoverageRun> findRun(UUID workspaceId, UUID planId, UUID runId) {
         return Optional.ofNullable(mapper.findRun(workspaceId, planId, runId)).map(this::run);
     }
 
+    /** 按工作空间、创建人与幂等请求键查询覆盖计算批次。 */
     @Override
     public Optional<CoverageRun> findRunByRequest(UUID workspaceId, UUID actorId, UUID requestKey) {
         return Optional.ofNullable(mapper.findRunByRequest(workspaceId, actorId, requestKey))
                 .map(this::run);
     }
 
+    /** 查询计划最近一次完成的覆盖计算批次。 */
     @Override
     public Optional<CoverageRun> latestRun(UUID workspaceId, UUID planId) {
         return Optional.ofNullable(mapper.latestRun(workspaceId, planId)).map(this::run);
     }
 
+    /** 按批次号倒序分页查询覆盖计算批次。 */
     @Override
     public List<CoverageRun> listRuns(UUID workspaceId, UUID planId, long offset, int limit) {
         return mapper.listRuns(workspaceId, planId, offset, limit).stream()
@@ -156,41 +179,50 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 .toList();
     }
 
+    /** 计算计划下一个覆盖批次号。 */
     @Override
     public int nextRunNumber(UUID workspaceId, UUID planId) {
         return mapper.nextRunNumber(workspaceId, planId);
     }
 
+    /** 同时写入覆盖计算批次及其覆盖结果行。 */
     @Override
     public void createRun(CoverageRun run, List<CoverageLine> lines) {
         mapper.insertRun(runRow(run));
+        // 逐行写入覆盖结果行并绑定批次 ID
         for (CoverageLine line : lines) {
             mapper.insertLine(lineRow(run.id(), line));
         }
     }
 
+    /** 查询覆盖批次的结果行并还原为领域对象。 */
     @Override
     public List<CoverageLine> listLines(UUID workspaceId, UUID runId) {
         return mapper.listLines(workspaceId, runId).stream().map(this::line).toList();
     }
 
+    /** 按工作空间与缺口 ID 查询缺口。 */
     @Override
     public Optional<Gap> findGap(UUID workspaceId, UUID gapId) {
         return Optional.ofNullable(mapper.findGap(workspaceId, gapId)).map(this::gap);
     }
 
+    /** 锁定缺口行，命中时返回最新领域缺口，不存在时返回空。 */
     @Override
     public Optional<Gap> lockGap(UUID workspaceId, UUID gapId) {
+        // 行锁未命中说明缺口不存在
         if (mapper.lockGap(workspaceId, gapId) == null) return Optional.empty();
         return findGap(workspaceId, gapId);
     }
 
+    /** 按工作空间、计划、需求与受众定位缺口。 */
     @Override
     public Optional<Gap> findGap(UUID workspaceId, UUID planId, UUID requirementId, String audience) {
         return Optional.ofNullable(mapper.findGapByKey(workspaceId, planId, requirementId, audience))
                 .map(this::gap);
     }
 
+    /** 分页查询计划缺口并还原为领域对象。 */
     @Override
     public List<Gap> listGaps(UUID workspaceId, UUID planId, long offset, int limit) {
         return mapper.listGaps(workspaceId, planId, offset, limit).stream()
@@ -198,25 +230,30 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 .toList();
     }
 
+    /** 查询计划下全部 OPEN 缺口。 */
     @Override
     public List<Gap> listOpenGaps(UUID workspaceId, UUID planId) {
         return mapper.listOpenGaps(workspaceId, planId).stream().map(this::gap).toList();
     }
 
+    /** 写入新缺口并返回领域对象。 */
     @Override
     public Gap createGap(Gap gap) {
         mapper.insertGap(gapRow(gap));
         return gap;
     }
 
+    /** 以乐观锁更新缺口，影响行数不为 1 时抛出并发冲突异常。 */
     @Override
     public Gap updateGap(Gap gap) {
+        // 乐观锁不匹配或记录不存在时抛出并发冲突
         if (mapper.updateGap(gapRow(gap)) != 1) {
             throw new ApplicationExceptions.Conflict("缺口已被其他请求修改，请刷新后重试");
         }
         return gap;
     }
 
+    /** 将计划行还原为领域计划对象。 */
     private PreparationPlan plan(PlanRow row) {
         return new PreparationPlan(
                 row.id,
@@ -241,6 +278,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 row.lockVersion);
     }
 
+    /** 将领域计划转换为持久化行。 */
     private PlanRow planRow(PreparationPlan plan) {
         PlanRow row = new PlanRow();
         row.id = plan.id();
@@ -266,6 +304,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
         return row;
     }
 
+    /** 将需求行还原为领域需求对象。 */
     private PlanRequirement requirement(RequirementRow row) {
         return new PlanRequirement(
                 row.id,
@@ -281,6 +320,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 row.lockVersion);
     }
 
+    /** 将领域需求转换为持久化行。 */
     private RequirementRow requirementRow(PlanRequirement requirement) {
         RequirementRow row = new RequirementRow();
         row.id = requirement.id();
@@ -297,6 +337,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
         return row;
     }
 
+    /** 将需求修订行还原为领域修订对象，缺少修订时抛出非法状态异常。 */
     private RequirementRevision revision(RequirementRevisionRow row) {
         if (row == null) throw new IllegalStateException("需求修订不存在");
         return new RequirementRevision(
@@ -315,6 +356,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 row.createdAt);
     }
 
+    /** 将领域需求修订转换为持久化行，验收项序列化为 JSON。 */
     private RequirementRevisionRow revisionRow(RequirementRevision revision) {
         RequirementRevisionRow row = new RequirementRevisionRow();
         row.id = revision.id();
@@ -333,6 +375,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
         return row;
     }
 
+    /** 将覆盖批次行还原为领域批次对象并反序列化 JSON 快照。 */
     private CoverageRun run(CoverageRunRow row) {
         return new CoverageRun(
                 row.id,
@@ -352,6 +395,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 row.createdAt);
     }
 
+    /** 将领域覆盖批次转换为持久化行并序列化 JSON 快照。 */
     private CoverageRunRow runRow(CoverageRun run) {
         CoverageRunRow row = new CoverageRunRow();
         row.id = run.id();
@@ -372,6 +416,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
         return row;
     }
 
+    /** 将覆盖结果行还原为领域结果并反序列化排除项与选中列表 JSON。 */
     private CoverageLine line(CoverageLineRow row) {
         return new CoverageLine(
                 row.id,
@@ -394,6 +439,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 read(row.selectedAssetIds, new TypeReference<List<UUID>>() {}));
     }
 
+    /** 将领域覆盖结果转换为持久化行，排除项与选中列表序列化为 JSON。 */
     private CoverageLineRow lineRow(UUID runId, CoverageLine line) {
         CoverageLineRow row = new CoverageLineRow();
         row.id = line.id();
@@ -417,6 +463,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
         return row;
     }
 
+    /** 将缺口行还原为领域缺口对象。 */
     private Gap gap(GapRow row) {
         return new Gap(
                 row.id,
@@ -439,6 +486,7 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 row.lockVersion);
     }
 
+    /** 将领域缺口转换为持久化行。 */
     private GapRow gapRow(Gap gap) {
         GapRow row = new GapRow();
         row.id = gap.id();
@@ -462,7 +510,9 @@ public class PlanningRepositoryImpl implements PlanningRepository {
         return row;
     }
 
+    /** 将对象序列化为 JSON 文本，失败时抛出非法状态异常。 */
     private String write(Object value) {
+        // 序列化计划相关 JSON 快照，失败转换为非法状态异常
         try {
             return json.writeValueAsString(value);
         } catch (JsonProcessingException exception) {
@@ -470,7 +520,9 @@ public class PlanningRepositoryImpl implements PlanningRepository {
         }
     }
 
+    /** 将 JSON 文本反序列化为指定类型，失败时抛出非法状态异常。 */
     private <T> T read(String value, Class<T> type) {
+        // 反序列化计划相关 JSON 快照，失败转换为非法状态异常
         try {
             return json.readValue(value, type);
         } catch (JsonProcessingException exception) {
@@ -478,7 +530,9 @@ public class PlanningRepositoryImpl implements PlanningRepository {
         }
     }
 
+    /** 将 JSON 文本反序列化为泛型类型，失败时抛出非法状态异常。 */
     private <T> T read(String value, TypeReference<T> type) {
+        // 反序列化计划相关 JSON 快照，失败转换为非法状态异常
         try {
             return json.readValue(value, type);
         } catch (JsonProcessingException exception) {

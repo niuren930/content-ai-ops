@@ -160,6 +160,7 @@ public class UploadApplicationService {
         String originalName = ContentFile.normalizeOriginalName(command.originalName());
         String declaredMime = normalizeDeclaredMime(command.contentType());
         String extension = extensionOf(originalName);
+        // 扩展名必须同时在策略白名单和内置预检支持范围内，否则不进入暂存阶段。
         if (extension.isEmpty() || !uploadPolicy.allowsExtension(extension) || !prechecker.supports(extension)) {
             return failed(
                     context,
@@ -176,6 +177,7 @@ public class UploadApplicationService {
                             + effectiveAllowedExtensionText()
                             + "）");
         }
+        // 先按声明大小快速拒绝，真实字节数仍会在流式暂存时按上限再次检查。
         if (command.declaredSizeBytes() > policy.maxFileSizeBytes()) {
             return failed(
                     context,
@@ -190,6 +192,7 @@ public class UploadApplicationService {
         }
         Path temporaryFile = null;
         try {
+            // 暂存到运行时临时文件并同步计算大小与 SHA-256，避免大文件常驻内存。
             temporaryFile = Files.createTempFile("content-ai-ops-upload-job-", ".tmp");
             StageOutcome stageOutcome = stage(content, temporaryFile);
             if (stageOutcome.failureCode() != null) {
@@ -205,6 +208,7 @@ public class UploadApplicationService {
                         stageOutcome.failureReason());
             }
             StagedFile staged = stageOutcome.staged();
+            // 内容探测区分隔离与确定性失败：隔离保留风险原因并拒绝后续确认登记。
             UploadPrechecker.Result result = prechecker.check(extension, declaredMime, temporaryFile);
             if (result.outcome() == UploadPrechecker.Outcome.QUARANTINED) {
                 return UploadJob.quarantined(
@@ -230,9 +234,11 @@ public class UploadApplicationService {
                         result.failureCode(),
                         result.failureReason());
             }
+            // 配额检查与同摘要复用登记需要串行化，避免并发上传同时通过配额校验。
             workspaces.lockQualification(context.workspaceId());
             ContentFile existing =
                     files.findBySha256(context.workspaceId(), staged.sha256()).orElse(null);
+            // 已有同摘要文件对象时复用存储，不重复计入工作空间配额。
             if (existing == null) {
                 long usage = files.sumStoredBytes(context.workspaceId());
                 if (usage + staged.sizeBytes() > uploadPolicy.workspaceQuotaBytes()) {
@@ -268,6 +274,7 @@ public class UploadApplicationService {
                         stored.failureReason());
             }
             ContentFile file = stored.file();
+            // 登记文件上传事件供异步扫描消费，并返回等待用户确认登记的任务。
             outbox.append(OutboxEvent.fileUploaded(context.workspaceId(), file.id(), now));
             return UploadJob.ready(
                     context.workspaceId(),
@@ -301,6 +308,7 @@ public class UploadApplicationService {
         try (OutputStream output = Files.newOutputStream(temporaryFile)) {
             byte[] buffer = new byte[COPY_BUFFER_SIZE];
             int read;
+            // 边写临时文件边累计大小与摘要；超过上限立即中止并返回失败原因。
             while ((read = content.read(buffer)) != -1) {
                 totalBytes += read;
                 if (totalBytes > policy.maxFileSizeBytes()) {
@@ -328,6 +336,7 @@ public class UploadApplicationService {
             Path temporaryFile,
             OffsetDateTime now)
             throws IOException {
+        // 复用已有文件对象前核对存储摘要；对象缺失时用本次同摘要内容补写并再次校验。
         if (existing != null) {
             ensureStored(existing, temporaryFile);
             if (!matchesStored(existing.objectKey(), staged.sha256())) {
@@ -335,6 +344,8 @@ public class UploadApplicationService {
             }
             return StoredOutcome.stored(existing, existing.id());
         }
+        // 新文件先写入带租户前缀的对象键并回读核对摘要，再登记文件对象；
+        // 若并发上传已登记同摘要对象，则清理本次候选对象后改用已有对象。
         UUID fileId = UUID.randomUUID();
         String objectKey = objectKey(workspaceId, fileId);
         ContentFile candidate = ContentFile.create(
@@ -381,6 +392,7 @@ public class UploadApplicationService {
         if (action == null) {
             throw new ApplicationExceptions.BadRequest("确认动作不能为空");
         }
+        // 已确认或已取消任务重复提交同一动作时直接返回首次结果，动作不一致返回冲突。
         if (job.confirmAction() != null
                 && (job.status() == UploadJobStatus.IMPORTED || job.status() == UploadJobStatus.CANCELLED)) {
             if (job.confirmAction() == action) {
@@ -388,15 +400,18 @@ public class UploadApplicationService {
             }
             throw new ApplicationExceptions.Conflict(ErrorMessages.UPLOAD_CONFIRM_CONFLICT);
         }
+        // 只有预检通过且仍待确认的任务可以写入资产关联或版本。
         if (job.status() != UploadJobStatus.READY_FOR_CONFIRM) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.UPLOAD_NOT_CONFIRMABLE);
         }
         ContentFile file = files.findById(context.workspaceId(), job.fileObjectId())
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.FILE_NOT_FOUND));
+        // 异步安全扫描可能在上传后更新状态，确认前再次拦截风险或扫描失败文件。
         if (file.securityStatus() == SecurityStatus.INFECTED || file.securityStatus() == SecurityStatus.SCAN_FAILED) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.UPLOAD_FILE_BLOCKED);
         }
         OffsetDateTime now = OffsetDateTime.now(clock);
+        // 按用户动作执行写入并在同一事务内收敛任务状态，失败时整体回滚。
         switch (action) {
             case SKIP -> job.confirm(ConfirmAction.SKIP, null, null, now);
             case CREATE_ASSET -> {
@@ -425,12 +440,14 @@ public class UploadApplicationService {
                     throw new ApplicationExceptions.BadRequest(ErrorMessages.UPLOAD_VERSION_FILES_MISMATCH);
                 }
                 fileService.attachExistingFile(context.workspaceId(), assetId, file.id(), actorId, request);
+                // 使用由任务 ID 派生的确定性幂等键，重复确认不会产生第二个版本。
                 UUID requestKey = UUID.nameUUIDFromBytes(("upload-job:" + job.id()).getBytes(StandardCharsets.UTF_8));
                 AssetVersion version = versionService.create(
                         context.workspaceId(), assetId, requestKey, previousVersionId, content, actorId, request);
                 job.confirm(ConfirmAction.APPEND_VERSION, assetId, version.id(), now);
             }
         }
+        // 任务状态与对象写入同事务提交，并记录确认动作审计。
         uploadJobs.update(job);
         audit.recordSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),

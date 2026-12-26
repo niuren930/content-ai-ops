@@ -14,6 +14,7 @@ import java.util.UUID;
 
 /** 发布、回执、领取和外部副本处置响应。 */
 public final class DistributionResponses {
+    /** 私有构造器，禁止实例化该响应 DTO 容器类。 */
     private DistributionResponses() {}
 
     public record RevisionView(
@@ -30,6 +31,12 @@ public final class DistributionResponses {
             OffsetDateTime openFrom,
             OffsetDateTime openUntil,
             String note) {
+        /**
+         * 由发布清单修订领域对象构建响应视图。
+         *
+         * @param revision 发布清单修订
+         * @return 修订响应视图
+         */
         public static RevisionView from(ReleaseRevision revision) {
             return new RevisionView(
                     revision.id(),
@@ -49,6 +56,12 @@ public final class DistributionResponses {
     }
 
     public record ItemView(UUID id, UUID assetId, UUID assetVersionId, String title, String typeCode) {
+        /**
+         * 由发布清单内容项领域对象构建响应视图。
+         *
+         * @param item 发布清单内容项
+         * @return 内容项响应视图
+         */
         public static ItemView from(ReleaseItem item) {
             return new ItemView(item.id(), item.assetId(), item.assetVersionId(), item.title(), item.typeCode());
         }
@@ -67,6 +80,12 @@ public final class DistributionResponses {
             OffsetDateTime verifiedAt,
             String note,
             OffsetDateTime createdAt) {
+        /**
+         * 由渠道回执领域对象构建响应视图，状态以枚举名称输出。
+         *
+         * @param receipt 渠道回执
+         * @return 渠道回执响应视图
+         */
         public static ReceiptView from(ChannelReceipt receipt) {
             return new ReceiptView(
                     receipt.id(),
@@ -96,6 +115,12 @@ public final class DistributionResponses {
             UUID resolvedBy,
             OffsetDateTime resolvedAt,
             long lockVersion) {
+        /**
+         * 由外部副本处置领域对象构建响应视图，状态以枚举名称输出。
+         *
+         * @param disposition 外部副本处置记录
+         * @return 外部副本处置响应视图
+         */
         public static DispositionView from(ExternalCopyDisposition disposition) {
             return new DispositionView(
                     disposition.id(),
@@ -124,6 +149,12 @@ public final class DistributionResponses {
             List<ReceiptView> receipts,
             List<DispositionView> dispositions,
             List<String> openBlockers) {
+        /**
+         * 由发布清单详情聚合构建响应视图，映射当前修订、内容项、回执、处置记录及开放阻断原因。
+         *
+         * @param detail 发布清单详情
+         * @return 发布清单响应视图
+         */
         public static ReleaseView from(ReleaseDetail detail) {
             return new ReleaseView(
                     detail.release().id(),
@@ -150,6 +181,12 @@ public final class DistributionResponses {
             OffsetDateTime openFrom,
             OffsetDateTime openUntil,
             List<ItemView> items) {
+        /**
+         * 由内容使用者可见的开放清单视图构建目录响应，不包含回执和证据信息。
+         *
+         * @param view 开放清单视图
+         * @return 开放清单目录响应视图
+         */
         public static CatalogView from(AvailableReleaseView view) {
             return new CatalogView(
                     view.release().id(),
@@ -165,6 +202,12 @@ public final class DistributionResponses {
     }
 
     public record ClaimEventView(UUID id, String eventType, UUID fileId, String detail, OffsetDateTime occurredAt) {
+        /**
+         * 由领取访问事件领域对象构建响应视图，事件类型以枚举名称输出。
+         *
+         * @param event 领取访问事件
+         * @return 领取访问事件响应视图
+         */
         public static ClaimEventView from(ClaimAccessEvent event) {
             return new ClaimEventView(
                     event.id(), event.eventType().name(), event.fileId(), event.detail(), event.occurredAt());
@@ -172,6 +215,12 @@ public final class DistributionResponses {
     }
 
     public record ClaimFileView(UUID fileId, String originalName, long sizeBytes, String mimeType, String sha256) {
+        /**
+         * 由内容文件领域对象构建领取文件响应视图。
+         *
+         * @param file 内容文件
+         * @return 领取文件响应视图
+         */
         public static ClaimFileView from(com.contentaiops.platform.domain.file.ContentFile file) {
             return new ClaimFileView(file.id(), file.originalName(), file.sizeBytes(), file.mimeType(), file.sha256());
         }
@@ -199,6 +248,12 @@ public final class DistributionResponses {
             String blockedReason,
             List<ClaimFileView> files,
             List<ClaimEventView> events) {
+        /**
+         * 由应用层领取详情视图构建响应视图，汇总领取状态、清单状态、阻断原因、文件列表及访问事件。
+         *
+         * @param view 应用层领取详情视图
+         * @return 领取详情响应视图
+         */
         public static ClaimView from(com.contentaiops.platform.application.distribution.ClaimView view) {
             com.contentaiops.platform.domain.distribution.Claim claim = view.claim();
             return new ClaimView(

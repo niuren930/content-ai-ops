@@ -24,12 +24,14 @@ import org.springframework.transaction.annotation.Transactional;
 /** 生成按当前权限裁剪的业务数量摘要和文件 SHA-256 清单，不导出内部存储键。 */
 @Service
 public class BusinessExportApplicationService {
+    // 文件清单单次最多返回的条目数，超出后 complete 标记为 false
     private static final int MANIFEST_LIMIT = 1000;
     private final BusinessExportRepository exports;
     private final WorkspaceAccessService access;
     private final AuditService audit;
     private final Clock clock;
 
+    /** 创建导出应用服务并注入导出仓储、权限服务、审计服务与时钟依赖。 */
     public BusinessExportApplicationService(
             BusinessExportRepository exports, WorkspaceAccessService access, AuditService audit, Clock clock) {
         this.exports = exports;
@@ -38,8 +40,10 @@ public class BusinessExportApplicationService {
         this.clock = clock;
     }
 
+    /** 生成按当前成员权限裁剪的业务数量摘要与文件 SHA-256 清单预览。 */
     @Transactional(readOnly = true)
     public BusinessExport preview(UUID workspaceId, UUID actorId, RequestMetadata request) {
+        // 校验导出权限，后续各业务数量按成员拥有的读权限逐项裁剪
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.EXPORT_DATA, request);
         WorkspaceMembership membership = context.membership();
         WorkspaceDataCounts counts = exports.counts(workspaceId);
@@ -52,6 +56,7 @@ public class BusinessExportApplicationService {
         if (membership.allows(WorkspacePermission.FILE_READ)) visible.put("contentFiles", counts.contentFiles());
         if (membership.allows(WorkspacePermission.PLAN_READ)) visible.put("plans", counts.plans());
         if (membership.allows(WorkspacePermission.RELEASE_READ)) visible.put("releases", counts.releases());
+        // 领取数量仅对具备领取读权限且属于运营/发布/查看角色的成员可见
         if (membership.allows(WorkspacePermission.CLAIM_READ)
                 && membership.roles().stream()
                         .anyMatch(Set.of(
@@ -64,12 +69,14 @@ public class BusinessExportApplicationService {
         if (membership.allows(WorkspacePermission.WORKSPACE_VIEW_AUDIT)) {
             visible.put("auditEvents", counts.auditEvents());
         }
+        // 无文件读权限时不返回文件清单；受清单上限截断或数量不一致时标记不完整
         boolean fileReadable = membership.allows(WorkspacePermission.FILE_READ);
         List<FileManifestEntry> manifest =
                 fileReadable ? exports.fileManifest(workspaceId, 0, MANIFEST_LIMIT) : List.of();
         boolean complete = fileReadable && manifest.size() == counts.contentFiles();
         BusinessExport result =
                 new BusinessExport(workspaceId, OffsetDateTime.now(clock), Map.copyOf(visible), manifest, complete);
+        // 导出预览属于读取行为，记录读取成功审计
         audit.recordReadSuccess(
                 AuditContext.actor(workspaceId, actorId, request), AuditAction.EXPORT_CREATE, "Workspace", workspaceId);
         return result;

@@ -21,11 +21,13 @@ public class PlanningController {
     private final PlanningApplicationService planning;
     private final CurrentUser user;
 
+    /** 注入计划应用服务与当前用户解析器。 */
     public PlanningController(PlanningApplicationService planning, CurrentUser user) {
         this.planning = planning;
         this.user = user;
     }
 
+    /** 分页查询当前工作空间的准备计划。 */
     @GetMapping
     public ApiResponse<PageResponse<PlanningResponses.Plan>> list(
             @PathVariable UUID workspaceId,
@@ -37,6 +39,7 @@ public class PlanningController {
                 PlanningResponses.Plan::from));
     }
 
+    /** 使用请求头 Idempotency-Key 幂等创建准备计划。 */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<PlanningResponses.Plan> create(
@@ -60,11 +63,13 @@ public class PlanningController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 查询单个准备计划详情。 */
     @GetMapping("/{planId}")
     public ApiResponse<PlanningResponses.Plan> get(@PathVariable UUID workspaceId, @PathVariable UUID planId) {
         return result(planning.getPlan(workspaceId, planId, user.requireId(), RequestMetadataFactory.current()));
     }
 
+    /** 更新计划配置并生成新修订，需携带乐观锁版本。 */
     @PatchMapping("/{planId}")
     public ApiResponse<PlanningResponses.Plan> update(
             @PathVariable UUID workspaceId,
@@ -88,6 +93,7 @@ public class PlanningController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 按乐观锁版本启用计划。 */
     @PostMapping("/{planId}/activate")
     public ApiResponse<PlanningResponses.Plan> activate(
             @PathVariable UUID workspaceId,
@@ -97,6 +103,7 @@ public class PlanningController {
                 workspaceId, planId, body.lockVersion(), user.requireId(), RequestMetadataFactory.current()));
     }
 
+    /** 分页查询计划下的需求当前快照。 */
     @GetMapping("/{planId}/requirements")
     public ApiResponse<PageResponse<PlanningResponses.Requirement>> requirements(
             @PathVariable UUID workspaceId,
@@ -113,6 +120,7 @@ public class PlanningController {
                 PlanningResponses.Requirement::from));
     }
 
+    /** 为计划新增需求并返回需求与首版修订快照。 */
     @PostMapping("/{planId}/requirements")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<PlanningResponses.Requirement> createRequirement(
@@ -134,6 +142,7 @@ public class PlanningController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 修订需求配置与状态并追加不可变修订。 */
     @PatchMapping("/{planId}/requirements/{requirementId}")
     public ApiResponse<PlanningResponses.Requirement> updateRequirement(
             @PathVariable UUID workspaceId,
@@ -157,6 +166,7 @@ public class PlanningController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 查询计划最近一次覆盖批次、需求结果行与持续缺口。 */
     @GetMapping("/{planId}/coverage")
     public ApiResponse<PlanningResponses.CoverageView> coverage(
             @PathVariable UUID workspaceId, @PathVariable UUID planId) {
@@ -164,6 +174,7 @@ public class PlanningController {
                 planning.latestCoverage(workspaceId, planId, user.requireId(), RequestMetadataFactory.current())));
     }
 
+    /** 使用 Idempotency-Key 幂等触发覆盖重算并返回最新覆盖视图。 */
     @PostMapping("/{planId}/coverage/recalculate")
     public ApiResponse<PlanningResponses.CoverageView> recalculate(
             @PathVariable UUID workspaceId,
@@ -173,6 +184,7 @@ public class PlanningController {
                 workspaceId, planId, requestKey, user.requireId(), RequestMetadataFactory.current())));
     }
 
+    /** 分页查询计划的覆盖批次历史。 */
     @GetMapping("/{planId}/coverage/runs")
     public ApiResponse<PageResponse<PlanningResponses.CoverageRun>> runs(
             @PathVariable UUID workspaceId,
@@ -189,6 +201,7 @@ public class PlanningController {
                 PlanningResponses.CoverageRun::from));
     }
 
+    /** 分页查询计划的持续缺口列表。 */
     @GetMapping("/{planId}/gaps")
     public ApiResponse<PageResponse<PlanningResponses.Gap>> gaps(
             @PathVariable UUID workspaceId,
@@ -205,10 +218,12 @@ public class PlanningController {
                 PlanningResponses.Gap::from));
     }
 
+    /** 将计划领域对象包装为成功响应。 */
     private ApiResponse<PlanningResponses.Plan> result(PreparationPlan plan) {
         return ApiResponse.success(PlanningResponses.Plan.from(plan));
     }
 
+    /** 将需求快照包装为成功响应。 */
     private ApiResponse<PlanningResponses.Requirement> requirement(
             com.contentaiops.platform.domain.planning.RequirementSnapshot snapshot) {
         return ApiResponse.success(PlanningResponses.Requirement.from(snapshot));

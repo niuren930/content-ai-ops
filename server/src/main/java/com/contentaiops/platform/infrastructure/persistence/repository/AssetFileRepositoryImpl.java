@@ -21,14 +21,17 @@ import org.springframework.stereotype.Repository;
 public class AssetFileRepositoryImpl implements AssetFileRepository {
     private final AssetFileMapper mapper;
 
+    /** 判断操作人是否可通过未撤回资产或其有效版本访问指定文件对象。 */
     public boolean hasAccessibleAsset(UUID workspaceId, UUID fileId, UUID actorId) {
         return mapper.hasAccessibleAsset(workspaceId, fileId, actorId);
     }
 
+    /** 判断资产是否为未发布完成制作单的暂存资产。 */
     public boolean isWorkOrderStagingAsset(UUID workspaceId, UUID assetId) {
         return mapper.isWorkOrderStagingAsset(workspaceId, assetId);
     }
 
+    /** 按工作空间与资产分页查询操作人可见的关联文件，并还原为领域对象。 */
     public List<AssetFile> findVisibleByAsset(UUID workspaceId, UUID assetId, UUID actorId, long offset, int limit) {
         return mapper.visibleByAsset(workspaceId, assetId, actorId, offset, limit).stream()
                 .map(this::toDomain)
@@ -50,8 +53,11 @@ public class AssetFileRepositoryImpl implements AssetFileRepository {
         entity.setFileObjectId(attachment.fileId());
         entity.setCreatedBy(attachment.createdBy().toString());
         entity.setCreatedAt(attachment.createdAt());
+        // 依赖唯一键幂等写入，重复关联时忽略冲突
         mapper.insertIgnoreConflict(entity);
+        // 回查唯一键对应的胜出关联记录，保证并发调用返回同一结果
         AssetFileRow row = mapper.selectOne(attachment.workspaceId(), attachment.assetId(), attachment.fileId());
+        // 插入与回查均未命中说明关联失败
         if (row == null) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_ATTACH_FAILED);
         }
@@ -73,6 +79,7 @@ public class AssetFileRepositoryImpl implements AssetFileRepository {
                 .toList();
     }
 
+    /** 判断文件对象是否关联到未撤回资产或具有有效版本的资产。 */
     @Override
     public boolean hasActiveAsset(UUID workspaceId, UUID fileId) {
         return mapper.hasActiveAsset(workspaceId, fileId);

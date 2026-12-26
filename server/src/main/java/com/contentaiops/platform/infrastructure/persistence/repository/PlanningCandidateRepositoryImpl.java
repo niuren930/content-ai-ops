@@ -18,13 +18,16 @@ public class PlanningCandidateRepositoryImpl implements PlanningCandidateReposit
     private final PlanningCandidateMapper mapper;
     private final ObjectMapper json;
 
+    /** 创建覆盖候选查询仓储并注入 Mapper 与 JSON 序列化器。 */
     public PlanningCandidateRepositoryImpl(PlanningCandidateMapper mapper, ObjectMapper json) {
         this.mapper = mapper;
         this.json = json;
     }
 
+    /** 查询覆盖候选资产版本，过滤缺少版本或内容的记录，并反序列化版本内容供覆盖计算使用。 */
     @Override
     public List<CoverageCandidate> list(UUID workspaceId) {
+        // 过滤缺少可用版本或内容快照的资产后映射为领域候选对象
         return mapper.list(workspaceId).stream()
                 .filter(row -> row.versionId != null && row.content != null)
                 .map(row -> new CoverageCandidate(
@@ -42,10 +45,12 @@ public class PlanningCandidateRepositoryImpl implements PlanningCandidateReposit
                 .toList();
     }
 
+    /** 反序列化版本内容 JSON，解析失败时抛出非法状态异常。 */
     private VersionContent readContent(String value) {
         try {
             return json.readValue(value, VersionContent.class);
         } catch (JsonProcessingException exception) {
+            // JSON 解析失败时转换为非法状态异常并保留原始异常
             throw new IllegalStateException("覆盖候选版本内容无法读取", exception);
         }
     }

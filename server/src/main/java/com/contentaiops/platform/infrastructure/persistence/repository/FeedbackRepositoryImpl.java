@@ -20,41 +20,50 @@ import org.springframework.stereotype.Repository;
 public class FeedbackRepositoryImpl implements FeedbackRepository {
     private final FeedbackMapper mapper;
 
+    /** 创建反馈仓储并注入 Mapper。 */
     public FeedbackRepositoryImpl(FeedbackMapper mapper) {
         this.mapper = mapper;
     }
 
+    /** 按工作空间与反馈 ID 查询反馈。 */
     @Override
     public Optional<Feedback> find(UUID workspaceId, UUID feedbackId) {
         return Optional.ofNullable(mapper.find(workspaceId, feedbackId)).map(this::feedback);
     }
 
+    /** 按工作空间、反馈人与幂等请求键查询反馈，用于请求重放。 */
     @Override
     public Optional<Feedback> findByRequest(UUID workspaceId, UUID reporterId, UUID requestKey) {
         return Optional.ofNullable(mapper.findByRequest(workspaceId, reporterId, requestKey))
                 .map(this::feedback);
     }
 
+    /** 按可选反馈人与状态分页查询反馈，并还原为领域对象。 */
     @Override
     public List<Feedback> list(UUID workspaceId, UUID reporterId, FeedbackStatus status, long offset, int limit) {
+        // 空状态不参与过滤，枚举值转换为数据库字符串
         return mapper.list(workspaceId, reporterId, status == null ? null : status.name(), offset, limit).stream()
                 .map(this::feedback)
                 .toList();
     }
 
+    /** 写入新反馈。 */
     @Override
     public void create(Feedback feedback) {
         mapper.insert(feedbackRow(feedback));
     }
 
+    /** 以乐观锁更新反馈，影响行数不为 1 时抛出并发冲突异常。 */
     @Override
     public Feedback update(Feedback feedback) {
+        // 乐观锁不匹配或记录不存在时抛出并发冲突
         if (mapper.update(feedbackRow(feedback)) != 1) {
             throw new ApplicationExceptions.Conflict("反馈已被其他请求修改，请刷新后重试");
         }
         return feedback;
     }
 
+    /** 追加反馈的后续行动。 */
     @Override
     public void createAction(FeedbackAction action) {
         FeedbackRows.FeedbackActionRow row = new FeedbackRows.FeedbackActionRow();
@@ -71,6 +80,7 @@ public class FeedbackRepositoryImpl implements FeedbackRepository {
         mapper.insertAction(row);
     }
 
+    /** 查询反馈的后续行动列表并还原为领域对象。 */
     @Override
     public List<FeedbackAction> listActions(UUID workspaceId, UUID feedbackId) {
         return mapper.listActions(workspaceId, feedbackId).stream()
@@ -88,6 +98,7 @@ public class FeedbackRepositoryImpl implements FeedbackRepository {
                 .toList();
     }
 
+    /** 追加反馈时间线事件。 */
     @Override
     public void appendEvent(FeedbackEvent event) {
         FeedbackRows.FeedbackEventRow row = new FeedbackRows.FeedbackEventRow();
@@ -101,6 +112,7 @@ public class FeedbackRepositoryImpl implements FeedbackRepository {
         mapper.appendEvent(row);
     }
 
+    /** 查询反馈时间线事件并还原为领域对象。 */
     @Override
     public List<FeedbackEvent> listEvents(UUID workspaceId, UUID feedbackId) {
         return mapper.listEvents(workspaceId, feedbackId).stream()
@@ -115,6 +127,7 @@ public class FeedbackRepositoryImpl implements FeedbackRepository {
                 .toList();
     }
 
+    /** 将反馈持久化行还原为领域反馈对象。 */
     private Feedback feedback(FeedbackRows.FeedbackRow row) {
         return new Feedback(
                 row.id,
@@ -136,6 +149,7 @@ public class FeedbackRepositoryImpl implements FeedbackRepository {
                 row.lockVersion);
     }
 
+    /** 将领域反馈转换为持久化行。 */
     private FeedbackRows.FeedbackRow feedbackRow(Feedback feedback) {
         FeedbackRows.FeedbackRow row = new FeedbackRows.FeedbackRow();
         row.id = feedback.id();

@@ -30,6 +30,7 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     private final MembershipMapper membershipMapper;
     private final Clock clock;
 
+    /** 分页查询工作空间内有效的审核员成员并还原为领域对象。 */
     public List<WorkspaceMembership> findReviewers(UUID workspaceId, long offset, int limit) {
         return membershipMapper.reviewers(workspaceId, offset, limit).stream()
                 .map(this::toMembership)
@@ -58,6 +59,7 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
         workspace.setLockVersion(0L);
         workspaceMapper.insert(workspace);
 
+        // 同步为创建者写入 OWNER 成员关系与角色关联，确保工作空间至少有一名管理员
         MembershipEntity owner = new MembershipEntity();
         owner.setId(UUID.randomUUID());
         owner.setWorkspaceId(workspace.getId());
@@ -102,6 +104,7 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 .toList();
     }
 
+    /** 分页查询制作单可指派或审核的候选成员（PRODUCER/REVIEWER）。 */
     @Override
     public List<WorkspaceMembership> findWorkOrderCandidates(UUID workspaceId, long offset, int limit) {
         return membershipMapper.workOrderCandidates(workspaceId, offset, limit).stream()
@@ -109,8 +112,10 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 .toList();
     }
 
+    /** 批量查询工作空间内用户的展示名称映射，空集合直接返回空映射。 */
     @Override
     public Map<UUID, String> findUserDisplayNames(UUID workspaceId, Collection<UUID> userIds) {
+        // 空用户集合直接返回，避免构造非法 IN 查询
         if (userIds == null || userIds.isEmpty()) return Map.of();
         return membershipMapper.userDisplayNames(workspaceId, userIds).stream()
                 .collect(Collectors.toMap(row -> row.id, row -> row.displayName));
@@ -130,62 +135,78 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
         entity.setWorkspaceId(workspaceId);
         entity.setUserId(userId);
         entity.setSubject(userId.toString());
+        // 取排序后的首个角色作为主角色代码
         entity.setRoleCode(roles.stream().sorted().findFirst().orElseThrow().name());
         entity.setLockVersion(0L);
         entity.setStatus(status.name());
         entity.setCreatedAt(OffsetDateTime.now(clock));
         membershipMapper.insert(entity);
+        // 写入多角色关联记录
         for (WorkspaceRole role : roles) {
             membershipMapper.insertRole(workspaceId, userId, role.name());
         }
         return new WorkspaceMembership(workspaceId, userId, username, displayName, roles, status, 0L);
     }
 
+    /** 锁定工作空间行以串行化成员配置变更，工作空间不存在时抛出未找到异常。 */
     @Override
     public void lockMembershipChanges(UUID workspaceId) {
+        // 行锁未命中说明工作空间不存在
         if (membershipMapper.lockWorkspace(workspaceId) == null) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.RESOURCE_NOT_FOUND);
         }
     }
 
+    /** 锁定工作空间行以串行化资格校验，工作空间不存在时抛出未找到异常。 */
     @Override
     public void lockQualification(UUID workspaceId) {
+        // 行锁未命中说明工作空间不存在
         if (workspaceMapper.lockQualification(workspaceId) == null) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.RESOURCE_NOT_FOUND);
         }
     }
 
+    /** 统计除指定用户外有效管理员（OWNER/ADMIN）数量。 */
     @Override
     public long countOtherActiveAdministrators(UUID workspaceId, UUID excludedUserId) {
         return membershipMapper.countOtherAdministrators(workspaceId, excludedUserId);
     }
 
+    /** 以乐观锁更新成员角色与状态，冲突时抛出异常；随后重建角色关联并返回最新成员关系。 */
     @Override
     public WorkspaceMembership updateMember(
             UUID workspaceId, UUID userId, Set<WorkspaceRole> roles, MembershipStatus status, long expectedVersion) {
+        // 取排序后的首个角色作为主角色代码
         String primaryRole = roles.stream().sorted().findFirst().orElseThrow().name();
+        // 以乐观锁更新主角色与状态，版本不匹配时抛出并发冲突
         if (membershipMapper.updateConfiguration(workspaceId, userId, primaryRole, status.name(), expectedVersion)
                 != 1) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
         }
+        // 重建成员角色关联集合
         membershipMapper.deleteRoles(workspaceId, userId);
         for (WorkspaceRole role : roles) {
             membershipMapper.insertRole(workspaceId, userId, role.name());
         }
+        // 回查最新成员关系
         return findMembership(workspaceId, userId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
     }
 
+    /** 以乐观锁递增成员配置版本并重建受众组关联，冲突时抛出异常；返回最新成员关系。 */
     @Override
     public WorkspaceMembership updateAudiences(
             UUID workspaceId, UUID userId, Set<String> audiences, long expectedVersion) {
+        // 以乐观锁校验并递增成员配置版本
         if (membershipMapper.touchConfiguration(workspaceId, userId, expectedVersion) != 1) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
         }
+        // 重建受众组关联集合
         membershipMapper.deleteAudiences(workspaceId, userId);
         for (String audience : audiences) {
             membershipMapper.insertAudience(workspaceId, userId, audience);
         }
+        // 回查最新成员关系
         return findMembership(workspaceId, userId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
     }
@@ -202,10 +223,12 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 entity.getUserId(),
                 entity.getUsername(),
                 entity.getDisplayName(),
+                // 逗号拼接的角色代码拆分为不可变角色集合
                 Arrays.stream(entity.getRoleCodes().split(","))
                         .map(WorkspaceRole::fromDatabase)
                         .collect(Collectors.toUnmodifiableSet()),
                 MembershipStatus.valueOf(entity.getStatus()),
+                // 受众组为空时还原为空集合，否则拆分逗号列表
                 entity.getAudienceGroups() == null || entity.getAudienceGroups().isBlank()
                         ? Set.of()
                         : Arrays.stream(entity.getAudienceGroups().split(",")).collect(Collectors.toUnmodifiableSet()),

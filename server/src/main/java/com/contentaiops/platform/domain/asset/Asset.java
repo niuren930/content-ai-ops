@@ -58,6 +58,7 @@ public final class Asset {
         return new Asset(id, workspaceId, title, status, createdAt, updatedAt, lockVersion, null);
     }
 
+    /** 从持久化数据重建资产，并恢复当前生效版本 ID。 */
     public static Asset reconstitute(
             UUID id,
             UUID workspaceId,
@@ -70,6 +71,7 @@ public final class Asset {
         return new Asset(id, workspaceId, title, status, createdAt, updatedAt, lockVersion, currentVersionId);
     }
 
+    /** 返回资产当前生效版本 ID；尚未绑定版本时为 null。 */
     public UUID currentVersionId() {
         return currentVersionId;
     }
@@ -89,6 +91,7 @@ public final class Asset {
     /** 发布草稿；非草稿状态不允许发布。 */
     public void publish(OffsetDateTime now) {
         requireStatus(AssetStatus.DRAFT, DomainMessages.ASSET_PUBLISH_ACTION);
+        // 状态校验通过后切换为已发布并刷新更新时间
         status = AssetStatus.PUBLISHED;
         updatedAt = Objects.requireNonNull(now, "now");
     }
@@ -96,6 +99,7 @@ public final class Asset {
     /** 下架已发布资产；非已发布状态不允许下架。 */
     public void withdraw(OffsetDateTime now) {
         requireStatus(AssetStatus.PUBLISHED, DomainMessages.ASSET_WITHDRAW_ACTION);
+        // 状态校验通过后切换为已下架并刷新更新时间
         status = AssetStatus.WITHDRAWN;
         updatedAt = Objects.requireNonNull(now, "now");
     }
@@ -108,6 +112,7 @@ public final class Asset {
 
     /** 校验当前状态是否允许执行目标流转动作。 */
     private void requireStatus(AssetStatus expected, String action) {
+        // 当前状态不符合前置状态时抛出状态异常，阻止非法流转
         if (status != expected) {
             throw new AssetStateException(DomainMessages.assetStateNotAllowed(action, status));
         }

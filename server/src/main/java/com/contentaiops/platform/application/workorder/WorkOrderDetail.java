@@ -11,6 +11,7 @@ public record WorkOrderDetail(
         List<DeliverableVersion> deliverables,
         List<DeliverableReview> reviews,
         List<WorkOrderEvent> events) {
+    /** 将稿件版本、审核决定和时间线列表复制为不可变集合。 */
     public WorkOrderDetail {
         deliverables = List.copyOf(deliverables);
         reviews = List.copyOf(reviews);

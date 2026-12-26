@@ -48,12 +48,14 @@ public class AssetApplicationService {
     /** 列出工作空间内全部资产。 */
     @Transactional(readOnly = true)
     public PageResult<Asset> list(UUID workspaceId, PageRequest page, UUID actorId, RequestMetadata request) {
+        // 校验当前用户具备资产读取权限，不通过时由权限服务记录拒绝审计
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, request);
         audit.recordReadSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.ASSET_LIST,
                 "Asset",
                 null);
+        // 受范围限制的角色只能看到自己可见的资产，运营/发布/查看角色可查看全部
         UUID restrictedActor = ContentScope.restrictedActor(context);
         return PageResult.fromFetched(
                 restrictedActor == null
@@ -65,6 +67,7 @@ public class AssetApplicationService {
     /** 在工作空间内创建草稿资产。 */
     @Transactional
     public Asset create(UUID workspaceId, String title, UUID actorId, RequestMetadata request) {
+        // 校验资产写入权限后创建草稿，并登记创建人用于后续受范围限制的可见性判断
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
         Asset asset = Asset.create(context.workspaceId(), title, OffsetDateTime.now(clock));
         Asset saved = assets.create(asset);
@@ -80,10 +83,12 @@ public class AssetApplicationService {
     /** 读取单个资产；查询条件始终携带 workspaceId，防止跨工作空间读取。 */
     @Transactional(readOnly = true)
     public Asset get(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
+        // 校验空间读权限，并对受范围限制的角色隐藏不可见资产
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, request);
         if (ContentScope.restrictedActor(context) != null && !assets.isVisibleTo(workspaceId, assetId, actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
         }
+        // 制作单暂存资产仅运营角色或资产归属人可见，避免提前暴露临时素材
         if (assets.isWorkOrderStaging(workspaceId, assetId)
                 && !context.membership().roles().contains(WorkspaceRole.OPERATOR)
                 && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
@@ -102,6 +107,7 @@ public class AssetApplicationService {
     /** 旧入口不具备版本、许可和独立审核证明，在新发布流程接入前拒绝发布。 */
     @Transactional
     public Asset publish(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
+        // 校验发布权限并确认资产存在，随后记录拒绝审计并返回冲突
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_PUBLISH, request);
         Asset asset = assets.findById(context.workspaceId(), assetId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
@@ -116,10 +122,12 @@ public class AssetApplicationService {
     /** 下架已发布资产。 */
     @Transactional
     public Asset withdraw(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
+        // 校验下架权限并锁定空间资格变更，避免与发布/许可操作并发冲突
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WITHDRAW, request);
         workspaces.lockQualification(workspaceId);
         Asset asset = assets.findById(context.workspaceId(), assetId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
+        // 执行资产下架状态流转并持久化
         asset.withdraw(OffsetDateTime.now(clock));
         Asset saved = assets.update(asset);
         audit.recordSuccess(

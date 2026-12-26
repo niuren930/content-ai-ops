@@ -14,6 +14,7 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface MembershipMapper extends BaseMapper<MembershipEntity> {
+    /** 按创建时间分页查询工作空间内有效的审核员成员，聚合角色代码与受众组并关联用户展示信息。 */
     @Select(
             """
             SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version,
@@ -84,6 +85,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
     List<MembershipEntity> workOrderCandidates(
             @Param("workspaceId") UUID workspaceId, @Param("offset") long offset, @Param("limit") int limit);
 
+    /** 批量查询属于该工作空间的用户展示名称，供成员列表补充展示信息。 */
     @Select(
             """
             <script>
@@ -99,9 +101,11 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
     List<UserSummaryRow> userDisplayNames(
             @Param("workspaceId") UUID workspaceId, @Param("userIds") java.util.Collection<UUID> userIds);
 
+    /** 对工作空间行加锁（FOR NO KEY UPDATE），返回文本 ID，不存在时返回 null，用于串行化成员配置变更。 */
     @Select("SELECT id::text FROM workspace WHERE id = #{workspaceId} FOR NO KEY UPDATE")
     String lockWorkspace(@Param("workspaceId") UUID workspaceId);
 
+    /** 统计除指定用户外有效的 OWNER/ADMIN 成员数量，用于防止移除最后一个管理员。 */
     @Select(
             """
             SELECT count(*) FROM membership m JOIN user_account u ON u.id = m.user_id
@@ -112,21 +116,26 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             """)
     long countOtherAdministrators(@Param("workspaceId") UUID workspaceId, @Param("excludedUserId") UUID excludedUserId);
 
+    /** 写入成员的角色关联记录。 */
     @Insert(
             "INSERT INTO membership_role (workspace_id, user_id, role_code) VALUES (#{workspaceId}, #{userId}, #{role})")
     int insertRole(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId, @Param("role") String role);
 
+    /** 删除成员的全部角色关联记录，用于重建角色集合。 */
     @Delete("DELETE FROM membership_role WHERE workspace_id = #{workspaceId} AND user_id = #{userId}")
     int deleteRoles(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId);
 
+    /** 删除成员的全部受众组关联记录，用于重建受众集合。 */
     @Delete("DELETE FROM membership_audience WHERE workspace_id = #{workspaceId} AND user_id = #{userId}")
     int deleteAudiences(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId);
 
+    /** 写入成员与受众组的关联记录。 */
     @Insert("INSERT INTO membership_audience (workspace_id, user_id, audience) "
             + "VALUES (#{workspaceId}, #{userId}, #{audience})")
     int insertAudience(
             @Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId, @Param("audience") String audience);
 
+    /** 以乐观锁仅递增成员配置版本号，不改动业务字段。 */
     @Update(
             """
             UPDATE membership SET lock_version = lock_version + 1
@@ -137,6 +146,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             @Param("userId") UUID userId,
             @Param("expectedVersion") long expectedVersion);
 
+    /** 以乐观锁更新成员主角色与状态并递增版本号。 */
     @Update(
             """
             UPDATE membership SET role_code = #{role}, status = #{status}, lock_version = lock_version + 1

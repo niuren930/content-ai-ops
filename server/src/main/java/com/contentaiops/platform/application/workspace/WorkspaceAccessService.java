@@ -29,6 +29,7 @@ public class WorkspaceAccessService {
             UUID workspaceId, UUID userId, WorkspacePermission permission, RequestMetadata request) {
         WorkspaceContext context = requireMembership(workspaceId, userId, request);
         WorkspaceMembership membership = context.membership();
+        // 角色权限不足时记录拒绝审计并返回 403，不暴露具体权限清单
         if (!membership.allows(permission)) {
             audit.recordDenied(
                     AuditContext.subject(workspaceId, userId, membership.username(), request),
@@ -46,6 +47,7 @@ public class WorkspaceAccessService {
                 .findMembership(workspaceId, userId)
                 .filter(WorkspaceMembership::isActive)
                 .orElse(null);
+        // 不存在成员关系或成员已停用时统一按非活跃成员拒绝，并记录访问拒绝审计
         if (membership == null) {
             audit.recordDenied(
                     AuditContext.actor(workspaceId, userId, request),

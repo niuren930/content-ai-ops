@@ -18,11 +18,13 @@ public class BusinessExportController {
     private final BusinessExportApplicationService exports;
     private final CurrentUser user;
 
+    /** 创建导出接口适配器并注入导出用例与当前用户端口。 */
     public BusinessExportController(BusinessExportApplicationService exports, CurrentUser user) {
         this.exports = exports;
         this.user = user;
     }
 
+    /** 获取按当前权限裁剪的基础业务导出摘要。 */
     @GetMapping("/business")
     public ApiResponse<ExportResponse> business(@PathVariable UUID workspaceId) {
         return ApiResponse.success(

@@ -5,6 +5,7 @@ import java.util.UUID;
 
 /** D4 反馈、行动与时间线持久化行集合。 */
 public final class FeedbackRows {
+    /** 工具类禁止实例化。 */
     private FeedbackRows() {}
 
     /** 反馈主表行。 */

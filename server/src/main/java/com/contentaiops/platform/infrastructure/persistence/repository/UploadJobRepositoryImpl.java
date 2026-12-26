@@ -124,6 +124,7 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
         row.duplicateFileId = job.duplicateFileId();
         row.failureCode = job.failureCode();
         row.failureReason = job.failureReason();
+        // 未设置确认动作时写入空字符串，避免违反非空约束
         row.confirmAction =
                 job.confirmAction() == null ? "" : job.confirmAction().name();
         row.resultAssetId = job.resultAssetId();
@@ -152,6 +153,7 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
                 row.duplicateFileId,
                 row.failureCode,
                 row.failureReason,
+                // 空字符串还原为 null，避免枚举解析失败
                 row.confirmAction == null || row.confirmAction.isBlank()
                         ? null
                         : ConfirmAction.valueOf(row.confirmAction),

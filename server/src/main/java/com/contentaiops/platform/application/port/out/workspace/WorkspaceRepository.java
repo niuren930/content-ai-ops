@@ -53,13 +53,16 @@ public interface WorkspaceRepository {
     /** 串行化覆盖资格读取与正式版本资格变更，防止批次保存已过时候选。 */
     void lockQualification(UUID workspaceId);
 
+    /** 统计除指定用户外仍处于有效状态的管理员数量，用于保护最后一名管理员。 */
     long countOtherActiveAdministrators(UUID workspaceId, UUID excludedUserId);
 
+    /** 按乐观锁版本号更新成员角色与状态；版本冲突时抛出业务异常。 */
     WorkspaceMembership updateMember(
             UUID workspaceId, UUID userId, Set<WorkspaceRole> roles, MembershipStatus status, long expectedVersion);
 
     /** 原子替换成员显式受众组并递增成员配置版本。 */
     WorkspaceMembership updateAudiences(UUID workspaceId, UUID userId, Set<String> audiences, long expectedVersion);
 
+    /** 分页查询本空间有效且具备审核能力的成员，供版本送审选择审核人。 */
     List<WorkspaceMembership> findReviewers(UUID workspaceId, long offset, int limit);
 }

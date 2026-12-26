@@ -22,6 +22,7 @@ public record Claim(
         String invalidationReason,
         long lockVersion) {
 
+    /** 校验必填标识、受众和状态，清理失效原因默认值与长度，将时间统一为 UTC 并确保锁版本非负。 */
     public Claim {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(workspaceId, "workspaceId");
@@ -42,6 +43,7 @@ public record Claim(
         if (lockVersion < 0) throw new IllegalArgumentException("领取记录锁版本不能为负");
     }
 
+    /** 创建一条有效领取记录，初始状态为 {@link ClaimStatus#ACTIVE}，锁版本为 0，失效信息为空。 */
     public static Claim create(
             UUID workspaceId,
             UUID releaseId,
@@ -69,8 +71,14 @@ public record Claim(
                 0L);
     }
 
+    /**
+     * 因版本或发布清单撤回使领取永久失效；已失效记录幂等返回自身。
+     * 首次失效时记录失效时间和原因，并将锁版本加一。
+     */
     public Claim invalidate(String reason, OffsetDateTime now) {
+        // 已失效记录不改写失效时间与原因，直接幂等返回
         if (status == ClaimStatus.INVALIDATED) return this;
+        // 写入失效状态、失效时间与原因，并递增锁版本
         return new Claim(
                 id,
                 workspaceId,
@@ -88,6 +96,7 @@ public record Claim(
                 lockVersion + 1);
     }
 
+    /** 去除文本首尾空白，并校验其非空且不超过最大长度。 */
     private static String required(String value, int max, String label) {
         String normalized = value == null ? "" : value.trim();
         if (normalized.isEmpty() || normalized.length() > max) {
@@ -96,6 +105,7 @@ public record Claim(
         return normalized;
     }
 
+    /** 校验时间非空并转换为 UTC 偏移。 */
     private static OffsetDateTime utc(OffsetDateTime value, String label) {
         if (value == null) throw new IllegalArgumentException(label + "不能为空");
         return value.withOffsetSameInstant(ZoneOffset.UTC);

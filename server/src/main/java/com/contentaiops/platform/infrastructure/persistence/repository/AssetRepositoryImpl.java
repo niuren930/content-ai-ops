@@ -18,34 +18,43 @@ import org.springframework.stereotype.Repository;
 public class AssetRepositoryImpl implements AssetRepository {
     private final AssetMapper mapper;
 
+    /** 仅当资产尚未记录创建人时写入创建人标识。 */
     public void recordCreator(UUID workspaceId, UUID assetId, UUID actorId) {
         mapper.recordCreator(workspaceId, assetId, actorId);
     }
 
+    /** 覆盖资产创建人标识，未命中资产时抛出未找到异常。 */
     public void replaceCreator(UUID workspaceId, UUID assetId, UUID actorId) {
+        // 影响行数为 0 说明资产不存在或不属于该工作空间
         if (mapper.replaceCreator(workspaceId, assetId, actorId) != 1) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
         }
     }
 
+    /** 清空资产创建人标识，未命中资产时抛出未找到异常。 */
     public void clearCreator(UUID workspaceId, UUID assetId) {
+        // 影响行数为 0 说明资产不存在或不属于该工作空间
         if (mapper.clearCreator(workspaceId, assetId) != 1) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
         }
     }
 
+    /** 判断资产是否对操作人可见（创建人、文件创建人或版本创建/审核人）。 */
     public boolean isVisibleTo(UUID workspaceId, UUID assetId, UUID actorId) {
         return mapper.visible(workspaceId, assetId, actorId);
     }
 
+    /** 判断操作人是否为资产创建人。 */
     public boolean isOwnedBy(UUID workspaceId, UUID assetId, UUID actorId) {
         return mapper.owned(workspaceId, assetId, actorId);
     }
 
+    /** 判断资产是否为未发布完成制作单的暂存资产。 */
     public boolean isWorkOrderStaging(UUID workspaceId, UUID assetId) {
         return mapper.staging(workspaceId, assetId);
     }
 
+    /** 分页查询操作人可见且非暂存的资产，并还原为领域对象。 */
     public List<Asset> findVisible(UUID workspaceId, UUID actorId, long offset, int limit) {
         return mapper.visiblePage(workspaceId, actorId, offset, limit).stream()
                 .map(this::toDomain)
@@ -84,6 +93,7 @@ public class AssetRepositoryImpl implements AssetRepository {
         entity.setTitle(asset.title());
         entity.setStatus(asset.status().name());
         entity.setUpdatedAt(asset.updatedAt());
+        // 插入失败时抛出资产创建冲突
         if (mapper.insert(entity) != 1) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.ASSET_CREATE_FAILED);
         }
@@ -93,6 +103,7 @@ public class AssetRepositoryImpl implements AssetRepository {
     /** 使用租户范围和乐观锁版本号更新资产，更新失败时抛出冲突异常。 */
     @Override
     public Asset update(Asset asset) {
+        // 按租户范围与乐观锁版本号执行更新
         int updated = mapper.updateWithVersion(
                 asset.id(),
                 asset.workspaceId(),
@@ -100,9 +111,11 @@ public class AssetRepositoryImpl implements AssetRepository {
                 asset.status().name(),
                 asset.updatedAt(),
                 asset.lockVersion());
+        // 版本不匹配或记录不存在时视为并发冲突
         if (updated != 1) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.ASSET_UPDATE_CONFLICT);
         }
+        // 返回版本号递增后的领域资产
         return Asset.reconstitute(
                 asset.id(),
                 asset.workspaceId(),

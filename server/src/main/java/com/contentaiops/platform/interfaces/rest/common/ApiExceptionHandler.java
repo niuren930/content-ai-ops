@@ -52,6 +52,7 @@ public class ApiExceptionHandler {
     /** 将 Sa-Token 登录校验异常转换为 401 问题响应。 */
     @ExceptionHandler(SaTokenException.class)
     public ResponseEntity<ApiError> handleAuth(SaTokenException exception, HttpServletRequest request) {
+        // 未登录或登录态失效统一返回 401，避免暴露令牌校验细节
         return error(HttpStatus.UNAUTHORIZED, "AUTH_REQUIRED", ErrorMessages.AUTHENTICATION_REQUIRED, request);
     }
 
@@ -59,12 +60,14 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ApplicationExceptions.Forbidden.class)
     public ResponseEntity<ApiError> handleForbidden(
             ApplicationExceptions.Forbidden exception, HttpServletRequest request) {
+        // 权限或可见性拒绝统一返回 403 并使用业务层给出的中文原因
         return error(HttpStatus.FORBIDDEN, "FORBIDDEN", exception.getMessage(), request);
     }
 
     /** 将资源不存在异常统一转换为 404 问题响应。 */
     @ExceptionHandler({ApplicationExceptions.NotFound.class, NoResourceFoundException.class})
     public ResponseEntity<ApiError> handleNotFound(Exception exception, HttpServletRequest request) {
+        // 应用层资源不存在保留业务提示，静态资源未命中则返回通用提示
         String detail = exception instanceof ApplicationExceptions.NotFound
                 ? exception.getMessage()
                 : ErrorMessages.RESOURCE_NOT_FOUND;
@@ -74,6 +77,7 @@ public class ApiExceptionHandler {
     /** 将业务冲突和数据库唯一键冲突转换为 409 问题响应。 */
     @ExceptionHandler({ApplicationExceptions.Conflict.class, DuplicateKeyException.class})
     public ResponseEntity<ApiError> handleConflict(Exception exception, HttpServletRequest request) {
+        // 业务冲突透出具体原因，数据库唯一键冲突统一使用通用冲突提示
         String detail = exception instanceof ApplicationExceptions.Conflict
                 ? exception.getMessage()
                 : ErrorMessages.RESOURCE_CONFLICT;
@@ -84,6 +88,7 @@ public class ApiExceptionHandler {
     @ExceptionHandler(AssetStateException.class)
     public ResponseEntity<ApiError> handleAssetStateConflict(
             AssetStateException exception, HttpServletRequest request) {
+        // 资产状态非法流转映射为专用冲突错误码，便于客户端区分
         return error(HttpStatus.CONFLICT, "ASSET_STATE_CONFLICT", exception.getMessage(), request);
     }
 
@@ -98,6 +103,7 @@ public class ApiExceptionHandler {
     })
     public ResponseEntity<ApiError> handlePlanningStateConflict(
             RuntimeException exception, HttpServletRequest request) {
+        // 计划、制作、发布、反馈及任务状态流转冲突统一映射为工作流冲突
         return error(HttpStatus.CONFLICT, "WORKFLOW_STATE_CONFLICT", exception.getMessage(), request);
     }
 
@@ -105,6 +111,7 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ApplicationExceptions.StorageFailure.class)
     public ResponseEntity<ApiError> handleStorageFailure(
             ApplicationExceptions.StorageFailure exception, HttpServletRequest request) {
+        // 完整异常仅写入服务端日志，响应体只返回业务可展示信息，避免泄露存储路径
         log.error("文件存储操作失败 requestId={} path={}", RequestContext.requestId(), request.getRequestURI(), exception);
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "FILE_STORAGE_ERROR", exception.getMessage(), request);
     }
@@ -113,6 +120,7 @@ public class ApiExceptionHandler {
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<ApiError> handleMaxUploadSize(
             MaxUploadSizeExceededException exception, HttpServletRequest request) {
+        // 使用启动时解析的单文件大小上限拼装 413 提示
         return error(
                 HttpStatus.PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", ErrorMessages.fileTooLarge(maxUploadBytes), request);
     }
@@ -131,6 +139,7 @@ public class ApiExceptionHandler {
     })
     public ResponseEntity<ApiError> handleBadRequest(Exception exception, HttpServletRequest request) {
         String detail;
+        // 按异常类型提取最贴近用户的中文校验提示，优先返回必填字段错误
         if (exception instanceof MethodArgumentNotValidException validation) {
             detail = validation.getBindingResult().getFieldErrors().stream()
                     .sorted(Comparator.comparingInt(ApiExceptionHandler::fieldErrorPriority))
@@ -161,6 +170,7 @@ public class ApiExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiError> handleDataConflict(
             DataIntegrityViolationException exception, HttpServletRequest request) {
+        // 数据库内部原因仅记录告警日志，对外统一返回通用冲突提示
         log.warn(
                 ErrorMessages.LOG_DATA_INTEGRITY_CONFLICT,
                 exception.getMostSpecificCause().getMessage());
@@ -170,6 +180,7 @@ public class ApiExceptionHandler {
     /** 兜底处理未预期异常，隐藏内部细节并输出可关联的请求日志。 */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleUnexpected(Exception exception, HttpServletRequest request) {
+        // 记录带请求 ID 与路径的错误日志，响应隐藏内部异常细节
         log.error(
                 ErrorMessages.LOG_UNHANDLED_EXCEPTION, RequestContext.requestId(), request.getRequestURI(), exception);
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", ErrorMessages.INTERNAL_SERVER_ERROR, request);
@@ -177,16 +188,19 @@ public class ApiExceptionHandler {
 
     /** 必填类约束优先于长度、格式等其他约束，空值先返回“不能为空”提示。 */
     private static int fieldErrorPriority(FieldError error) {
+        // 必填类约束返回 0 排在长度、格式等约束之前
         String code = error.getCode();
         return "NotBlank".equals(code) || "NotNull".equals(code) || "NotEmpty".equals(code) ? 0 : 1;
     }
 
     /** 组装统一 RFC 9457 错误响应，并补全请求 ID 与响应类型。 */
     private ResponseEntity<ApiError> error(HttpStatus status, String code, String detail, HttpServletRequest request) {
+        // 优先取线程上下文中的请求 ID，缺失时回退请求头，仍缺失则标记 unknown
         String requestId = RequestContext.requestId();
         if (requestId == null || requestId.isBlank()) {
             requestId = request.getHeader("X-Request-Id");
         }
+        // 按错误码生成问题类型 URI，并使用 application/problem+json 响应
         ApiError body = new ApiError(
                 TYPE_PREFIX + code.toLowerCase(),
                 code,

@@ -11,6 +11,7 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
+    /** 将状态为 UPLOADED 的文件对象标记为已导入并原子递增乐观锁版本号，条件不满足时返回 0。 */
     @Update(
             "UPDATE file_object SET upload_status = 'IMPORTED', updated_at = now(), lock_version = lock_version + 1 WHERE workspace_id = #{workspaceId} AND id = #{fileId} AND upload_status = 'UPLOADED'")
     int markImported(@Param("workspaceId") UUID workspaceId, @Param("fileId") UUID fileId);

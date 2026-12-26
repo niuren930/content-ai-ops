@@ -9,6 +9,7 @@ import java.util.UUID;
 
 /** 计划与覆盖接口响应模型。 */
 public final class PlanningResponses {
+    /** 工具类私有构造器，禁止实例化。 */
     private PlanningResponses() {}
 
     /** 内容准备计划。 */
@@ -32,6 +33,7 @@ public final class PlanningResponses {
             UUID updatedBy,
             OffsetDateTime updatedAt,
             long lockVersion) {
+        /** 将计划领域对象映射为接口响应模型。 */
         public static Plan from(PreparationPlan plan) {
             return new Plan(
                     plan.id(),
@@ -76,6 +78,7 @@ public final class PlanningResponses {
             OffsetDateTime revisionCreatedAt,
             OffsetDateTime updatedAt,
             long lockVersion) {
+        /** 将需求身份与当前修订快照映射为接口响应模型。 */
         public static Requirement from(RequirementSnapshot snapshot) {
             PlanRequirement requirement = snapshot.requirement();
             RequirementRevision revision = snapshot.revision();
@@ -112,6 +115,7 @@ public final class PlanningResponses {
             int pendingListingQuantity,
             boolean fullyCovered,
             String emptyReason) {
+        /** 将覆盖汇总领域对象映射为响应模型。 */
         public static Summary from(CoverageSummary value) {
             return new Summary(
                     value.requirementCount(),
@@ -128,6 +132,7 @@ public final class PlanningResponses {
 
     /** 排除原因聚合。 */
     public record Exclusion(CoverageReason reason, int count) {
+        /** 将排除原因聚合映射为响应模型。 */
         public static Exclusion from(CoverageExclusion value) {
             return new Exclusion(value.reason(), value.count());
         }
@@ -148,6 +153,7 @@ public final class PlanningResponses {
             CoverageRunStatus status,
             UUID createdBy,
             OffsetDateTime createdAt) {
+        /** 将覆盖批次领域对象映射为响应模型。 */
         public static CoverageRun from(com.contentaiops.platform.domain.planning.CoverageRun run) {
             return new CoverageRun(
                     run.id(),
@@ -184,6 +190,7 @@ public final class PlanningResponses {
             List<Exclusion> exclusions,
             List<UUID> selectedVersionIds,
             List<UUID> selectedAssetIds) {
+        /** 将单需求覆盖结果行映射为响应模型。 */
         public static CoverageLine from(com.contentaiops.platform.domain.planning.CoverageLine line) {
             return new CoverageLine(
                     line.id(),
@@ -226,6 +233,7 @@ public final class PlanningResponses {
             OffsetDateTime createdAt,
             OffsetDateTime updatedAt,
             long lockVersion) {
+        /** 将缺口领域对象映射为响应模型，可派数量取自缺口可派份额。 */
         public static Gap from(com.contentaiops.platform.domain.planning.Gap gap) {
             return new Gap(
                     gap.id(),
@@ -252,6 +260,7 @@ public final class PlanningResponses {
 
     /** 最近覆盖批次、需求行和持续缺口。 */
     public record CoverageView(Plan plan, CoverageRun run, List<CoverageLine> lines, List<Gap> gaps) {
+        /** 将应用层覆盖视图映射为接口响应模型。 */
         public static CoverageView from(com.contentaiops.platform.application.planning.CoverageView value) {
             return new CoverageView(
                     Plan.from(value.plan()),

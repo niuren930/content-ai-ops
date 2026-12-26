@@ -10,8 +10,10 @@ import java.util.UUID;
 
 /** 反馈、行动与时间线响应。 */
 public final class FeedbackResponses {
+    /** 工具类不允许实例化。 */
     private FeedbackResponses() {}
 
+    /** 反馈主体响应视图，包含绑定信息、状态、解决结果与并发版本号。 */
     public record FeedbackView(
             UUID id,
             UUID workspaceId,
@@ -28,6 +30,7 @@ public final class FeedbackResponses {
             OffsetDateTime updatedAt,
             OffsetDateTime closedAt,
             long lockVersion) {
+        /** 将领域反馈转换为响应视图。 */
         public static FeedbackView from(Feedback feedback) {
             return new FeedbackView(
                     feedback.id(),
@@ -48,6 +51,7 @@ public final class FeedbackResponses {
         }
     }
 
+    /** 反馈处置行动响应视图，包含目标资产与转入的计划/需求标识。 */
     public record ActionView(
             UUID id,
             String actionType,
@@ -57,6 +61,7 @@ public final class FeedbackResponses {
             UUID requirementId,
             UUID createdBy,
             OffsetDateTime createdAt) {
+        /** 将领域处置行动转换为响应视图。 */
         public static ActionView from(FeedbackAction action) {
             return new ActionView(
                     action.id(),
@@ -70,14 +75,18 @@ public final class FeedbackResponses {
         }
     }
 
+    /** 反馈时间线事件响应视图。 */
     public record EventView(UUID id, String eventType, UUID actorId, String detail, OffsetDateTime createdAt) {
+        /** 将领域反馈事件转换为响应视图。 */
         public static EventView from(FeedbackEvent event) {
             return new EventView(
                     event.id(), event.eventType().name(), event.actorId(), event.detail(), event.createdAt());
         }
     }
 
+    /** 反馈详情响应视图，组合反馈主体、处置行动与时间线。 */
     public record Detail(FeedbackView feedback, List<ActionView> actions, List<EventView> events) {
+        /** 将应用层反馈详情转换为响应视图。 */
         public static Detail from(FeedbackDetail detail) {
             return new Detail(
                     FeedbackView.from(detail.feedback()),

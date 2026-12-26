@@ -54,6 +54,7 @@ public class ImportCsvParser {
         if (records.isEmpty()) {
             throw new ApplicationExceptions.BadRequest("CSV 文件缺少表头");
         }
+        // 空白记录不参与数据计数但保留物理行号，首个非空记录作为表头，其余为数据行。
         List<String> headers = null;
         List<RawRecord> data = new ArrayList<>();
         for (RawRecord record : records) {
@@ -97,6 +98,7 @@ public class ImportCsvParser {
         List<RawRecord> records = new ArrayList<>();
         List<String> fields = new ArrayList<>();
         StringBuilder field = new StringBuilder();
+        // 状态机区分引号内、引号刚闭合与普通字段，按字符推进并同步维护物理行号。
         boolean inQuotes = false;
         boolean quoteClosed = false;
         boolean recordPending = false;
@@ -221,6 +223,7 @@ public class ImportCsvParser {
     /** 校验表头非空、无重复列名且列数不超过上限。 */
     private List<String> normalizeHeaders(RawRecord headerRecord) {
         List<String> normalized = new ArrayList<>();
+        // 表头按去空白、忽略大小写查重，避免后续字段映射出现歧义列。
         Set<String> seen = new HashSet<>();
         for (String raw : headerRecord.fields()) {
             String name = raw == null ? "" : raw.trim();

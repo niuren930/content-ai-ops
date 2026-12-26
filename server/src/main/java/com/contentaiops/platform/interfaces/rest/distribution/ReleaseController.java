@@ -35,11 +35,26 @@ public class ReleaseController {
     private final DistributionApplicationService distribution;
     private final CurrentUser user;
 
+    /**
+     * 构造发布清单 REST 适配器，注入发布应用服务和当前用户上下文。
+     *
+     * @param distribution 发布分发应用服务
+     * @param user 当前登录用户提供者
+     */
     public ReleaseController(DistributionApplicationService distribution, CurrentUser user) {
         this.distribution = distribution;
         this.user = user;
     }
 
+    /**
+     * 分页查询工作空间下的发布清单，可按发布状态筛选。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param status 发布清单状态筛选条件，为空时返回全部状态
+     * @param page 页码，从 0 开始
+     * @param size 每页数量，取值 1 至 100
+     * @return 发布清单分页响应
+     */
     @GetMapping
     public ApiResponse<PageResponse<DistributionResponses.ReleaseView>> list(
             @PathVariable UUID workspaceId,
@@ -56,6 +71,14 @@ public class ReleaseController {
                 DistributionResponses.ReleaseView::from));
     }
 
+    /**
+     * 根据内容准备计划创建发布清单初始修订，通过请求头幂等键防止重复创建。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param requestKey 幂等键请求头，标识同一创建请求
+     * @param body 发布清单创建请求体
+     * @return 新建或幂等命中的发布清单详情
+     */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<DistributionResponses.ReleaseView> create(
@@ -76,12 +99,27 @@ public class ReleaseController {
                 RequestMetadataFactory.current()));
     }
 
+    /**
+     * 查询单个发布清单的完整详情。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID
+     * @return 发布清单详情响应
+     */
     @GetMapping("/{releaseId}")
     public ApiResponse<DistributionResponses.ReleaseView> detail(
             @PathVariable UUID workspaceId, @PathVariable UUID releaseId) {
         return release(distribution.detail(workspaceId, releaseId, user.requireId(), RequestMetadataFactory.current()));
     }
 
+    /**
+     * 为草稿发布清单追加新修订。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID
+     * @param body 修订请求体，包含乐观锁版本号及修订内容
+     * @return 修订后的发布清单详情响应
+     */
     @PostMapping("/{releaseId}/revisions")
     public ApiResponse<DistributionResponses.ReleaseView> revise(
             @PathVariable UUID workspaceId,
@@ -101,6 +139,14 @@ public class ReleaseController {
                 RequestMetadataFactory.current()));
     }
 
+    /**
+     * 锁定发布清单，锁定后清单不可再修订。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID
+     * @param body 请求体，携带发布清单乐观锁版本号
+     * @return 锁定后的发布清单详情响应
+     */
     @PostMapping("/{releaseId}/lock")
     public ApiResponse<DistributionResponses.ReleaseView> lock(
             @PathVariable UUID workspaceId,
@@ -110,6 +156,15 @@ public class ReleaseController {
                 workspaceId, releaseId, body.lockVersion(), user.requireId(), RequestMetadataFactory.current()));
     }
 
+    /**
+     * 为已锁定发布清单的内容项录入人工渠道核验回执，通过请求头幂等键防止重复录入。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID
+     * @param requestKey 幂等键请求头
+     * @param body 渠道回执请求体
+     * @return 新建或幂等命中的渠道回执响应
+     */
     @PostMapping("/{releaseId}/receipts")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<DistributionResponses.ReceiptView> recordReceipt(
@@ -131,6 +186,14 @@ public class ReleaseController {
                 RequestMetadataFactory.current())));
     }
 
+    /**
+     * 开放已锁定发布清单，开放前校验时间窗口、回执和版本资格。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID
+     * @param body 请求体，携带发布清单乐观锁版本号
+     * @return 开放后的发布清单详情响应
+     */
     @PostMapping("/{releaseId}/open")
     public ApiResponse<DistributionResponses.ReleaseView> open(
             @PathVariable UUID workspaceId,
@@ -140,6 +203,14 @@ public class ReleaseController {
                 workspaceId, releaseId, body.lockVersion(), user.requireId(), RequestMetadataFactory.current()));
     }
 
+    /**
+     * 关闭已开放的发布清单，关闭后不能继续新增领取。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID
+     * @param body 请求体，携带发布清单乐观锁版本号
+     * @return 关闭后的发布清单详情响应
+     */
     @PostMapping("/{releaseId}/close")
     public ApiResponse<DistributionResponses.ReleaseView> close(
             @PathVariable UUID workspaceId,
@@ -149,6 +220,14 @@ public class ReleaseController {
                 workspaceId, releaseId, body.lockVersion(), user.requireId(), RequestMetadataFactory.current()));
     }
 
+    /**
+     * 撤回发布清单，联动失效领取并生成外部副本待处置记录。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID
+     * @param body 撤回请求体，包含乐观锁版本号与撤回原因
+     * @return 撤回后的发布清单详情响应
+     */
     @PostMapping("/{releaseId}/invalidate")
     public ApiResponse<DistributionResponses.ReleaseView> invalidate(
             @PathVariable UUID workspaceId,
@@ -163,6 +242,15 @@ public class ReleaseController {
                 RequestMetadataFactory.current()));
     }
 
+    /**
+     * 分页查询某发布清单撤回后生成的外部副本处置记录。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID
+     * @param page 页码，从 0 开始
+     * @param size 每页数量，取值 1 至 100
+     * @return 外部副本处置记录分页响应
+     */
     @GetMapping("/{releaseId}/dispositions")
     public ApiResponse<PageResponse<DistributionResponses.DispositionView>> dispositions(
             @PathVariable UUID workspaceId,
@@ -179,10 +267,22 @@ public class ReleaseController {
                 DistributionResponses.DispositionView::from));
     }
 
+    /**
+     * 将发布清单详情包装为统一成功响应，并映射为 REST 响应模型。
+     *
+     * @param detail 发布清单详情
+     * @return 统一成功响应
+     */
     private ApiResponse<DistributionResponses.ReleaseView> release(ReleaseDetail detail) {
         return ApiResponse.success(DistributionResponses.ReleaseView.from(detail));
     }
 
+    /**
+     * 将请求体中的资产版本项转换为应用层的发布清单内容项命令。
+     *
+     * @param items 请求体内容项列表
+     * @return 发布清单内容项命令列表
+     */
     private java.util.List<ReleaseItemCommand> commands(java.util.List<DistributionRequests.Item> items) {
         return items.stream()
                 .map(item -> new ReleaseItemCommand(item.assetId(), item.versionId()))

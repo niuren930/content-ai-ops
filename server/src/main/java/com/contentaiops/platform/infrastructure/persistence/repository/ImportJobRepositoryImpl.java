@@ -50,6 +50,7 @@ public class ImportJobRepositoryImpl implements ImportJobRepository {
     /** 批量写入导入预览行。 */
     @Override
     public void createRows(List<ImportRow> rows) {
+        // 逐行写入导入预览行
         for (ImportRow row : rows) {
             mapper.insertRow(toRow(row));
         }
@@ -97,6 +98,7 @@ public class ImportJobRepositoryImpl implements ImportJobRepository {
     /** 更新逐行确认结果；行已被其他请求改动时抛出业务冲突。 */
     @Override
     public void updateRows(List<ImportRow> rows) {
+        // 任一行乐观锁更新失败时抛出并发冲突
         for (ImportRow row : rows) {
             if (mapper.updateRow(toRow(row)) != 1) {
                 throw new ApplicationExceptions.Conflict(ErrorMessages.IMPORT_JOB_UPDATE_CONFLICT);
@@ -268,6 +270,7 @@ public class ImportJobRepositoryImpl implements ImportJobRepository {
         try {
             return json.writeValueAsString(value);
         } catch (JsonProcessingException exception) {
+            // 序列化失败转换为非法状态异常并保留原始异常
             throw new IllegalStateException("导入数据 JSON 序列化失败", exception);
         }
     }
@@ -280,6 +283,7 @@ public class ImportJobRepositoryImpl implements ImportJobRepository {
         try {
             return json.readValue(raw, type);
         } catch (JsonProcessingException exception) {
+            // 解析失败转换为非法状态异常并保留原始异常
             throw new IllegalStateException("导入数据 JSON 解析失败", exception);
         }
     }

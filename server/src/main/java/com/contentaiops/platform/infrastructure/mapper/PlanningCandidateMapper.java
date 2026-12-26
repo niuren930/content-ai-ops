@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface PlanningCandidateMapper {
+    /** 查询工作空间内全部资产及其当前或最新版本的候选投影，汇总文件数量、安全状态与逻辑摘要，供覆盖计算使用。 */
     @Select(
             """
             SELECT a.id AS asset_id,

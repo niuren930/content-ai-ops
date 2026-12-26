@@ -38,11 +38,25 @@ public class ClaimController {
     private final DistributionApplicationService distribution;
     private final CurrentUser user;
 
+    /**
+     * 构造受控领取 REST 适配器，注入发布应用服务和当前用户上下文。
+     *
+     * @param distribution 发布分发应用服务
+     * @param user 当前登录用户提供者
+     */
     public ClaimController(DistributionApplicationService distribution, CurrentUser user) {
         this.distribution = distribution;
         this.user = user;
     }
 
+    /**
+     * 分页查询当前成员受众组可见的开放发布清单目录。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param page 页码，从 0 开始
+     * @param size 每页数量，取值 1 至 100
+     * @return 开放清单目录分页响应
+     */
     @GetMapping("/claim-catalog")
     public ApiResponse<PageResponse<DistributionResponses.CatalogView>> catalog(
             @PathVariable UUID workspaceId,
@@ -54,6 +68,15 @@ public class ClaimController {
                 DistributionResponses.CatalogView::from));
     }
 
+    /**
+     * 在开放领取窗口内领取指定发布清单内容项，通过请求头幂等键防止重复领取。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID
+     * @param itemId 发布清单内容项 ID
+     * @param requestKey 幂等键请求头
+     * @return 领取详情响应
+     */
     @PostMapping("/releases/{releaseId}/items/{itemId}/claims")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<DistributionResponses.ClaimView> claim(
@@ -65,6 +88,15 @@ public class ClaimController {
                 workspaceId, releaseId, itemId, requestKey, user.requireId(), RequestMetadataFactory.current())));
     }
 
+    /**
+     * 分页查询领取记录，可按发布清单筛选；普通消费者仅能看到本人领取。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param releaseId 发布清单 ID 筛选条件，可为空
+     * @param page 页码，从 0 开始
+     * @param size 每页数量，取值 1 至 100
+     * @return 领取记录分页响应
+     */
     @GetMapping("/claims")
     public ApiResponse<PageResponse<DistributionResponses.ClaimView>> claims(
             @PathVariable UUID workspaceId,
@@ -81,6 +113,13 @@ public class ClaimController {
                 DistributionResponses.ClaimView::from));
     }
 
+    /**
+     * 查询单个领取记录详情及最近访问事件。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @return 领取详情响应
+     */
     @GetMapping("/claims/{claimId}")
     public ApiResponse<DistributionResponses.ClaimView> claimDetail(
             @PathVariable UUID workspaceId, @PathVariable UUID claimId) {
@@ -88,6 +127,13 @@ public class ClaimController {
                 distribution.claimDetail(workspaceId, claimId, user.requireId(), RequestMetadataFactory.current())));
     }
 
+    /**
+     * 记录领取人查看领取内容详情的访问事件。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @return 领取详情响应
+     */
     @PostMapping("/claims/{claimId}/view")
     public ApiResponse<DistributionResponses.ClaimView> recordView(
             @PathVariable UUID workspaceId, @PathVariable UUID claimId) {
@@ -95,6 +141,14 @@ public class ClaimController {
                 distribution.recordView(workspaceId, claimId, user.requireId(), RequestMetadataFactory.current())));
     }
 
+    /**
+     * 由领取人确认已使用领取内容并记录确认事件。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @param body 使用确认请求体，可附带使用说明
+     * @return 领取详情响应
+     */
     @PostMapping("/claims/{claimId}/confirm-use")
     public ApiResponse<DistributionResponses.ClaimView> confirmUse(
             @PathVariable UUID workspaceId,
@@ -104,6 +158,15 @@ public class ClaimController {
                 workspaceId, claimId, body.note(), user.requireId(), RequestMetadataFactory.current())));
     }
 
+    /**
+     * 分页查询指定领取记录的访问事件流水。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @param page 页码，从 0 开始
+     * @param size 每页数量，取值 1 至 100
+     * @return 领取访问事件分页响应
+     */
     @GetMapping("/claims/{claimId}/events")
     public ApiResponse<PageResponse<DistributionResponses.ClaimEventView>> events(
             @PathVariable UUID workspaceId,
@@ -120,11 +183,20 @@ public class ClaimController {
                 DistributionResponses.ClaimEventView::from));
     }
 
+    /**
+     * 下载领取内容对应的文件流，以附件形式返回并设置内容类型与长度。
+     *
+     * @param workspaceId 工作空间 ID
+     * @param claimId 领取记录 ID
+     * @param fileId 领取版本包含的文件 ID
+     * @return 文件内容流响应
+     */
     @GetMapping("/claims/{claimId}/files/{fileId}/content")
     public ResponseEntity<InputStreamResource> download(
             @PathVariable UUID workspaceId, @PathVariable UUID claimId, @PathVariable UUID fileId) {
         var downloaded = distribution.downloadClaimFile(
                 workspaceId, claimId, fileId, user.requireId(), RequestMetadataFactory.current());
+        // 通过响应头声明文件类型、长度、UTF-8 下载文件名，并禁止浏览器进行 MIME 嗅探
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType(downloaded.file().mimeType()));
         headers.setContentLength(downloaded.file().sizeBytes());

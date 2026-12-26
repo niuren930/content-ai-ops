@@ -20,35 +20,42 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             + " OR EXISTS (SELECT 1 FROM asset_file af WHERE af.workspace_id = a.workspace_id AND af.asset_id = a.id AND af.created_by = CAST(#{actorId} AS text))"
             + " OR EXISTS (SELECT 1 FROM asset_version v WHERE v.workspace_id = a.workspace_id AND v.asset_id = a.id AND (v.created_by = #{actorId} OR v.reviewer_id = #{actorId})))";
 
+    /** 仅当资产尚未记录创建人时写入创建人标识。 */
     @Update(
             "UPDATE asset SET created_by = CAST(#{actorId} AS text) WHERE workspace_id = #{workspaceId} AND id = #{assetId} AND created_by IS NULL")
     int recordCreator(
             @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("actorId") UUID actorId);
 
+    /** 使用指定操作人覆盖资产创建人标识。 */
     @Update(
             "UPDATE asset SET created_by = CAST(#{actorId} AS text) WHERE workspace_id = #{workspaceId} AND id = #{assetId}")
     int replaceCreator(
             @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("actorId") UUID actorId);
 
+    /** 清空资产创建人标识。 */
     @Update("UPDATE asset SET created_by = NULL WHERE workspace_id = #{workspaceId} AND id = #{assetId}")
     int clearCreator(@Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId);
 
+    /** 判断资产是否对操作人可见：资产创建人、关联文件创建人或版本创建/审核人之一。 */
     @Select("SELECT EXISTS (SELECT 1 FROM asset a WHERE a.workspace_id = #{workspaceId} AND a.id = #{assetId} AND "
             + VISIBLE + ")")
     boolean visible(
             @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("actorId") UUID actorId);
 
+    /** 判断操作人是否为资产创建人。 */
     @Select("SELECT EXISTS (SELECT 1 FROM asset a WHERE a.workspace_id = #{workspaceId} AND a.id = #{assetId} AND "
             + OWNED + ")")
     boolean owned(
             @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("actorId") UUID actorId);
 
+    /** 判断资产是否为未发布完成制作单的暂存资产。 */
     @Select("SELECT EXISTS (SELECT 1 FROM asset a JOIN work_order wo"
             + " ON wo.workspace_id = a.workspace_id AND wo.staging_asset_id = a.id"
             + " WHERE a.workspace_id = #{workspaceId} AND a.id = #{assetId}"
             + " AND NOT (wo.path IN ('CREATE','SOURCE') AND wo.status = 'PUBLISHED'))")
     boolean staging(@Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId);
 
+    /** 按可见性条件分页查询资产并排除暂存资产，使用创建时间与 ID 倒序保证分页稳定。 */
     @Select("SELECT a.* FROM asset a WHERE a.workspace_id = #{workspaceId} AND " + VISIBLE
             + " AND " + HIDE_STAGING
             + " ORDER BY a.created_at DESC, a.id DESC LIMIT #{limit} OFFSET #{offset}")

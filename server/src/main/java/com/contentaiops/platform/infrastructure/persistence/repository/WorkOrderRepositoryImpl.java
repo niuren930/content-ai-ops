@@ -17,11 +17,13 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
     private final WorkOrderMapper mapper;
     private final ObjectMapper json;
 
+    /** 创建制作单仓储并注入 Mapper 与 ObjectMapper，禁用日期时间戳序列化。 */
     public WorkOrderRepositoryImpl(WorkOrderMapper mapper, ObjectMapper json) {
         this.mapper = mapper;
         this.json = json.copy().disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
+    /** 锁定制作单行，不存在时抛出未找到异常。 */
     @Override
     public void lockWorkOrder(UUID workspaceId, UUID workOrderId) {
         if (mapper.lockWorkOrder(workspaceId, workOrderId) == null) {
@@ -29,17 +31,20 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
         }
     }
 
+    /** 按工作空间与制作单 ID 查询制作单。 */
     @Override
     public Optional<WorkOrder> find(UUID workspaceId, UUID workOrderId) {
         return Optional.ofNullable(mapper.find(workspaceId, workOrderId)).map(this::workOrder);
     }
 
+    /** 按工作空间、创建人与幂等请求键查询制作单。 */
     @Override
     public Optional<WorkOrder> findByRequest(UUID workspaceId, UUID actorId, UUID requestKey) {
         return Optional.ofNullable(mapper.findByRequest(workspaceId, actorId, requestKey))
                 .map(this::workOrder);
     }
 
+    /** 按状态与读取范围分页查询制作单，并还原为领域对象。 */
     @Override
     public List<WorkOrder> list(
             UUID workspaceId, UUID actorId, String readScope, WorkOrderStatus status, long offset, int limit) {
@@ -50,24 +55,29 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
                 .toList();
     }
 
+    /** 写入新制作单。 */
     @Override
     public void create(WorkOrder workOrder) {
         mapper.insertWorkOrder(workOrderRow(workOrder));
     }
 
+    /** 以乐观锁更新制作单，影响行数不为 1 时抛出并发冲突异常。 */
     @Override
     public void update(WorkOrder workOrder) {
+        // 乐观锁不匹配或记录不存在时抛出并发冲突
         if (mapper.updateWorkOrder(workOrderRow(workOrder)) != 1) {
             throw new ApplicationExceptions.Conflict("制作单已被其他请求修改，请刷新后重试");
         }
     }
 
+    /** 按工作空间、制作单与稿件 ID 查询稿件版本。 */
     @Override
     public Optional<DeliverableVersion> findDeliverable(UUID workspaceId, UUID workOrderId, UUID deliverableId) {
         return Optional.ofNullable(mapper.findDeliverable(workspaceId, workOrderId, deliverableId))
                 .map(this::deliverable);
     }
 
+    /** 按工作空间、制作单、提交人与幂等请求键查询稿件版本。 */
     @Override
     public Optional<DeliverableVersion> findDeliverableByRequest(
             UUID workspaceId, UUID workOrderId, UUID submittedBy, UUID requestKey) {
@@ -75,6 +85,7 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
                 .map(this::deliverable);
     }
 
+    /** 按提交序号倒序查询制作单的全部稿件版本。 */
     @Override
     public List<DeliverableVersion> listDeliverables(UUID workspaceId, UUID workOrderId) {
         return mapper.listDeliverables(workspaceId, workOrderId).stream()
@@ -82,29 +93,35 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
                 .toList();
     }
 
+    /** 计算制作单下一个稿件提交序号。 */
     @Override
     public int nextSubmissionNumber(UUID workspaceId, UUID workOrderId) {
         return mapper.nextSubmissionNumber(workspaceId, workOrderId);
     }
 
+    /** 写入新稿件版本。 */
     @Override
     public void createDeliverable(DeliverableVersion deliverable) {
         mapper.insertDeliverable(deliverableRow(deliverable));
     }
 
+    /** 以乐观锁更新稿件状态，影响行数不为 1 时抛出并发冲突异常。 */
     @Override
     public void updateDeliverable(DeliverableVersion deliverable) {
+        // 稿件审核状态已被其他请求修改时抛出并发冲突
         if (mapper.updateDeliverable(deliverableRow(deliverable)) != 1) {
             throw new ApplicationExceptions.Conflict("稿件审核状态已变化，请刷新后重试");
         }
     }
 
+    /** 按工作空间与稿件 ID 查询审核记录。 */
     @Override
     public Optional<DeliverableReview> findReview(UUID workspaceId, UUID deliverableId) {
         return Optional.ofNullable(mapper.findReview(workspaceId, deliverableId))
                 .map(this::review);
     }
 
+    /** 查询制作单的全部稿件审核记录。 */
     @Override
     public List<DeliverableReview> listReviews(UUID workspaceId, UUID workOrderId) {
         return mapper.listReviews(workspaceId, workOrderId).stream()
@@ -112,11 +129,13 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
                 .toList();
     }
 
+    /** 写入稿件审核记录。 */
     @Override
     public void createReview(DeliverableReview review) {
         mapper.insertReview(reviewRow(review));
     }
 
+    /** 追加制作单时间线事件并映射为持久化行。 */
     @Override
     public void appendEvent(WorkOrderEvent event) {
         WorkOrderEventRow row = new WorkOrderEventRow();
@@ -130,6 +149,7 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
         mapper.insertEvent(row);
     }
 
+    /** 查询制作单时间线事件并还原为领域对象。 */
     @Override
     public List<WorkOrderEvent> listEvents(UUID workspaceId, UUID workOrderId) {
         return mapper.listEvents(workspaceId, workOrderId).stream()
@@ -144,6 +164,7 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
                 .toList();
     }
 
+    /** 将制作单行还原为领域制作单，并反序列化验收项 JSON。 */
     private WorkOrder workOrder(WorkOrderRow row) {
         return new WorkOrder(
                 row.id,
@@ -189,6 +210,7 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
                 row.lockVersion);
     }
 
+    /** 将领域制作单转换为持久化行，并序列化验收项 JSON。 */
     private WorkOrderRow workOrderRow(WorkOrder order) {
         WorkOrderRow row = new WorkOrderRow();
         row.id = order.id();
@@ -235,6 +257,7 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
         return row;
     }
 
+    /** 将稿件版本行还原为领域对象并反序列化文件、许可与证据 JSON。 */
     private DeliverableVersion deliverable(DeliverableVersionRow row) {
         return new DeliverableVersion(
                 row.id,
@@ -254,6 +277,7 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
                 row.lockVersion);
     }
 
+    /** 将领域稿件版本转换为持久化行并序列化 JSON 字段。 */
     private DeliverableVersionRow deliverableRow(DeliverableVersion value) {
         DeliverableVersionRow row = new DeliverableVersionRow();
         row.id = value.id();
@@ -274,6 +298,7 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
         return row;
     }
 
+    /** 将稿件审核行还原为领域对象并反序列化检查项 JSON。 */
     private DeliverableReview review(DeliverableReviewRow row) {
         return new DeliverableReview(
                 row.id,
@@ -287,6 +312,7 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
                 row.createdAt);
     }
 
+    /** 将领域稿件审核转换为持久化行并序列化检查项 JSON。 */
     private DeliverableReviewRow reviewRow(DeliverableReview value) {
         DeliverableReviewRow row = new DeliverableReviewRow();
         row.id = value.id();
@@ -301,7 +327,9 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
         return row;
     }
 
+    /** 将对象序列化为 JSON 文本，失败时抛出非法状态异常。 */
     private String write(Object value) {
+        // 序列化制作单 JSON 快照，失败转换为非法状态异常
         try {
             return json.writeValueAsString(value);
         } catch (JsonProcessingException exception) {
@@ -309,7 +337,9 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
         }
     }
 
+    /** 将 JSON 文本反序列化为指定类型，失败时抛出非法状态异常。 */
     private <T> T read(String value, Class<T> type) {
+        // 反序列化制作单 JSON 快照，失败转换为非法状态异常
         try {
             return json.readValue(value, type);
         } catch (JsonProcessingException exception) {
@@ -317,7 +347,9 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
         }
     }
 
+    /** 将 JSON 文本反序列化为泛型类型，失败时抛出非法状态异常。 */
     private <T> T read(String value, TypeReference<T> type) {
+        // 反序列化制作单 JSON 快照，失败转换为非法状态异常
         try {
             return json.readValue(value, type);
         } catch (JsonProcessingException exception) {

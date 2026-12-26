@@ -19,6 +19,7 @@ public interface AssetFileMapper extends BaseMapper<AssetFileEntity> {
     String FILE_VISIBLE =
             "(af.created_by = CAST(#{actorId} AS text) OR EXISTS (SELECT 1 FROM asset_version_file svf JOIN asset_version sv ON sv.workspace_id = svf.workspace_id AND sv.id = svf.version_id WHERE svf.workspace_id = af.workspace_id AND svf.file_id = af.file_object_id AND sv.asset_id = af.asset_id AND (sv.created_by = #{actorId} OR sv.reviewer_id = #{actorId})))";
 
+    /** 判断操作人是否可通过未撤回资产或其有效版本访问指定文件对象。 */
     @Select(
             "SELECT EXISTS (SELECT 1 FROM asset_file af JOIN asset a ON a.workspace_id = af.workspace_id AND a.id = af.asset_id "
                     + "WHERE af.workspace_id = #{workspaceId} AND af.file_object_id = #{fileId} AND a.status <> 'WITHDRAWN' AND ("
@@ -29,11 +30,13 @@ public interface AssetFileMapper extends BaseMapper<AssetFileEntity> {
     boolean hasAccessibleAsset(
             @Param("workspaceId") UUID workspaceId, @Param("fileId") UUID fileId, @Param("actorId") UUID actorId);
 
+    /** 判断资产是否为未发布完成制作单的暂存资产。 */
     @Select("SELECT EXISTS (SELECT 1 FROM work_order wo WHERE wo.workspace_id = #{workspaceId}"
             + " AND wo.staging_asset_id = #{assetId}"
             + " AND NOT (wo.path IN ('CREATE','SOURCE') AND wo.status = 'PUBLISHED'))")
     boolean isWorkOrderStagingAsset(@Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId);
 
+    /** 按工作空间与资产分页查询操作人可见的关联文件，结果按关联创建时间与 ID 倒序排列。 */
     @Select(
             "SELECT af.id AS attachment_id, af.created_by AS attachment_created_by, af.created_at AS attachment_created_at, "
                     + "af.asset_id, fo.id AS file_id, fo.workspace_id, fo.original_name, fo.size_bytes, fo.mime_type, fo.sha256, fo.object_key, "
@@ -48,6 +51,7 @@ public interface AssetFileMapper extends BaseMapper<AssetFileEntity> {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 判断文件对象是否关联到未撤回资产或具有有效版本的资产。 */
     @Select(
             """
             SELECT EXISTS (

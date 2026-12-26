@@ -18,6 +18,7 @@ public record SourceLicense(
         Set<String> regions,
         OffsetDateTime validFrom,
         OffsetDateTime validUntil) {
+    /** 规范化来源字段与允许范围集合，将取得时间和有效期统一为 UTC，并校验有效期区间合法。 */
     public SourceLicense {
         sourceType = text(sourceType);
         sourceName = text(sourceName);
@@ -32,12 +33,15 @@ public record SourceLicense(
         acquiredAt = utc(acquiredAt);
         validFrom = utc(validFrom);
         validUntil = utc(validUntil);
+        // 起止时间均存在时，许可结束时间必须晚于开始时间
         if (validFrom != null && validUntil != null && !validFrom.isBefore(validUntil)) {
             throw new IllegalArgumentException("许可结束时间必须晚于开始时间");
         }
     }
 
+    /** 复核许可声明是否已补全来源、作者、取得方式、时间、出处、证据、允许范围和有效期；缺失时不允许核验通过。 */
     public void requireEvidence() {
+        // 任一必填来源与许可要素为空，都要求通过补全信息的新版本处理
         if (sourceType.isBlank()
                 || sourceName.isBlank()
                 || author.isBlank()
@@ -55,7 +59,12 @@ public record SourceLicense(
         }
     }
 
+    /**
+     * 判断发布范围是否被来源许可完整覆盖：用途、受众、渠道和地域须逐一落入许可允许范围，
+     * 且发布使用窗口必须完整落在许可有效期内。
+     */
     public boolean covers(PublicationScope scope) {
+        // 许可声明有效期必须完整，且四个维度均被允许、使用窗口不超出许可有效期
         return purposes.contains(scope.purpose())
                 && audiences.contains(scope.audience())
                 && channels.contains(scope.channel())
@@ -66,24 +75,31 @@ public record SourceLicense(
                 && !scope.until().isAfter(validUntil);
     }
 
+    /** 判断给定时刻是否处于许可有效期内（左闭右开）。 */
     public boolean validAt(OffsetDateTime instant) {
+        // 有效期未补全视为无效；validFrom 含当前时刻，validUntil 不含
         return validFrom != null && validUntil != null && !instant.isBefore(validFrom) && instant.isBefore(validUntil);
     }
 
+    /** 清理来源文本：空值转为空串，去除首尾空白并限制不超过 2000 个字符。 */
     private static String text(String value) {
         if (value != null && value.length() > 2000) throw new IllegalArgumentException("来源字段不能超过 2000 个字符");
         return value == null ? "" : value.trim();
     }
 
+    /** 将可空时间转换为 UTC 偏移，空值保持为空。 */
     private static OffsetDateTime utc(OffsetDateTime value) {
         return value == null ? null : value.withOffsetSameInstant(java.time.ZoneOffset.UTC);
     }
 
+    /** 规范化许可范围集合：空值返回空集合，最多 100 项，每项非空且不超过 160 个字符，去重后不可变。 */
     private static Set<String> values(Set<String> values) {
         if (values == null) return Set.of();
+        // 限制范围项数量与单项长度，避免非法范围进入许可冻结声明
         if (values.size() > 100 || values.stream().anyMatch(v -> v == null || v.isBlank() || v.length() > 160)) {
             throw new IllegalArgumentException("许可范围最多 100 项，每项必须是非空且不超过 160 个字符的编码");
         }
+        // 去除首尾空白并收集为不可变集合
         return values.stream().map(String::trim).collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 }

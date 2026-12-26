@@ -30,12 +30,15 @@ public interface PlanningMapper {
                     + "audience, status, episode, missing_quantity, reserved_quantity, fulfilled_quantity, "
                     + "last_closed_at, closed_at, created_at, updated_at, lock_version";
 
+    /** 按工作空间与计划 ID 获取行级更新锁（FOR UPDATE），返回文本 ID，不存在时返回 null。 */
     @Select("SELECT id::text FROM planning_plan WHERE workspace_id = #{workspaceId} AND id = #{planId} FOR UPDATE")
     String lockPlan(@Param("workspaceId") UUID workspaceId, @Param("planId") UUID planId);
 
+    /** 按工作空间与计划 ID 查询计划行。 */
     @Select("SELECT " + PLAN_COLUMNS + " FROM planning_plan WHERE workspace_id = #{workspaceId} AND id = #{planId}")
     PlanRow findPlan(@Param("workspaceId") UUID workspaceId, @Param("planId") UUID planId);
 
+    /** 按工作空间、创建人与幂等请求键查询计划，用于请求重放。 */
     @Select(
             "SELECT "
                     + PLAN_COLUMNS
@@ -45,6 +48,7 @@ public interface PlanningMapper {
             @Param("actorId") UUID actorId,
             @Param("requestKey") UUID requestKey);
 
+    /** 按创建时间与 ID 倒序分页查询工作空间内的计划。 */
     @Select(
             "SELECT "
                     + PLAN_COLUMNS
@@ -52,6 +56,7 @@ public interface PlanningMapper {
     List<PlanRow> listPlans(
             @Param("workspaceId") UUID workspaceId, @Param("offset") long offset, @Param("limit") int limit);
 
+    /** 插入内容准备计划。 */
     @Insert(
             """
             INSERT INTO planning_plan (id, workspace_id, title, purpose, audience, channel, region, timezone,
@@ -63,6 +68,7 @@ public interface PlanningMapper {
             """)
     int insertPlan(PlanRow plan);
 
+    /** 以乐观锁更新计划内容与修订号；WHERE 使用 lockVersion - 1 匹配旧版本。 */
     @Update(
             """
             UPDATE planning_plan SET title = #{title}, purpose = #{purpose}, audience = #{audience}, channel = #{channel},
@@ -74,6 +80,7 @@ public interface PlanningMapper {
             """)
     int updatePlan(PlanRow plan);
 
+    /** 按工作空间、计划与需求 ID 查询需求稳定身份行。 */
     @Select(
             "SELECT " + REQUIREMENT_COLUMNS
                     + " FROM planning_requirement WHERE workspace_id = #{workspaceId} AND plan_id = #{planId} AND id = #{requirementId}")
@@ -82,6 +89,7 @@ public interface PlanningMapper {
             @Param("planId") UUID planId,
             @Param("requirementId") UUID requirementId);
 
+    /** 按工作空间、计划与稳定业务键查询需求，用于幂等识别。 */
     @Select(
             "SELECT "
                     + REQUIREMENT_COLUMNS
@@ -89,12 +97,14 @@ public interface PlanningMapper {
     RequirementRow findRequirementByKey(
             @Param("workspaceId") UUID workspaceId, @Param("planId") UUID planId, @Param("stableKey") String stableKey);
 
+    /** 按稳定键与 ID 升序查询计划的全部需求。 */
     @Select("SELECT "
             + REQUIREMENT_COLUMNS
             + " FROM planning_requirement WHERE workspace_id = #{workspaceId} AND plan_id = #{planId}"
             + " ORDER BY stable_key, id")
     List<RequirementRow> listRequirements(@Param("workspaceId") UUID workspaceId, @Param("planId") UUID planId);
 
+    /** 联合查询需求及其当前修订快照，activeOnly 为真时仅返回 ACTIVE 需求。 */
     @Select(
             """
             <script>
@@ -122,6 +132,7 @@ public interface PlanningMapper {
             @Param("planId") UUID planId,
             @Param("activeOnly") boolean activeOnly);
 
+    /** 按工作空间、需求与修订号查询不可变需求修订。 */
     @Select(
             "SELECT "
                     + REVISION_COLUMNS
@@ -131,6 +142,7 @@ public interface PlanningMapper {
             @Param("requirementId") UUID requirementId,
             @Param("revisionNo") int revisionNo);
 
+    /** 插入需求稳定身份行。 */
     @Insert(
             """
             INSERT INTO planning_requirement (id, workspace_id, plan_id, stable_key, current_revision_no, status,
@@ -140,6 +152,7 @@ public interface PlanningMapper {
             """)
     int insertRequirement(RequirementRow requirement);
 
+    /** 插入需求修订，验收项 JSON 以文本 CAST 写入。 */
     @Insert(
             """
             INSERT INTO planning_requirement_revision (id, workspace_id, requirement_id, revision_no, title, type_code,
@@ -149,6 +162,7 @@ public interface PlanningMapper {
             """)
     int insertRevision(RequirementRevisionRow revision);
 
+    /** 以乐观锁更新需求当前修订号与状态；WHERE 使用 lockVersion - 1 匹配旧版本。 */
     @Update(
             """
             UPDATE planning_requirement SET current_revision_no = #{currentRevisionNo}, status = #{status},
@@ -158,15 +172,18 @@ public interface PlanningMapper {
             """)
     int updateRequirement(RequirementRow requirement);
 
+    /** 统计计划下状态为 ACTIVE 的需求数量。 */
     @Select(
             "SELECT count(*) FROM planning_requirement WHERE workspace_id = #{workspaceId} AND plan_id = #{planId} AND status = 'ACTIVE'")
     int activeRequirementCount(@Param("workspaceId") UUID workspaceId, @Param("planId") UUID planId);
 
+    /** 按工作空间、计划与批次 ID 查询覆盖计算批次。 */
     @Select("SELECT " + RUN_COLUMNS
             + " FROM coverage_run WHERE workspace_id = #{workspaceId} AND plan_id = #{planId} AND id = #{runId}")
     CoverageRunRow findRun(
             @Param("workspaceId") UUID workspaceId, @Param("planId") UUID planId, @Param("runId") UUID runId);
 
+    /** 按工作空间、创建人与幂等请求键查询覆盖计算批次。 */
     @Select(
             "SELECT "
                     + RUN_COLUMNS
@@ -176,12 +193,14 @@ public interface PlanningMapper {
             @Param("actorId") UUID actorId,
             @Param("requestKey") UUID requestKey);
 
+    /** 查询计划最近一次状态为 COMPLETED 的覆盖计算批次。 */
     @Select("SELECT "
             + RUN_COLUMNS
             + " FROM coverage_run WHERE workspace_id = #{workspaceId} AND plan_id = #{planId} AND status = 'COMPLETED'"
             + " ORDER BY run_number DESC LIMIT 1")
     CoverageRunRow latestRun(@Param("workspaceId") UUID workspaceId, @Param("planId") UUID planId);
 
+    /** 按批次号倒序分页查询计划的覆盖计算批次。 */
     @Select("SELECT "
             + RUN_COLUMNS
             + " FROM coverage_run WHERE workspace_id = #{workspaceId} AND plan_id = #{planId}"
@@ -192,10 +211,12 @@ public interface PlanningMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 计算计划下一个覆盖批次号，即当前最大批次号加一。 */
     @Select(
             "SELECT coalesce(max(run_number), 0) + 1 FROM coverage_run WHERE workspace_id = #{workspaceId} AND plan_id = #{planId}")
     int nextRunNumber(@Param("workspaceId") UUID workspaceId, @Param("planId") UUID planId);
 
+    /** 插入覆盖计算批次，水印、摘要与计划快照等 JSON 字段以文本 CAST 写入。 */
     @Insert(
             """
             INSERT INTO coverage_run (id, workspace_id, plan_id, plan_revision_no, run_number, rules_version, as_of,
@@ -206,6 +227,7 @@ public interface PlanningMapper {
             """)
     int insertRun(CoverageRunRow run);
 
+    /** 插入覆盖需求结果行，排除项与选中版本/资产列表以 JSONB 写入。 */
     @Insert(
             """
             INSERT INTO coverage_line (id, workspace_id, run_id, requirement_id, requirement_revision_id,
@@ -218,17 +240,21 @@ public interface PlanningMapper {
             """)
     int insertLine(CoverageLineRow line);
 
+    /** 按稳定键与 ID 升序查询批次内全部覆盖需求结果行。 */
     @Select("SELECT "
             + LINE_COLUMNS
             + " FROM coverage_line WHERE workspace_id = #{workspaceId} AND run_id = #{runId} ORDER BY stable_key, id")
     List<CoverageLineRow> listLines(@Param("workspaceId") UUID workspaceId, @Param("runId") UUID runId);
 
+    /** 按工作空间与缺口 ID 查询持续缺口。 */
     @Select("SELECT " + GAP_COLUMNS + " FROM gap WHERE workspace_id = #{workspaceId} AND id = #{gapId}")
     GapRow findGap(@Param("workspaceId") UUID workspaceId, @Param("gapId") UUID gapId);
 
+    /** 按工作空间与缺口 ID 获取行级更新锁（FOR UPDATE），返回文本 ID，不存在时返回 null。 */
     @Select("SELECT id::text FROM gap WHERE workspace_id = #{workspaceId} AND id = #{gapId} FOR UPDATE")
     String lockGap(@Param("workspaceId") UUID workspaceId, @Param("gapId") UUID gapId);
 
+    /** 按工作空间、计划、需求与受众联合定位缺口，用于合并同键缺口。 */
     @Select("SELECT "
             + GAP_COLUMNS
             + " FROM gap WHERE workspace_id = #{workspaceId} AND plan_id = #{planId}"
@@ -239,6 +265,7 @@ public interface PlanningMapper {
             @Param("requirementId") UUID requirementId,
             @Param("audience") String audience);
 
+    /** 按状态（OPEN 优先）、缺口数量倒序、稳定键与 ID 分页查询计划缺口。 */
     @Select("SELECT "
             + GAP_COLUMNS
             + " FROM gap WHERE workspace_id = #{workspaceId} AND plan_id = #{planId}"
@@ -250,12 +277,14 @@ public interface PlanningMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 按稳定键与 ID 升序查询计划下状态为 OPEN 的缺口。 */
     @Select("SELECT "
             + GAP_COLUMNS
             + " FROM gap WHERE workspace_id = #{workspaceId} AND plan_id = #{planId} AND status = 'OPEN'"
             + " ORDER BY stable_key, id")
     List<GapRow> listOpenGaps(@Param("workspaceId") UUID workspaceId, @Param("planId") UUID planId);
 
+    /** 插入持续缺口记录。 */
     @Insert(
             """
             INSERT INTO gap (id, workspace_id, plan_id, requirement_id, requirement_revision_id, latest_run_id,
@@ -267,6 +296,7 @@ public interface PlanningMapper {
             """)
     int insertGap(GapRow gap);
 
+    /** 以乐观锁更新缺口数量与状态；WHERE 使用 lockVersion - 1 匹配旧版本。 */
     @Update(
             """
             UPDATE gap SET requirement_revision_id = #{requirementRevisionId}, latest_run_id = #{latestRunId},

@@ -20,6 +20,7 @@ public record PlanRequirement(
 
     public static final String STABLE_KEY_PATTERN = "[A-Za-z0-9._-]{1,100}";
 
+    /** 校验需求稳定身份：稳定键须符合编码规则，修订号至少为 1，各标识与时间字段非空。 */
     public PlanRequirement {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(workspaceId, "workspaceId");
@@ -35,6 +36,7 @@ public record PlanRequirement(
         Objects.requireNonNull(updatedAt, "updatedAt");
     }
 
+    /** 在计划下创建需求稳定身份：初始修订号为 1、状态为生效，锁版本为 0。 */
     public static PlanRequirement create(
             UUID workspaceId, UUID planId, String stableKey, UUID actorId, OffsetDateTime now) {
         return new PlanRequirement(
@@ -51,7 +53,9 @@ public record PlanRequirement(
                 0L);
     }
 
+    /** 产生新修订：递增当前修订号和锁版本并更新需求状态，保留稳定键与创建审计信息；对应修订快照由调用方另行追加。 */
     public PlanRequirement revise(RequirementStatus nextStatus, UUID actorId, OffsetDateTime now) {
+        // 重建需求身份：仅递增修订号与锁版本、更新状态和更新审计信息
         return new PlanRequirement(
                 id,
                 workspaceId,

@@ -22,6 +22,7 @@ public record RequirementRevision(
         UUID createdBy,
         OffsetDateTime createdAt) {
 
+    /** 规范化并校验需求修订：校验修订号、标题、资料类型编码、正整数数量、截止时间、验收项及变更原因。 */
     public RequirementRevision {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(workspaceId, "workspaceId");
@@ -32,6 +33,7 @@ public record RequirementRevision(
             throw new IllegalArgumentException("资料类型必须是 1 至 64 位字母、数字或 ._- 编码");
         }
         if (quantity < 1) throw new IllegalArgumentException("需求数量必须为正整数");
+        // 截止时间、验收项与变更原因统一规范化后冻结，时间统一为 UTC
         if (deadlineAt == null) throw new IllegalArgumentException("需求截止时间不能为空");
         deadlineAt = deadlineAt.withOffsetSameInstant(ZoneOffset.UTC);
         acceptanceItems = normalizeItems(acceptanceItems);
@@ -41,6 +43,7 @@ public record RequirementRevision(
         createdAt = createdAt.withOffsetSameInstant(ZoneOffset.UTC);
     }
 
+    /** 创建指定修订号的需求修订快照：生成随机标识并记录操作人与创建时间。 */
     public static RequirementRevision create(
             UUID workspaceId,
             UUID requirementId,
@@ -70,12 +73,15 @@ public record RequirementRevision(
                 now);
     }
 
+    /** 返回该修订冻结的验收项编码列表（不可变）。 */
     public List<String> acceptanceItems() {
         return acceptanceItems;
     }
 
+    /** 规范化验收项：必须为 1 至 10 个不重复的大写字母/数字/下划线编码，返回不可变列表。 */
     public static List<String> normalizeItems(List<String> items) {
         List<String> values = items == null ? List.of() : List.copyOf(items);
+        // 校验数量区间、去重与编码格式（[A-Z0-9_]{1,40}）
         if (values.isEmpty()
                 || values.size() > 10
                 || java.util.Set.copyOf(values).size() != values.size()
@@ -85,6 +91,7 @@ public record RequirementRevision(
         return values;
     }
 
+    /** 去除首尾空白并校验必填文本非空且长度不超过上限，返回规范化结果。 */
     private static String text(String value, int max, String label) {
         String normalized = value == null ? "" : value.trim();
         if (normalized.isEmpty() || normalized.length() > max) {

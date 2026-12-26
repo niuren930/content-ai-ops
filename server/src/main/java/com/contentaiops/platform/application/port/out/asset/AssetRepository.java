@@ -23,6 +23,7 @@ public interface AssetRepository {
     /** 按工作空间与资产 ID 联合查询，防止跨租户读取。 */
     Optional<Asset> findById(UUID workspaceId, UUID id);
 
+    /** 登记资产创建人，用于受制作范围限制时的归属与可见性判断。 */
     void recordCreator(UUID workspaceId, UUID assetId, UUID actorId);
 
     /** 将制作单暂存资产的上传范围转给新受派制作人。 */
@@ -31,13 +32,16 @@ public interface AssetRepository {
     /** 清除制作单暂存资产的原制作人上传范围。 */
     void clearCreator(UUID workspaceId, UUID assetId);
 
+    /** 判断资产是否对指定用户可见，涵盖归属人、制作单暂存范围等可见规则。 */
     boolean isVisibleTo(UUID workspaceId, UUID assetId, UUID actorId);
 
+    /** 判断资产是否由指定用户创建或归属该用户制作。 */
     boolean isOwnedBy(UUID workspaceId, UUID assetId, UUID actorId);
 
     /** 是否为尚未成为正式新资产目标的制作单暂存资产。 */
     boolean isWorkOrderStaging(UUID workspaceId, UUID assetId);
 
+    /** 分页查询对指定用户可见的资产列表。 */
     List<Asset> findVisible(UUID workspaceId, UUID actorId, long offset, int limit);
 
     /** 查询同摘要文件已关联的未撤回未暂存资产；ownerId 非空时仅返回该用户创建的资产。 */

@@ -22,6 +22,7 @@ public record CoverageCandidate(
         boolean filesSafe,
         OffsetDateTime versionCreatedAt) {
 
+    /** 校验候选必填字段：资产与版本标识、版本状态、许可状态及版本内容不能为空。 */
     public CoverageCandidate {
         Objects.requireNonNull(assetId, "assetId");
         Objects.requireNonNull(versionId, "versionId");

@@ -4,6 +4,7 @@ import java.util.UUID;
 
 /** 业务导出查询投影。 */
 public final class BusinessExportRows {
+    /** 工具类禁止实例化。 */
     private BusinessExportRows() {}
 
     /** 工作空间核心对象数量行。 */

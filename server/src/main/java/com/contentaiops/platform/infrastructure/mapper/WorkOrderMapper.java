@@ -23,14 +23,17 @@ public interface WorkOrderMapper {
             + "checks::text AS checks, created_at";
     String EVENT_COLUMNS = "id, workspace_id, work_order_id, actor_id, event_type, detail, created_at";
 
+    /** 按工作空间与制作单 ID 获取行级更新锁（FOR UPDATE），返回文本 ID，不存在时返回 null。 */
     @Select("SELECT id::text FROM work_order WHERE workspace_id = #{workspaceId} AND id = #{workOrderId} FOR UPDATE")
     String lockWorkOrder(@Param("workspaceId") UUID workspaceId, @Param("workOrderId") UUID workOrderId);
 
+    /** 按工作空间与制作单 ID 查询制作单行，JSON 列以文本返回。 */
     @Select("SELECT "
             + WORK_ORDER_COLUMNS
             + " FROM work_order WHERE workspace_id = #{workspaceId} AND id = #{workOrderId}")
     WorkOrderRow find(@Param("workspaceId") UUID workspaceId, @Param("workOrderId") UUID workOrderId);
 
+    /** 按工作空间、创建人与幂等请求键查询制作单。 */
     @Select(
             "SELECT "
                     + WORK_ORDER_COLUMNS
@@ -40,6 +43,7 @@ public interface WorkOrderMapper {
             @Param("actorId") UUID actorId,
             @Param("requestKey") UUID requestKey);
 
+    /** 按工作空间与状态分页查询制作单；readScope 非 ALL 时按指派、审核或发布范围收敛可见记录。 */
     @Select(
             """
             <script>
@@ -70,6 +74,7 @@ public interface WorkOrderMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 插入制作单，验收项 JSON 以文本 CAST 写入。 */
     @Insert(
             """
             INSERT INTO work_order (id, workspace_id, plan_id, requirement_id, requirement_revision_id,
@@ -88,6 +93,7 @@ public interface WorkOrderMapper {
             """)
     int insertWorkOrder(WorkOrderRow workOrder);
 
+    /** 以乐观锁更新制作单流转字段与状态；WHERE 使用 lockVersion - 1 匹配旧版本。 */
     @Update(
             """
             UPDATE work_order SET assignee_id = #{assigneeId}, reviewer_id = #{reviewerId}, due_at = #{dueAt},
@@ -100,6 +106,7 @@ public interface WorkOrderMapper {
             """)
     int updateWorkOrder(WorkOrderRow workOrder);
 
+    /** 按工作空间、制作单与稿件 ID 查询稿件版本。 */
     @Select(
             "SELECT "
                     + DELIVERABLE_COLUMNS
@@ -109,6 +116,7 @@ public interface WorkOrderMapper {
             @Param("workOrderId") UUID workOrderId,
             @Param("deliverableId") UUID deliverableId);
 
+    /** 按工作空间、制作单、提交人与幂等请求键查询稿件版本。 */
     @Select("SELECT "
             + DELIVERABLE_COLUMNS
             + " FROM deliverable_version WHERE workspace_id = #{workspaceId} AND work_order_id = #{workOrderId}"
@@ -119,6 +127,7 @@ public interface WorkOrderMapper {
             @Param("submittedBy") UUID submittedBy,
             @Param("requestKey") UUID requestKey);
 
+    /** 按提交序号倒序查询制作单的全部稿件版本。 */
     @Select("SELECT "
             + DELIVERABLE_COLUMNS
             + " FROM deliverable_version WHERE workspace_id = #{workspaceId} AND work_order_id = #{workOrderId}"
@@ -126,10 +135,12 @@ public interface WorkOrderMapper {
     List<DeliverableVersionRow> listDeliverables(
             @Param("workspaceId") UUID workspaceId, @Param("workOrderId") UUID workOrderId);
 
+    /** 计算制作单下一个稿件提交序号，即当前最大序号加一。 */
     @Select(
             "SELECT coalesce(max(submission_number), 0) + 1 FROM deliverable_version WHERE workspace_id = #{workspaceId} AND work_order_id = #{workOrderId}")
     int nextSubmissionNumber(@Param("workspaceId") UUID workspaceId, @Param("workOrderId") UUID workOrderId);
 
+    /** 插入稿件版本，文件 ID、摘要、来源许可与证据等 JSON 字段以文本 CAST 写入。 */
     @Insert(
             """
             INSERT INTO deliverable_version (id, workspace_id, work_order_id, submission_number, request_key,
@@ -140,6 +151,7 @@ public interface WorkOrderMapper {
             """)
     int insertDeliverable(DeliverableVersionRow deliverable);
 
+    /** 以乐观锁更新稿件状态；WHERE 使用 lockVersion - 1 匹配旧版本。 */
     @Update(
             """
             UPDATE deliverable_version SET status = #{status}, lock_version = #{lockVersion}
@@ -148,11 +160,13 @@ public interface WorkOrderMapper {
             """)
     int updateDeliverable(DeliverableVersionRow deliverable);
 
+    /** 按工作空间与稿件 ID 查询审核记录。 */
     @Select("SELECT "
             + REVIEW_COLUMNS
             + " FROM deliverable_review WHERE workspace_id = #{workspaceId} AND deliverable_id = #{deliverableId}")
     DeliverableReviewRow findReview(@Param("workspaceId") UUID workspaceId, @Param("deliverableId") UUID deliverableId);
 
+    /** 按创建时间与 ID 升序查询制作单的全部稿件审核记录。 */
     @Select("SELECT "
             + REVIEW_COLUMNS
             + " FROM deliverable_review WHERE workspace_id = #{workspaceId} AND work_order_id = #{workOrderId}"
@@ -160,6 +174,7 @@ public interface WorkOrderMapper {
     List<DeliverableReviewRow> listReviews(
             @Param("workspaceId") UUID workspaceId, @Param("workOrderId") UUID workOrderId);
 
+    /** 插入稿件审核记录，检查项 JSON 以文本 CAST 写入。 */
     @Insert(
             """
             INSERT INTO deliverable_review (id, workspace_id, work_order_id, deliverable_id, reviewer_id,
@@ -169,6 +184,7 @@ public interface WorkOrderMapper {
             """)
     int insertReview(DeliverableReviewRow review);
 
+    /** 追加制作单时间线事件。 */
     @Insert(
             """
             INSERT INTO work_order_event (id, workspace_id, work_order_id, actor_id, event_type, detail, created_at)
@@ -176,6 +192,7 @@ public interface WorkOrderMapper {
             """)
     int insertEvent(WorkOrderEventRow event);
 
+    /** 按创建时间与 ID 升序查询制作单时间线事件。 */
     @Select("SELECT "
             + EVENT_COLUMNS
             + " FROM work_order_event WHERE workspace_id = #{workspaceId} AND work_order_id = #{workOrderId}"

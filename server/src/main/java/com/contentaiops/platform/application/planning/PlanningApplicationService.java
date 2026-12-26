@@ -32,6 +32,7 @@ public class PlanningApplicationService {
     private final DistributionApplicationService distribution;
     private final Clock clock;
 
+    /** 注入计划持久化端口、候选查询、成员服务、审计服务、分发服务与系统时钟。 */
     public PlanningApplicationService(
             PlanningRepository planning,
             PlanningCandidateRepository candidates,
@@ -49,19 +50,23 @@ public class PlanningApplicationService {
         this.clock = clock;
     }
 
+    /** 分页查询工作空间下的准备计划，要求调用者具备计划查看权限。 */
     @Transactional(readOnly = true)
     public PageResult<PreparationPlan> listPlans(
             UUID workspaceId, PageRequest page, UUID actorId, RequestMetadata request) {
+        // 先校验计划查看权限，再按分页窗口拉取
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_READ, request);
         return PageResult.fromFetched(planning.listPlans(workspaceId, page.offset(), page.fetchSize()), page);
     }
 
+    /** 查询单个准备计划详情，计划不存在时抛出未找到异常。 */
     @Transactional(readOnly = true)
     public PreparationPlan getPlan(UUID workspaceId, UUID planId, UUID actorId, RequestMetadata request) {
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_READ, request);
         return requirePlan(workspaceId, planId);
     }
 
+    /** 创建准备计划；负责人为空时默认为创建人，同人同幂等键且配置一致时返回已有计划。 */
     @Transactional
     public PreparationPlan createPlan(
             UUID workspaceId,
@@ -78,6 +83,7 @@ public class PlanningApplicationService {
             UUID ownerId,
             UUID actorId,
             RequestMetadata request) {
+        // 校验计划管理权限，负责人缺省为创建人且需为本空间有效成员
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
         UUID resolvedOwner = ownerId == null ? actorId : ownerId;
         requireActiveMember(workspaceId, resolvedOwner, "计划负责人");
@@ -97,6 +103,7 @@ public class PlanningApplicationService {
                 requestKey,
                 actorId,
                 now);
+        // 幂等校验：同一创建人与幂等键只能对应同一份计划配置
         PreparationPlan existing =
                 planning.findPlanByRequest(workspaceId, actorId, requestKey).orElse(null);
         if (existing != null) {
@@ -105,12 +112,14 @@ public class PlanningApplicationService {
             }
             return existing;
         }
+        // 持久化新计划并记录审计
         planning.createPlan(requested);
         audit.recordSuccess(
                 AuditContext.actor(workspaceId, actorId, request), AuditAction.PLAN_CREATE, "Plan", requested.id());
         return requested;
     }
 
+    /** 更新计划配置并递增修订；通过行锁与乐观锁版本校验避免并发覆盖。 */
     @Transactional
     public PreparationPlan updatePlan(
             UUID workspaceId,
@@ -128,8 +137,10 @@ public class PlanningApplicationService {
             UUID ownerId,
             UUID actorId,
             RequestMetadata request) {
+        // 校验计划管理权限并确认新负责人为有效成员
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
         requireActiveMember(workspaceId, ownerId, "计划负责人");
+        // 锁定计划后校验乐观锁版本，防止并发更新
         planning.lockPlan(workspaceId, planId);
         PreparationPlan current = requirePlan(workspaceId, planId);
         requireVersion(current.lockVersion(), expectedVersion, "计划");
@@ -146,36 +157,44 @@ public class PlanningApplicationService {
                 ownerId,
                 actorId,
                 OffsetDateTime.now(clock));
+        // 保存修订并记录审计
         planning.updatePlan(revised);
         audit.recordSuccess(AuditContext.actor(workspaceId, actorId, request), AuditAction.PLAN_UPDATE, "Plan", planId);
         return revised;
     }
 
+    /** 启用计划，领域规则要求至少存在一项有效需求方可启用。 */
     @Transactional
     public PreparationPlan activatePlan(
             UUID workspaceId, UUID planId, long expectedVersion, UUID actorId, RequestMetadata request) {
+        // 校验计划管理权限，加锁并校验乐观锁版本
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
         planning.lockPlan(workspaceId, planId);
         PreparationPlan current = requirePlan(workspaceId, planId);
         requireVersion(current.lockVersion(), expectedVersion, "计划");
         OffsetDateTime now = OffsetDateTime.now(clock);
+        // 传入有效需求数量，由领域对象校验并完成启用状态流转
         PreparationPlan activated = current.activate(now, planning.activeRequirementCount(workspaceId, planId));
         planning.updatePlan(activated);
         audit.recordSuccess(AuditContext.actor(workspaceId, actorId, request), AuditAction.PLAN_UPDATE, "Plan", planId);
         return activated;
     }
 
+    /** 分页查询计划下的需求快照，要求计划查看权限。 */
     @Transactional(readOnly = true)
     public PageResult<RequirementSnapshot> listRequirements(
             UUID workspaceId, UUID planId, PageRequest page, UUID actorId, RequestMetadata request) {
+        // 校验计划查看权限并确认计划存在
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_READ, request);
         requirePlan(workspaceId, planId);
+        // 仓储一次返回全部快照，再按分页窗口截取
         List<RequirementSnapshot> all = planning.listSnapshots(workspaceId, planId, false);
         int start = (int) Math.min(page.offset(), all.size());
         int end = Math.min(start + page.fetchSize(), all.size());
         return PageResult.fromFetched(all.subList(start, end), page);
     }
 
+    /** 为计划新增需求并写入首版修订；稳定键幂等，重复请求配置一致时返回已有生效需求。 */
     @Transactional
     public RequirementSnapshot createRequirement(
             UUID workspaceId,
@@ -190,12 +209,14 @@ public class PlanningApplicationService {
             String changeReason,
             UUID actorId,
             RequestMetadata request) {
+        // 校验计划管理权限，锁定计划并校验计划状态与截止时间
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
         planning.lockPlan(workspaceId, planId);
         PreparationPlan plan = requirePlan(workspaceId, planId);
         requireMutablePlan(plan);
         ensureDeadlineWithinPlan(plan, deadlineAt);
         OffsetDateTime now = OffsetDateTime.now(clock);
+        // 预先构造待比较修订，供幂等请求内容比对使用
         RequirementRevision requested = RequirementRevision.create(
                 workspaceId,
                 UUID.randomUUID(),
@@ -209,6 +230,7 @@ public class PlanningApplicationService {
                 changeReason,
                 actorId,
                 now);
+        // 按稳定键做幂等校验：生效且配置一致直接返回，否则判定为冲突
         RequirementSnapshot existing = planning.findRequirementByKey(workspaceId, planId, stableKey)
                 .map(requirement -> new RequirementSnapshot(
                         requirement,
@@ -223,6 +245,7 @@ public class PlanningApplicationService {
             }
             throw new ApplicationExceptions.Conflict("需求稳定键已存在且配置不同");
         }
+        // 新建需求身份与首版修订，并同步递增计划修订号
         PlanRequirement requirement = PlanRequirement.create(workspaceId, planId, stableKey, actorId, now);
         RequirementRevision revision = RequirementRevision.create(
                 workspaceId,
@@ -237,6 +260,7 @@ public class PlanningApplicationService {
                 changeReason,
                 actorId,
                 now);
+        // 持久化需求与修订、更新计划修订并记录审计
         planning.createRequirement(requirement, revision);
         planning.updatePlan(revisePlanForRequirement(plan, actorId, now));
         audit.recordSuccess(
@@ -247,6 +271,7 @@ public class PlanningApplicationService {
         return new RequirementSnapshot(requirement, revision);
     }
 
+    /** 修订需求状态与内容并追加不可变修订；启用中的计划不允许停用最后一项有效需求。 */
     @Transactional
     public RequirementSnapshot updateRequirement(
             UUID workspaceId,
@@ -263,14 +288,17 @@ public class PlanningApplicationService {
             String changeReason,
             UUID actorId,
             RequestMetadata request) {
+        // 校验计划管理权限，锁定计划并校验可修改状态与截止时间
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
         planning.lockPlan(workspaceId, planId);
         PreparationPlan plan = requirePlan(workspaceId, planId);
         requireMutablePlan(plan);
         ensureDeadlineWithinPlan(plan, deadlineAt);
+        // 读取需求并校验乐观锁版本
         PlanRequirement current = planning.findRequirement(workspaceId, planId, requirementId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound("需求不存在"));
         requireVersion(current.lockVersion(), expectedVersion, "需求");
+        // 启用中的计划必须至少保留一项有效需求，避免停用最后一项
         if (plan.status() == PlanStatus.ACTIVE
                 && current.status() == RequirementStatus.ACTIVE
                 && nextStatus == RequirementStatus.INACTIVE
@@ -278,6 +306,7 @@ public class PlanningApplicationService {
             throw new ApplicationExceptions.Conflict("启用中的计划至少需要保留一项有效需求");
         }
         OffsetDateTime now = OffsetDateTime.now(clock);
+        // 生成不可变修订并保存需求状态，同时递增计划修订号
         PlanRequirement revised = current.revise(nextStatus, actorId, now);
         RequirementRevision revision = RequirementRevision.create(
                 workspaceId,
@@ -302,13 +331,16 @@ public class PlanningApplicationService {
         return new RequirementSnapshot(revised, revision);
     }
 
+    /** 执行覆盖计算并同步持续缺口；使用幂等键防重，并通过资格锁与计划锁串行化并发计算。 */
     @Transactional
     public CoverageView recalculate(
             UUID workspaceId, UUID planId, UUID requestKey, UUID actorId, RequestMetadata request) {
+        // 校验覆盖计算权限，依次加资格锁和计划锁以串行化资格变更与覆盖写入
         access.require(workspaceId, actorId, WorkspacePermission.COVERAGE_RUN, request);
         workspaces.lockQualification(workspaceId);
         planning.lockPlan(workspaceId, planId);
         PreparationPlan plan = requirePlan(workspaceId, planId);
+        // 幂等校验：同一操作人的幂等键只能指向同一计划，重复请求直接返回原批次
         CoverageRun existing =
                 planning.findRunByRequest(workspaceId, actorId, requestKey).orElse(null);
         if (existing != null) {
@@ -317,6 +349,7 @@ public class PlanningApplicationService {
             }
             return coverageView(plan, existing);
         }
+        // 只有启用中且使用窗口未结束的计划允许计算覆盖
         if (plan.status() != PlanStatus.ACTIVE) {
             throw new ApplicationExceptions.Conflict("计划启用后才能计算覆盖");
         }
@@ -324,6 +357,7 @@ public class PlanningApplicationService {
         if (!plan.useUntil().isAfter(now)) {
             throw new ApplicationExceptions.Conflict("计划使用窗口已结束，不能重新计算");
         }
+        // 汇总需求快照、候选版本与已就绪渠道版本，执行覆盖计算
         List<RequirementSnapshot> allSnapshots = planning.listSnapshots(workspaceId, planId, false);
         List<RequirementSnapshot> activeSnapshots = allSnapshots.stream()
                 .filter(snapshot -> snapshot.requirement().status() == RequirementStatus.ACTIVE)
@@ -332,6 +366,7 @@ public class PlanningApplicationService {
         Set<UUID> readyVersionIds = distribution.readyVersionIds(workspaceId, plan);
         CoverageCalculation calculation =
                 CoverageCalculator.calculate(plan, allSnapshots, candidateList, readyVersionIds);
+        // 记录计算输入水位（计划修订、有效需求修订、候选与就绪版本数量及规则版本）
         Map<String, Object> watermark = new LinkedHashMap<>();
         watermark.put("planRevisionNo", plan.revisionNo());
         watermark.put(
@@ -346,6 +381,7 @@ public class PlanningApplicationService {
         watermark.put("candidateCount", candidateList.size());
         watermark.put("verifiedChannelVersionCount", readyVersionIds.size());
         watermark.put("rulesVersion", RULES_VERSION);
+        // 保存覆盖批次与结果行，同步持续缺口并记录审计
         CoverageRun run = CoverageRun.completed(
                 workspaceId,
                 plan,
@@ -364,6 +400,7 @@ public class PlanningApplicationService {
         return coverageView(plan, run);
     }
 
+    /** 查询计划最近一次覆盖批次及缺口视图；尚无批次时返回仅含计划与空集合的结果。 */
     @Transactional(readOnly = true)
     public CoverageView latestCoverage(UUID workspaceId, UUID planId, UUID actorId, RequestMetadata request) {
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_READ, request);
@@ -372,6 +409,7 @@ public class PlanningApplicationService {
         return coverageView(plan, run);
     }
 
+    /** 分页查询计划的覆盖批次历史，要求计划查看权限。 */
     @Transactional(readOnly = true)
     public PageResult<CoverageRun> listRuns(
             UUID workspaceId, UUID planId, PageRequest page, UUID actorId, RequestMetadata request) {
@@ -380,6 +418,7 @@ public class PlanningApplicationService {
         return PageResult.fromFetched(planning.listRuns(workspaceId, planId, page.offset(), page.fetchSize()), page);
     }
 
+    /** 分页查询计划的持续缺口，要求缺口查看权限。 */
     @Transactional(readOnly = true)
     public PageResult<Gap> listGaps(
             UUID workspaceId, UUID planId, PageRequest page, UUID actorId, RequestMetadata request) {
@@ -388,6 +427,7 @@ public class PlanningApplicationService {
         return PageResult.fromFetched(planning.listGaps(workspaceId, planId, page.offset(), page.fetchSize()), page);
     }
 
+    /** 依据本次覆盖结果同步持续缺口：必要且仍缺失的需求创建或更新缺口，已补足或不再需要的开放缺口将缺失量归零。 */
     private void synchronizeGaps(
             UUID workspaceId,
             PreparationPlan plan,
@@ -397,11 +437,13 @@ public class PlanningApplicationService {
             OffsetDateTime now) {
         Set<UUID> requiredMissing = new HashSet<>();
         for (CoverageLine line : lines) {
+            // 只处理必要需求且仍存在缺失数量的结果行
             if (!line.required() || line.missingQuantity() == 0) continue;
             requiredMissing.add(line.requirementId());
             Gap existing = planning.findGap(workspaceId, plan.id(), line.requirementId(), plan.audience())
                     .orElse(null);
             if (existing == null) {
+                // 首次出现缺失时创建开放缺口
                 planning.createGap(Gap.createForRun(
                         workspaceId,
                         plan.id(),
@@ -414,6 +456,7 @@ public class PlanningApplicationService {
                         now));
                 continue;
             }
+            // 已存在缺口先加锁再更新，避免与制作单预占或释放并发冲突
             planning.lockGap(workspaceId, existing.id());
             Gap locked = planning.findGap(workspaceId, existing.id())
                     .orElseThrow(() -> new ApplicationExceptions.NotFound("缺口不存在"));
@@ -424,6 +467,7 @@ public class PlanningApplicationService {
                 .collect(java.util.stream.Collectors.toMap(
                         snapshot -> snapshot.requirement().id(), snapshot -> snapshot, (left, right) -> right));
         for (Gap open : planning.listOpenGaps(workspaceId, plan.id())) {
+            // 本次仍缺失的必要需求保持开放，其余开放缺口将缺失量归零以关闭
             if (requiredMissing.contains(open.requirementId())) continue;
             planning.lockGap(workspaceId, open.id());
             Gap locked = planning.findGap(workspaceId, open.id())
@@ -435,7 +479,9 @@ public class PlanningApplicationService {
         }
     }
 
+    /** 组装计划覆盖视图，包含计划、最近批次、需求结果行与缺口列表；批次为空时返回空集合。 */
     private CoverageView coverageView(PreparationPlan plan, CoverageRun run) {
+        // 尚无覆盖批次时返回空结果，避免调用方额外判空
         if (run == null) return new CoverageView(plan, null, List.of(), List.of());
         return new CoverageView(
                 plan,
@@ -444,6 +490,7 @@ public class PlanningApplicationService {
                 planning.listGaps(plan.workspaceId(), plan.id(), 0, 100));
     }
 
+    /** 因需求变更生成计划新修订，刷新更新人与更新时间并递增修订号。 */
     private PreparationPlan revisePlanForRequirement(PreparationPlan plan, UUID actorId, OffsetDateTime now) {
         return plan.revise(
                 plan.title(),
@@ -460,12 +507,14 @@ public class PlanningApplicationService {
                 now);
     }
 
+    /** 校验计划处于可修改需求的状态，已结束或已取消时抛出冲突。 */
     private void requireMutablePlan(PreparationPlan plan) {
         if (plan.status() == PlanStatus.ENDED || plan.status() == PlanStatus.CANCELLED) {
             throw new ApplicationExceptions.Conflict("已结束或已取消的计划不能修改需求");
         }
     }
 
+    /** 校验需求截止时间非空且不晚于计划使用开始时间，统一转换为 UTC 比较。 */
     private void ensureDeadlineWithinPlan(PreparationPlan plan, OffsetDateTime deadlineAt) {
         if (deadlineAt == null) throw new ApplicationExceptions.BadRequest("需求截止时间不能为空");
         OffsetDateTime utc = deadlineAt.withOffsetSameInstant(java.time.ZoneOffset.UTC);
@@ -474,6 +523,7 @@ public class PlanningApplicationService {
         }
     }
 
+    /** 校验指定用户为本空间激活成员，否则抛出参数错误。 */
     private void requireActiveMember(UUID workspaceId, UUID userId, String label) {
         boolean active = workspaces
                 .findMembership(workspaceId, userId)
@@ -482,14 +532,17 @@ public class PlanningApplicationService {
         if (!active) throw new ApplicationExceptions.BadRequest(label + "必须是本空间有效成员");
     }
 
+    /** 按工作空间与计划标识读取计划，不存在时抛出未找到异常。 */
     private PreparationPlan requirePlan(UUID workspaceId, UUID planId) {
         return planning.findPlan(workspaceId, planId).orElseThrow(() -> new ApplicationExceptions.NotFound("计划不存在"));
     }
 
+    /** 乐观锁版本校验，版本不一致时抛出冲突异常提示刷新重试。 */
     private void requireVersion(long actual, long expected, String label) {
         if (actual != expected) throw new ApplicationExceptions.Conflict(label + "已被修改，请刷新后重试");
     }
 
+    /** 比较幂等重放的计划配置是否与已有计划完全一致。 */
     private boolean samePlanRequest(PreparationPlan existing, PreparationPlan requested) {
         return existing.title().equals(requested.title())
                 && existing.purpose().equals(requested.purpose())
@@ -503,6 +556,7 @@ public class PlanningApplicationService {
                 && existing.ownerId().equals(requested.ownerId());
     }
 
+    /** 比较幂等重放的需求修订内容是否与已有修订一致。 */
     private boolean sameRequirementRevision(RequirementRevision existing, RequirementRevision requested) {
         return existing.title().equals(requested.title())
                 && existing.typeCode().equals(requested.typeCode())

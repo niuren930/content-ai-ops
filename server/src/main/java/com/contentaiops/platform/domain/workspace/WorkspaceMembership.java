@@ -26,7 +26,9 @@ public record WorkspaceMembership(
         Set<String> audienceGroups,
         long lockVersion) {
 
+    /** 复制角色集合为不可变集合、规范化受众组，并校验至少分配一个角色、状态非空且并发版本非负。 */
     public WorkspaceMembership {
+        // 复制角色集合并规范化受众组，随后校验角色非空与并发版本非负
         roles = Set.copyOf(roles);
         audienceGroups = normalizeAudiences(audienceGroups);
         if (roles.isEmpty() || lockVersion < 0) {
@@ -63,11 +65,15 @@ public record WorkspaceMembership(
         return roles.stream().sorted().findFirst().orElseThrow();
     }
 
+    /** 判断有效成员是否通过任一已分配角色拥有指定权限。 */
     public boolean allows(WorkspacePermission permission) {
+        // 停用成员不具备任何权限；有效成员需至少有一个角色授予该权限
         return isActive() && roles.stream().anyMatch(role -> role.allows(permission));
     }
 
+    /** 判断成员是否拥有管理成员权限，即具备工作空间管理员能力。 */
     public boolean isAdministrator() {
+        // 管理员能力由成员管理权限推导，不依赖固定角色名称
         return allows(WorkspacePermission.WORKSPACE_MANAGE_MEMBERS);
     }
 
@@ -78,23 +84,29 @@ public record WorkspaceMembership(
 
     /** 只有当成员被显式分配到发布受众时才允许领取该受众内容。 */
     public boolean belongsToAudience(String audience) {
+        // 受众匹配前去除首尾空白，只有显式分配才返回 true
         return audience != null && audienceGroups.contains(audience.trim());
     }
 
+    /** 规范化成员受众组：空值返回空集合，最多 100 项，单项去空白后非空、不超过 160 字符且不能含逗号。 */
     private static Set<String> normalizeAudiences(Set<String> values) {
         if (values == null) return Set.of();
+        // 限制受众组数量
         if (values.size() > 100) throw new IllegalArgumentException("成员受众组最多 100 项");
         return values.stream()
                 .map(value -> value == null ? "" : value.trim())
                 .map(value -> {
+                    // 受众组标识不能为空且长度受限
                     if (value.isEmpty() || value.length() > 160) {
                         throw new IllegalArgumentException("受众组不能为空且不能超过 160 个字符");
                     }
+                    // 逗号会破坏持久化分隔格式，禁止出现在受众组标识中
                     if (value.contains(",")) {
                         throw new IllegalArgumentException("受众组标识不能包含逗号");
                     }
                     return value;
                 })
+                // 去除首尾空白并收集为不可变集合
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 }

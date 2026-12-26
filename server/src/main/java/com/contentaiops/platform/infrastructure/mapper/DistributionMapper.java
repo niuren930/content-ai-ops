@@ -12,6 +12,7 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface DistributionMapper {
+    /** 按工作空间与发布清单 ID 查询发布清单。 */
     @Select(
             """
             SELECT * FROM content_release
@@ -19,6 +20,7 @@ public interface DistributionMapper {
             """)
     DistributionRows.ReleaseRow findRelease(@Param("workspaceId") UUID workspaceId, @Param("releaseId") UUID releaseId);
 
+    /** 按工作空间与发布清单 ID 获取行级更新锁（FOR UPDATE），返回文本 ID，不存在时返回 null。 */
     @Select(
             """
             SELECT id::text FROM content_release
@@ -27,6 +29,7 @@ public interface DistributionMapper {
             """)
     String lockRelease(@Param("workspaceId") UUID workspaceId, @Param("releaseId") UUID releaseId);
 
+    /** 按工作空间、创建人与幂等请求键查询发布清单。 */
     @Select(
             """
             SELECT * FROM content_release
@@ -37,6 +40,7 @@ public interface DistributionMapper {
             @Param("actorId") UUID actorId,
             @Param("requestKey") UUID requestKey);
 
+    /** 按工作空间与可选状态分页查询发布清单，使用更新时间与 ID 排序。 */
     @Select(
             """
             <script>
@@ -53,6 +57,7 @@ public interface DistributionMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 分页查询受众在当前时间窗口可用的 OPEN 发布清单，依据当前修订的开闭时间过滤。 */
     @Select(
             """
             SELECT release.* FROM content_release release
@@ -75,6 +80,7 @@ public interface DistributionMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 查询计划下全部未作废（非 INVALIDATED）的发布清单。 */
     @Select(
             """
             SELECT * FROM content_release
@@ -85,6 +91,7 @@ public interface DistributionMapper {
     List<DistributionRows.ReleaseRow> listReleasesByPlan(
             @Param("workspaceId") UUID workspaceId, @Param("planId") UUID planId);
 
+    /** 查询包含指定资产版本的未作废发布清单，关联当前修订的清单项并去重。 */
     @Select(
             """
             SELECT DISTINCT release.* FROM content_release release
@@ -103,6 +110,7 @@ public interface DistributionMapper {
     List<DistributionRows.ReleaseRow> listReleasesContainingVersion(
             @Param("workspaceId") UUID workspaceId, @Param("versionId") UUID versionId);
 
+    /** 插入发布清单主表记录。 */
     @Insert(
             """
             INSERT INTO content_release
@@ -114,6 +122,7 @@ public interface DistributionMapper {
             """)
     int insertRelease(DistributionRows.ReleaseRow row);
 
+    /** 以乐观锁更新发布清单状态与当前修订号；WHERE 使用 lockVersion - 1 匹配旧版本。 */
     @Update(
             """
             UPDATE content_release
@@ -123,6 +132,7 @@ public interface DistributionMapper {
             """)
     int updateRelease(DistributionRows.ReleaseRow row);
 
+    /** 按工作空间、发布清单与修订号查询发布清单修订。 */
     @Select(
             """
             SELECT * FROM release_revision
@@ -134,6 +144,7 @@ public interface DistributionMapper {
             @Param("releaseId") UUID releaseId,
             @Param("revisionNo") int revisionNo);
 
+    /** 插入不可变发布清单修订。 */
     @Insert(
             """
             INSERT INTO release_revision
@@ -146,6 +157,7 @@ public interface DistributionMapper {
             """)
     int insertRevision(DistributionRows.ReleaseRevisionRow row);
 
+    /** 插入发布清单修订的资产版本内容项。 */
     @Insert(
             """
             INSERT INTO release_item
@@ -157,6 +169,7 @@ public interface DistributionMapper {
             """)
     int insertItem(DistributionRows.ReleaseItemRow row);
 
+    /** 按工作空间、发布修订与内容项 ID 查询清单项。 */
     @Select(
             """
             SELECT * FROM release_item
@@ -168,6 +181,7 @@ public interface DistributionMapper {
             @Param("releaseRevisionId") UUID releaseRevisionId,
             @Param("releaseItemId") UUID releaseItemId);
 
+    /** 按创建时间与 ID 升序查询发布修订的全部内容项。 */
     @Select(
             """
             SELECT * FROM release_item
@@ -177,6 +191,7 @@ public interface DistributionMapper {
     List<DistributionRows.ReleaseItemRow> listItems(
             @Param("workspaceId") UUID workspaceId, @Param("releaseRevisionId") UUID releaseRevisionId);
 
+    /** 按工作空间、核验人与幂等请求键查询渠道回执。 */
     @Select(
             """
             SELECT * FROM channel_receipt
@@ -188,6 +203,7 @@ public interface DistributionMapper {
             @Param("verifierId") UUID verifierId,
             @Param("requestKey") UUID requestKey);
 
+    /** 插入人工渠道回执记录。 */
     @Insert(
             """
             INSERT INTO channel_receipt
@@ -201,6 +217,7 @@ public interface DistributionMapper {
             """)
     int insertReceipt(DistributionRows.ChannelReceiptRow row);
 
+    /** 按创建时间与 ID 倒序查询发布修订的渠道回执。 */
     @Select(
             """
             SELECT * FROM channel_receipt
@@ -213,6 +230,7 @@ public interface DistributionMapper {
             @Param("releaseId") UUID releaseId,
             @Param("releaseRevisionId") UUID releaseRevisionId);
 
+    /** 按工作空间与领取记录 ID 查询领取记录。 */
     @Select(
             """
             SELECT * FROM content_claim
@@ -220,6 +238,7 @@ public interface DistributionMapper {
             """)
     DistributionRows.ClaimRow findClaim(@Param("workspaceId") UUID workspaceId, @Param("claimId") UUID claimId);
 
+    /** 按工作空间、领取人与幂等请求键查询领取记录。 */
     @Select(
             """
             SELECT * FROM content_claim
@@ -231,6 +250,7 @@ public interface DistributionMapper {
             @Param("consumerId") UUID consumerId,
             @Param("requestKey") UUID requestKey);
 
+    /** 按工作空间分页查询领取记录，可按领取人与发布清单过滤，按领取时间与 ID 排序。 */
     @Select(
             """
             <script>
@@ -249,6 +269,7 @@ public interface DistributionMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 插入受控领取记录。 */
     @Insert(
             """
             INSERT INTO content_claim
@@ -262,6 +283,7 @@ public interface DistributionMapper {
             """)
     int insertClaim(DistributionRows.ClaimRow row);
 
+    /** 以乐观锁更新领取状态与失效信息；WHERE 使用 lockVersion - 1 匹配旧版本。 */
     @Update(
             """
             UPDATE content_claim
@@ -271,6 +293,7 @@ public interface DistributionMapper {
             """)
     int updateClaim(DistributionRows.ClaimRow row);
 
+    /** 将发布清单下全部 ACTIVE 领取记录批量置为 INVALIDATED 并递增版本号。 */
     @Update(
             """
             UPDATE content_claim
@@ -284,6 +307,7 @@ public interface DistributionMapper {
             @Param("reason") String reason,
             @Param("now") OffsetDateTime now);
 
+    /** 追加领取访问证据事件。 */
     @Insert(
             """
             INSERT INTO claim_access_event
@@ -293,6 +317,7 @@ public interface DistributionMapper {
             """)
     int insertClaimEvent(DistributionRows.ClaimAccessEventRow row);
 
+    /** 按发生时间与 ID 倒序分页查询领取访问事件。 */
     @Select(
             """
             SELECT * FROM claim_access_event
@@ -306,6 +331,7 @@ public interface DistributionMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 按工作空间与处置 ID 查询外部副本处置记录。 */
     @Select(
             """
             SELECT * FROM external_copy_disposition
@@ -314,6 +340,7 @@ public interface DistributionMapper {
     DistributionRows.ExternalCopyDispositionRow findDisposition(
             @Param("workspaceId") UUID workspaceId, @Param("dispositionId") UUID dispositionId);
 
+    /** 幂等插入外部副本处置记录，依赖唯一键冲突时忽略写入。 */
     @Insert(
             """
             INSERT INTO external_copy_disposition
@@ -327,6 +354,7 @@ public interface DistributionMapper {
             """)
     int insertDisposition(DistributionRows.ExternalCopyDispositionRow row);
 
+    /** 按记录时间与 ID 倒序分页查询发布清单的外部副本处置记录。 */
     @Select(
             """
             SELECT * FROM external_copy_disposition
@@ -340,6 +368,7 @@ public interface DistributionMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 以乐观锁更新外部副本处置状态与解决信息；WHERE 使用 lockVersion - 1 匹配旧版本。 */
     @Update(
             """
             UPDATE external_copy_disposition

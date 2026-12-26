@@ -34,6 +34,7 @@ public class OutboxEventRepositoryImpl implements OutboxEventRepository {
         entity.setAttempts(event.attempts());
         entity.setAvailableAt(event.availableAt());
         entity.setCreatedAt(event.createdAt());
+        // 事件载荷以 JSON 文本写入，SQL 中通过 CAST 转为 JSONB
         mapper.insertEvent(entity);
     }
 

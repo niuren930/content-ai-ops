@@ -13,6 +13,7 @@ public record WorkOrderEvent(
         String detail,
         OffsetDateTime createdAt) {
 
+    /** 创建制作单时间线事件：记录操作人、事件类型与说明，说明为空时置空串并限制最长 1000 字符。 */
     public static WorkOrderEvent create(
             UUID workspaceId,
             UUID workOrderId,

@@ -11,6 +11,7 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface FeedbackMapper {
+    /** 按工作空间与反馈 ID 查询反馈记录，防止跨租户读取。 */
     @Select(
             """
             SELECT * FROM feedback
@@ -18,6 +19,7 @@ public interface FeedbackMapper {
             """)
     FeedbackRows.FeedbackRow find(@Param("workspaceId") UUID workspaceId, @Param("feedbackId") UUID feedbackId);
 
+    /** 按工作空间、反馈人与幂等请求键查询反馈，用于请求重放。 */
     @Select(
             """
             SELECT * FROM feedback
@@ -29,6 +31,7 @@ public interface FeedbackMapper {
             @Param("reporterId") UUID reporterId,
             @Param("requestKey") UUID requestKey);
 
+    /** 按工作空间分页查询反馈，可按反馈人和状态过滤，结果按更新时间倒序、ID 升序排列。 */
     @Select(
             """
             <script>
@@ -47,6 +50,7 @@ public interface FeedbackMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 新增反馈记录及其状态、幂等请求键与乐观锁版本号。 */
     @Insert(
             """
             INSERT INTO feedback
@@ -60,6 +64,7 @@ public interface FeedbackMapper {
             """)
     int insert(FeedbackRows.FeedbackRow row);
 
+    /** 以乐观锁更新反馈状态、处置结果与关闭时间；WHERE 使用 lockVersion - 1 匹配旧版本。 */
     @Update(
             """
             UPDATE feedback
@@ -69,6 +74,7 @@ public interface FeedbackMapper {
             """)
     int update(FeedbackRows.FeedbackRow row);
 
+    /** 追加反馈关联的后续行动记录。 */
     @Insert(
             """
             INSERT INTO feedback_action
@@ -80,6 +86,7 @@ public interface FeedbackMapper {
             """)
     int insertAction(FeedbackRows.FeedbackActionRow row);
 
+    /** 按创建时间与 ID 升序查询反馈的全部后续行动。 */
     @Select(
             """
             SELECT * FROM feedback_action
@@ -89,6 +96,7 @@ public interface FeedbackMapper {
     List<FeedbackRows.FeedbackActionRow> listActions(
             @Param("workspaceId") UUID workspaceId, @Param("feedbackId") UUID feedbackId);
 
+    /** 追加反馈时间线事件。 */
     @Insert(
             """
             INSERT INTO feedback_event
@@ -98,6 +106,7 @@ public interface FeedbackMapper {
             """)
     int appendEvent(FeedbackRows.FeedbackEventRow row);
 
+    /** 按创建时间与 ID 升序查询反馈的全部时间线事件。 */
     @Select(
             """
             SELECT * FROM feedback_event

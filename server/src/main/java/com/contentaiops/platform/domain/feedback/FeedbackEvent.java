@@ -15,6 +15,7 @@ public record FeedbackEvent(
         String detail,
         OffsetDateTime createdAt) {
 
+    /** 校验必填标识与事件类型，清理事件说明并限制长度，将事件时间统一为 UTC。 */
     public FeedbackEvent {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(workspaceId, "workspaceId");
@@ -29,6 +30,7 @@ public record FeedbackEvent(
         createdAt = createdAt.withOffsetSameInstant(ZoneOffset.UTC);
     }
 
+    /** 追加一条反馈时间线事件，记录操作人、事件类型、说明与发生时刻。 */
     public static FeedbackEvent create(
             UUID workspaceId,
             UUID feedbackId,
@@ -36,6 +38,7 @@ public record FeedbackEvent(
             FeedbackEventType eventType,
             String detail,
             OffsetDateTime now) {
+        // 时间线只追加事件轨迹，不修改反馈主记录
         return new FeedbackEvent(UUID.randomUUID(), workspaceId, feedbackId, actorId, eventType, detail, now);
     }
 }

@@ -184,15 +184,18 @@ public class ImportApplicationService {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.fileTooLarge(filePolicy.maxFileSizeBytes()));
         }
         byte[] content = readAll(input);
+        // 重新按服务端策略限制 CSV 实际大小与空文件，避免仅信任客户端声明。
         if (content.length > filePolicy.maxFileSizeBytes()) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.fileTooLarge(filePolicy.maxFileSizeBytes()));
         }
         if (content.length == 0) {
             throw new ApplicationExceptions.BadRequest("CSV 文件内容不能为空");
         }
+        // 先做结构化解析与字段映射，再读取批次文件与候选资产生成预览。
         ImportCsvParser.ParsedCsv parsed = parser.parse(content, importPolicy.maxRows());
         Map<String, String> mapping = planner.resolveMapping(parsed.headers(), requestedMapping);
         ZoneId zone = resolveZone(context.workspaceId());
+        // 受派范围成员只能匹配本人上传的批次文件，候选资产也限定为本人可写范围。
         UUID createdByFilter = ContentScope.restrictedActor(context);
         List<UploadJob> batchJobs = uploadJobs.listByBatch(context.workspaceId(), batchId, createdByFilter);
         UUID ownerFilter = ContentScope.restrictedWriter(context);
@@ -236,6 +239,7 @@ public class ImportApplicationService {
                 parsed.records().size(),
                 actorId,
                 now);
+        // 预览阶段只读：逐行计算文件匹配、缺失项、重复候选和建议，不写入资产或版本。
         List<ImportRow> rows = planner.planRows(
                 context.workspaceId(),
                 job.id(),
@@ -293,6 +297,7 @@ public class ImportApplicationService {
             UUID actorId,
             RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        // 锁定导入任务行串行化并发确认；受派范围成员只能确认本人创建的导入任务。
         ImportJob job = importJobs
                 .lockById(context.workspaceId(), importJobId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.IMPORT_JOB_NOT_FOUND));
@@ -305,11 +310,13 @@ public class ImportApplicationService {
         for (ImportRow row : rows) {
             resolvedByRow.put(row.rowNo(), resolve(row, decisionsByRow.get(row.rowNo())));
         }
+        // 已确认任务按首次选择做幂等比对：一致返回首次结果，不一致返回冲突。
         if (job.status() == ImportJobStatus.CONFIRMED) {
             verifyConfirmedSelection(rows, resolvedByRow);
             return new ImportJobDetail(job, rows);
         }
         OffsetDateTime now = OffsetDateTime.now(clock);
+        // 只要存在实际写入行，就在开始写入前校验 ASSET_WRITE，避免中途失败触发整批回滚。
         boolean needsAssetWrite = rows.stream().anyMatch(row -> {
             ResolvedDecision resolved = resolvedByRow.get(row.rowNo());
             return resolved.action() != null
@@ -322,14 +329,17 @@ public class ImportApplicationService {
         Map<UUID, UploadJob> lockedJobs = lockUploadJobs(context, rows, resolvedByRow);
         UUID restrictedActor = ContentScope.restrictedActor(context);
         UUID restrictedWriter = ContentScope.restrictedWriter(context);
+        // 第一阶段只做逐行目标与权限预校验，把可预期的业务失败收敛为行级结果。
         List<RowOutcome> outcomes = new ArrayList<>();
         for (ImportRow row : rows) {
             outcomes.add(planOutcome(
                     context, row, resolvedByRow.get(row.rowNo()), lockedJobs, restrictedActor, restrictedWriter));
         }
+        // 第二阶段按行序执行写入；内层服务出现并发冲突时整个事务回滚，任务保持待确认可重试。
         for (RowOutcome outcome : outcomes) {
             executeOutcome(context, outcome, actorId, request);
         }
+        // 第三阶段回填逐行结果并同步匹配上传任务状态，最后以汇总对账锁定导入任务。
         for (RowOutcome outcome : outcomes) {
             outcome.row.finish(
                     outcome.chosenAction,

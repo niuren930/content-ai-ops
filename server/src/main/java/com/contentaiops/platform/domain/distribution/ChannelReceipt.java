@@ -23,6 +23,7 @@ public record ChannelReceipt(
         UUID requestKey,
         OffsetDateTime createdAt) {
 
+    /** 校验回执标识、目标身份、证据与核验人，限制可选文本长度并将核验和创建时间统一为 UTC。 */
     public ChannelReceipt {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(workspaceId, "workspaceId");
@@ -41,6 +42,7 @@ public record ChannelReceipt(
         createdAt = utc(createdAt, "创建时间");
     }
 
+    /** 创建一条渠道回执并固定核验结论、核验人与证据；核验时间与创建时间均取传入的当前时刻。 */
     public static ChannelReceipt create(
             UUID workspaceId,
             UUID releaseId,
@@ -55,6 +57,7 @@ public record ChannelReceipt(
             String note,
             UUID requestKey,
             OffsetDateTime now) {
+        // 回执登记即固定核验结论，核验时间与创建时间相同
         return new ChannelReceipt(
                 UUID.randomUUID(),
                 workspaceId,
@@ -73,18 +76,21 @@ public record ChannelReceipt(
                 now);
     }
 
+    /** 校验必填文本：规范化后不能为空且不超过最大长度。 */
     private static String required(String value, int max, String label) {
         String normalized = optional(value, max, label);
         if (normalized.isEmpty()) throw new IllegalArgumentException(label + "不能为空");
         return normalized;
     }
 
+    /** 规范化可选文本：空值转为空串，去除首尾空白并限制最大长度。 */
     private static String optional(String value, int max, String label) {
         String normalized = value == null ? "" : value.trim();
         if (normalized.length() > max) throw new IllegalArgumentException(label + "不能超过 " + max + " 个字符");
         return normalized;
     }
 
+    /** 校验时间非空并转换为 UTC 偏移。 */
     private static OffsetDateTime utc(OffsetDateTime value, String label) {
         if (value == null) throw new IllegalArgumentException(label + "不能为空");
         return value.withOffsetSameInstant(ZoneOffset.UTC);

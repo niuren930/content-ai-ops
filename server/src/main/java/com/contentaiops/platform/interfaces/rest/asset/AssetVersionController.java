@@ -15,6 +15,7 @@ import org.springframework.http.*;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+/** 资产版本 HTTP 适配器，负责版本查询、送审、审核、许可核验、发布、撤回与下载的协议转换。 */
 @RestController
 @RequestMapping("/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions")
 @Validated
@@ -22,11 +23,13 @@ public class AssetVersionController {
     private final AssetVersionApplicationService versions;
     private final CurrentUser user;
 
+    /** 创建版本接口适配器并注入版本用例与当前用户端口。 */
     public AssetVersionController(AssetVersionApplicationService versions, CurrentUser user) {
         this.versions = versions;
         this.user = user;
     }
 
+    /** 分页查询指定资产的版本列表。 */
     @GetMapping
     public ApiResponse<PageResponse<AssetVersionResponse>> list(
             @PathVariable UUID workspaceId,
@@ -43,6 +46,7 @@ public class AssetVersionController {
                 AssetVersionResponse::from));
     }
 
+    /** 创建资产版本，要求通过 Idempotency-Key 请求头提供幂等键。 */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<AssetVersionResponse> create(
@@ -50,6 +54,7 @@ public class AssetVersionController {
             @PathVariable UUID assetId,
             @RequestHeader("Idempotency-Key") UUID requestKey,
             @Valid @RequestBody VersionRequests.Create body) {
+        // 将幂等键与请求体转换为版本创建用例参数
         return result(versions.create(
                 workspaceId,
                 assetId,
@@ -60,6 +65,7 @@ public class AssetVersionController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 分页查询可指派的审核人候选列表。 */
     @GetMapping("/reviewers")
     public ApiResponse<PageResponse<com.contentaiops.platform.domain.workspace.UserReviewer>> reviewers(
             @PathVariable UUID workspaceId,
@@ -76,6 +82,7 @@ public class AssetVersionController {
                 value -> value));
     }
 
+    /** 将指定版本送交审核人。 */
     @PostMapping("/{versionId}/submit")
     public ApiResponse<AssetVersionResponse> submit(
             @PathVariable UUID workspaceId,
@@ -92,6 +99,7 @@ public class AssetVersionController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 审核人提交版本审核结果（通过或要求修改）。 */
     @PostMapping("/{versionId}/review")
     public ApiResponse<AssetVersionResponse> review(
             @PathVariable UUID workspaceId,
@@ -110,6 +118,7 @@ public class AssetVersionController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 核验或撤销指定版本的许可状态。 */
     @PostMapping("/{versionId}/license")
     public ApiResponse<AssetVersionResponse> license(
             @PathVariable UUID workspaceId,
@@ -127,6 +136,7 @@ public class AssetVersionController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 发布指定版本并设为资产当前版本。 */
     @PostMapping("/{versionId}/publish")
     public ApiResponse<AssetVersionResponse> publish(
             @PathVariable UUID workspaceId,
@@ -143,6 +153,7 @@ public class AssetVersionController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 撤回指定版本并记录撤回原因。 */
     @PostMapping("/{versionId}/withdraw")
     public ApiResponse<AssetVersionResponse> withdraw(
             @PathVariable UUID workspaceId,
@@ -159,6 +170,7 @@ public class AssetVersionController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 分页查询指定版本的处理决定记录。 */
     @GetMapping("/{versionId}/decisions")
     public ApiResponse<PageResponse<VersionDecision>> decisions(
             @PathVariable UUID workspaceId,
@@ -177,6 +189,7 @@ public class AssetVersionController {
                 value -> value));
     }
 
+    /** 以附件形式下载版本关联文件，并设置安全的响应头。 */
     @GetMapping("/{versionId}/files/{fileId}/content")
     public ResponseEntity<InputStreamResource> download(
             @PathVariable UUID workspaceId,
@@ -188,6 +201,7 @@ public class AssetVersionController {
         var headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType(downloaded.file().mimeType()));
         headers.setContentLength(downloaded.file().sizeBytes());
+        // 强制以附件下载并按 UTF-8 编码原始文件名，同时禁止浏览器 MIME 嗅探
         headers.setContentDisposition(ContentDisposition.attachment()
                 .filename(downloaded.file().originalName(), StandardCharsets.UTF_8)
                 .build());
@@ -195,6 +209,7 @@ public class AssetVersionController {
         return new ResponseEntity<>(new InputStreamResource(downloaded.content()), headers, HttpStatus.OK);
     }
 
+    /** 将领域版本对象包装为统一成功响应。 */
     private ApiResponse<AssetVersionResponse> result(com.contentaiops.platform.domain.asset.AssetVersion version) {
         return ApiResponse.success(AssetVersionResponse.from(version));
     }

@@ -60,11 +60,13 @@ public class WorkspaceApplicationService {
     /** 创建工作空间，并把创建者登记为 OWNER。 */
     @Transactional
     public Workspace create(String name, String timezone, UUID actorId, RequestMetadata request) {
+        // 校验时区是否为有效 IANA 时区，非法时返回 400
         try {
             java.time.ZoneId.of(timezone.trim());
         } catch (java.time.DateTimeException exception) {
             throw new ApplicationExceptions.BadRequest("工作空间时区必须是有效的 IANA 时区");
         }
+        // 创建空间的同时由仓储建立创建者的 OWNER 成员关系
         Workspace workspace = workspaces.create(name.trim(), timezone.trim(), actorId);
         audit.recordSuccess(
                 AuditContext.actor(workspace.id(), actorId, request),
@@ -96,20 +98,25 @@ public class WorkspaceApplicationService {
         return addMember(workspaceId, username, role == null ? Set.of() : Set.of(role), actorId, request);
     }
 
+    /** 以多角色方式添加已有用户为成员，校验操作权限、角色合法性与重复成员关系。 */
     @Transactional
     public WorkspaceMembership addMember(
             UUID workspaceId, String username, Set<String> roles, UUID actorId, RequestMetadata request) {
         WorkspaceContext context =
                 access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
         Set<WorkspaceRole> assignedRoles = parseRoles(roles);
+        // OWNER 只能由创建工作空间产生，禁止通过成员管理显式分配
         if (assignedRoles.contains(WorkspaceRole.OWNER)) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE);
         }
+        // 锁定空间成员变更并在锁内复查权限，防止并发配置覆盖
         workspaces.lockMembershipChanges(workspaceId);
         access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
 
+        // 按规范化用户名查找已有用户，用户名不存在返回 404
         UserAccount user = users.findByUsername(username.trim().toLowerCase(Locale.ROOT))
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.USER_NOT_FOUND));
+        // 已是成员时返回 409 冲突
         if (workspaces.findMembership(context.workspaceId(), user.id()).isPresent()) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.USER_ALREADY_WORKSPACE_MEMBER);
         }
@@ -149,6 +156,7 @@ public class WorkspaceApplicationService {
             long expectedVersion,
             UUID actorId,
             RequestMetadata request) {
+        // 权限校验后锁定空间成员变更，并在锁内复查权限与成员当前版本
         access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
         workspaces.lockMembershipChanges(workspaceId);
         WorkspaceContext context =
@@ -156,10 +164,12 @@ public class WorkspaceApplicationService {
         WorkspaceMembership current = workspaces
                 .findMembership(workspaceId, userId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
+        // 乐观锁版本不一致时返回 409，提示重新读取
         if (current.lockVersion() != expectedVersion) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
         }
         Set<WorkspaceRole> assignedRoles = parseRoles(roles);
+        // 不允许通过更新操作授予或移除 OWNER 身份
         if (assignedRoles.contains(WorkspaceRole.OWNER) != current.roles().contains(WorkspaceRole.OWNER)) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.OWNER_ROLE_IMMUTABLE);
         }
@@ -177,6 +187,7 @@ public class WorkspaceApplicationService {
                 assignedRoles,
                 targetStatus,
                 expectedVersion);
+        // 若本次变更会使当前管理员失去管理身份，则必须仍存在其他有效管理员
         if (current.isAdministrator()
                 && !proposed.isAdministrator()
                 && workspaces.countOtherActiveAdministrators(workspaceId, userId) == 0) {
@@ -201,6 +212,7 @@ public class WorkspaceApplicationService {
             long expectedVersion,
             UUID actorId,
             RequestMetadata request) {
+        // 权限校验后锁定成员变更并复查权限，避免并发覆盖受众组配置
         access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
         workspaces.lockMembershipChanges(workspaceId);
         WorkspaceContext context =
@@ -208,9 +220,11 @@ public class WorkspaceApplicationService {
         WorkspaceMembership current = workspaces
                 .findMembership(workspaceId, userId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
+        // 使用乐观锁版本号校验，冲突时提示刷新
         if (current.lockVersion() != expectedVersion) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
         }
+        // 受众组去空白并转为不可变集合，空值视为清空所有受众组
         Set<String> normalized = audiences == null
                 ? Set.of()
                 : audiences.stream().map(String::trim).collect(Collectors.toUnmodifiableSet());
@@ -223,6 +237,7 @@ public class WorkspaceApplicationService {
         return saved;
     }
 
+    /** 将角色字符串集合解析为合法角色枚举集合，空集合或非法角色返回 400。 */
     private Set<WorkspaceRole> parseRoles(Set<String> roles) {
         if (roles == null || roles.isEmpty()) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE);
@@ -236,6 +251,7 @@ public class WorkspaceApplicationService {
     /** 分页查询工作空间审计事件。 */
     @Transactional(readOnly = true)
     public PageResult<AuditEvent> audit(UUID workspaceId, PageRequest page, UUID actorId, RequestMetadata request) {
+        // 仅具备审计查看权限的成员可读取工作空间审计事件
         WorkspaceContext context =
                 access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_VIEW_AUDIT, request);
         return PageResult.fromFetched(

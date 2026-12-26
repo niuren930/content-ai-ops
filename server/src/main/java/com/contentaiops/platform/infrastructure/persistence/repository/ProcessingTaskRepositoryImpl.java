@@ -39,6 +39,7 @@ public class ProcessingTaskRepositoryImpl implements ProcessingTaskRepository {
         entity.setCreatedAt(task.createdAt());
         entity.setUpdatedAt(task.updatedAt());
         int inserted = mapper.insertIgnoreConflict(entity);
+        // 唯一键冲突说明任务已存在，若处于终态失败则重置为待重试
         if (inserted == 0) {
             mapper.resetFailedForRetry(
                     task.workspaceId(),
@@ -47,6 +48,7 @@ public class ProcessingTaskRepositoryImpl implements ProcessingTaskRepository {
                     task.maxAttempts(),
                     task.createdAt());
         }
+        // 回查数据库中的最终任务状态并返回
         ProcessingTaskEntity persisted = mapper.selectOne(
                 task.workspaceId(), task.fileObjectId(), task.taskType().name());
         if (persisted == null) {

@@ -27,15 +27,18 @@ import org.springframework.stereotype.Repository;
 public class DistributionRepositoryImpl implements DistributionRepository {
     private final DistributionMapper mapper;
 
+    /** 创建发布分发仓储并注入 Mapper。 */
     public DistributionRepositoryImpl(DistributionMapper mapper) {
         this.mapper = mapper;
     }
 
+    /** 按工作空间与发布清单 ID 查询发布清单。 */
     @Override
     public Optional<Release> findRelease(UUID workspaceId, UUID releaseId) {
         return Optional.ofNullable(mapper.findRelease(workspaceId, releaseId)).map(this::release);
     }
 
+    /** 锁定发布清单行，不存在时抛出未找到异常。 */
     @Override
     public void lockRelease(UUID workspaceId, UUID releaseId) {
         if (mapper.lockRelease(workspaceId, releaseId) == null) {
@@ -43,12 +46,14 @@ public class DistributionRepositoryImpl implements DistributionRepository {
         }
     }
 
+    /** 按工作空间、创建人与幂等请求键查询发布清单。 */
     @Override
     public Optional<Release> findReleaseByRequest(UUID workspaceId, UUID actorId, UUID requestKey) {
         return Optional.ofNullable(mapper.findReleaseByRequest(workspaceId, actorId, requestKey))
                 .map(this::release);
     }
 
+    /** 按可选状态分页查询发布清单。 */
     @Override
     public List<Release> listReleases(UUID workspaceId, ReleaseStatus status, long offset, int limit) {
         return mapper.listReleases(workspaceId, status == null ? null : status.name(), offset, limit).stream()
@@ -56,6 +61,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 .toList();
     }
 
+    /** 分页查询受众在指定时间可用的 OPEN 发布清单。 */
     @Override
     public List<Release> listAvailableReleases(
             UUID workspaceId, String audience, OffsetDateTime now, long offset, int limit) {
@@ -64,6 +70,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 .toList();
     }
 
+    /** 查询计划下全部未作废的发布清单。 */
     @Override
     public List<Release> listReleasesByPlan(UUID workspaceId, UUID planId) {
         return mapper.listReleasesByPlan(workspaceId, planId).stream()
@@ -71,6 +78,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 .toList();
     }
 
+    /** 查询包含指定资产版本的未作废发布清单。 */
     @Override
     public List<Release> listReleasesContainingVersion(UUID workspaceId, UUID versionId) {
         return mapper.listReleasesContainingVersion(workspaceId, versionId).stream()
@@ -78,43 +86,52 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 .toList();
     }
 
+    /** 写入新的发布清单。 */
     @Override
     public void createRelease(Release release) {
         mapper.insertRelease(releaseRow(release));
     }
 
+    /** 以乐观锁更新发布清单，影响行数不为 1 时抛出并发冲突异常。 */
     @Override
     public Release updateRelease(Release release) {
+        // 乐观锁不匹配或记录不存在时抛出并发冲突
         if (mapper.updateRelease(releaseRow(release)) != 1) {
             throw new ApplicationExceptions.Conflict("发布清单已被其他请求修改，请刷新后重试");
         }
         return release;
     }
 
+    /** 按发布清单与修订号查询发布修订。 */
     @Override
     public Optional<ReleaseRevision> findRevision(UUID workspaceId, UUID releaseId, int revisionNo) {
         return Optional.ofNullable(mapper.findRevision(workspaceId, releaseId, revisionNo))
                 .map(this::revision);
     }
 
+    /** 写入新的发布清单修订。 */
     @Override
     public void createRevision(ReleaseRevision revision) {
         mapper.insertRevision(revisionRow(revision));
     }
 
+    /** 批量写入发布清单修订的内容项。 */
     @Override
     public void createItems(List<ReleaseItem> items) {
+        // 逐项写入清单内容项
         for (ReleaseItem item : items) {
             mapper.insertItem(itemRow(item));
         }
     }
 
+    /** 按发布修订与内容项 ID 查询清单项。 */
     @Override
     public Optional<ReleaseItem> findItem(UUID workspaceId, UUID releaseRevisionId, UUID releaseItemId) {
         return Optional.ofNullable(mapper.findItem(workspaceId, releaseRevisionId, releaseItemId))
                 .map(this::item);
     }
 
+    /** 按创建顺序查询发布修订的全部内容项。 */
     @Override
     public List<ReleaseItem> listItems(UUID workspaceId, UUID releaseRevisionId) {
         return mapper.listItems(workspaceId, releaseRevisionId).stream()
@@ -122,17 +139,20 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 .toList();
     }
 
+    /** 按核验人与幂等请求键查询渠道回执。 */
     @Override
     public Optional<ChannelReceipt> findReceiptByRequest(UUID workspaceId, UUID verifierId, UUID requestKey) {
         return Optional.ofNullable(mapper.findReceiptByRequest(workspaceId, verifierId, requestKey))
                 .map(this::receipt);
     }
 
+    /** 写入渠道回执。 */
     @Override
     public void createReceipt(ChannelReceipt receipt) {
         mapper.insertReceipt(receiptRow(receipt));
     }
 
+    /** 查询发布修订的渠道回执，按创建时间倒序排列。 */
     @Override
     public List<ChannelReceipt> listReceipts(UUID workspaceId, UUID releaseId, UUID releaseRevisionId) {
         return mapper.listReceipts(workspaceId, releaseId, releaseRevisionId).stream()
@@ -140,17 +160,20 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 .toList();
     }
 
+    /** 按工作空间与领取记录 ID 查询领取记录。 */
     @Override
     public Optional<Claim> findClaim(UUID workspaceId, UUID claimId) {
         return Optional.ofNullable(mapper.findClaim(workspaceId, claimId)).map(this::claim);
     }
 
+    /** 按领取人与幂等请求键查询领取记录。 */
     @Override
     public Optional<Claim> findClaimByRequest(UUID workspaceId, UUID consumerId, UUID requestKey) {
         return Optional.ofNullable(mapper.findClaimByRequest(workspaceId, consumerId, requestKey))
                 .map(this::claim);
     }
 
+    /** 按可选领取人与发布清单分页查询领取记录。 */
     @Override
     public List<Claim> listClaims(UUID workspaceId, UUID consumerId, UUID releaseId, long offset, int limit) {
         return mapper.listClaims(workspaceId, consumerId, releaseId, offset, limit).stream()
@@ -158,24 +181,29 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 .toList();
     }
 
+    /** 写入受控领取记录。 */
     @Override
     public void createClaim(Claim claim) {
         mapper.insertClaim(claimRow(claim));
     }
 
+    /** 以乐观锁更新领取记录，影响行数不为 1 时抛出并发冲突异常。 */
     @Override
     public Claim updateClaim(Claim claim) {
+        // 乐观锁不匹配或记录不存在时抛出并发冲突
         if (mapper.updateClaim(claimRow(claim)) != 1) {
             throw new ApplicationExceptions.Conflict("领取记录已被其他请求修改，请刷新后重试");
         }
         return claim;
     }
 
+    /** 批量作废发布清单下的有效领取记录。 */
     @Override
     public void invalidateClaims(UUID workspaceId, UUID releaseId, String reason, OffsetDateTime now) {
         mapper.invalidateClaims(workspaceId, releaseId, reason, now);
     }
 
+    /** 追加领取访问证据事件并映射为持久化行。 */
     @Override
     public void appendClaimEvent(ClaimAccessEvent event) {
         DistributionRows.ClaimAccessEventRow row = new DistributionRows.ClaimAccessEventRow();
@@ -190,6 +218,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
         mapper.insertClaimEvent(row);
     }
 
+    /** 分页查询领取访问事件并还原为领域对象。 */
     @Override
     public List<ClaimAccessEvent> listClaimEvents(UUID workspaceId, UUID claimId, long offset, int limit) {
         return mapper.listClaimEvents(workspaceId, claimId, offset, limit).stream()
@@ -205,17 +234,20 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 .toList();
     }
 
+    /** 按工作空间与处置 ID 查询外部副本处置记录。 */
     @Override
     public Optional<ExternalCopyDisposition> findDisposition(UUID workspaceId, UUID dispositionId) {
         return Optional.ofNullable(mapper.findDisposition(workspaceId, dispositionId))
                 .map(this::disposition);
     }
 
+    /** 幂等写入外部副本处置记录。 */
     @Override
     public void createDisposition(ExternalCopyDisposition disposition) {
         mapper.insertDisposition(dispositionRow(disposition));
     }
 
+    /** 分页查询发布清单的外部副本处置记录。 */
     @Override
     public List<ExternalCopyDisposition> listDispositions(UUID workspaceId, UUID releaseId, long offset, int limit) {
         return mapper.listDispositions(workspaceId, releaseId, offset, limit).stream()
@@ -223,14 +255,17 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 .toList();
     }
 
+    /** 以乐观锁更新外部副本处置记录，冲突时抛出并发冲突异常。 */
     @Override
     public ExternalCopyDisposition updateDisposition(ExternalCopyDisposition disposition) {
+        // 乐观锁不匹配或记录不存在时抛出并发冲突
         if (mapper.updateDisposition(dispositionRow(disposition)) != 1) {
             throw new ApplicationExceptions.Conflict("外部副本处置已被其他请求修改，请刷新后重试");
         }
         return disposition;
     }
 
+    /** 将发布清单行还原为领域对象。 */
     private Release release(DistributionRows.ReleaseRow row) {
         return new Release(
                 row.id,
@@ -246,6 +281,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 row.lockVersion);
     }
 
+    /** 将领域发布清单转换为持久化行。 */
     private DistributionRows.ReleaseRow releaseRow(Release release) {
         DistributionRows.ReleaseRow row = new DistributionRows.ReleaseRow();
         row.id = release.id();
@@ -262,6 +298,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
         return row;
     }
 
+    /** 将发布修订行还原为领域对象。 */
     private ReleaseRevision revision(DistributionRows.ReleaseRevisionRow row) {
         return new ReleaseRevision(
                 row.id,
@@ -283,6 +320,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 row.createdAt);
     }
 
+    /** 将领域发布修订转换为持久化行。 */
     private DistributionRows.ReleaseRevisionRow revisionRow(ReleaseRevision revision) {
         DistributionRows.ReleaseRevisionRow row = new DistributionRows.ReleaseRevisionRow();
         row.id = revision.id();
@@ -305,6 +343,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
         return row;
     }
 
+    /** 将清单项行还原为领域对象。 */
     private ReleaseItem item(DistributionRows.ReleaseItemRow row) {
         return new ReleaseItem(
                 row.id,
@@ -317,6 +356,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 row.createdAt);
     }
 
+    /** 将领域清单项转换为持久化行。 */
     private DistributionRows.ReleaseItemRow itemRow(ReleaseItem item) {
         DistributionRows.ReleaseItemRow row = new DistributionRows.ReleaseItemRow();
         row.id = item.id();
@@ -330,6 +370,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
         return row;
     }
 
+    /** 将渠道回执行还原为领域对象。 */
     private ChannelReceipt receipt(DistributionRows.ChannelReceiptRow row) {
         return new ChannelReceipt(
                 row.id,
@@ -349,6 +390,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 row.createdAt);
     }
 
+    /** 将领域渠道回执转换为持久化行。 */
     private DistributionRows.ChannelReceiptRow receiptRow(ChannelReceipt receipt) {
         DistributionRows.ChannelReceiptRow row = new DistributionRows.ChannelReceiptRow();
         row.id = receipt.id();
@@ -369,6 +411,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
         return row;
     }
 
+    /** 将领取记录行还原为领域对象。 */
     private Claim claim(DistributionRows.ClaimRow row) {
         return new Claim(
                 row.id,
@@ -387,6 +430,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 row.lockVersion);
     }
 
+    /** 将领域领取记录转换为持久化行。 */
     private DistributionRows.ClaimRow claimRow(Claim claim) {
         DistributionRows.ClaimRow row = new DistributionRows.ClaimRow();
         row.id = claim.id();
@@ -406,6 +450,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
         return row;
     }
 
+    /** 将外部副本处置行还原为领域对象。 */
     private ExternalCopyDisposition disposition(DistributionRows.ExternalCopyDispositionRow row) {
         return new ExternalCopyDisposition(
                 row.id,
@@ -424,6 +469,7 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 row.lockVersion);
     }
 
+    /** 将领域外部副本处置转换为持久化行。 */
     private DistributionRows.ExternalCopyDispositionRow dispositionRow(ExternalCopyDisposition disposition) {
         DistributionRows.ExternalCopyDispositionRow row = new DistributionRows.ExternalCopyDispositionRow();
         row.id = disposition.id();

@@ -10,8 +10,10 @@ import java.util.UUID;
 
 /** 制作单接口响应集合。 */
 public final class WorkOrderResponses {
+    /** 工具类私有构造器，禁止实例化。 */
     private WorkOrderResponses() {}
 
+    /** 制作单展示视图响应。 */
     public record WorkOrderViewResponse(
             UUID id,
             UUID workspaceId,
@@ -55,6 +57,7 @@ public final class WorkOrderResponses {
             UUID updatedBy,
             OffsetDateTime updatedAt,
             long lockVersion) {
+        /** 将制作单展示视图映射为接口响应模型。 */
         public static WorkOrderViewResponse from(WorkOrderView value) {
             WorkOrder order = value.order();
             return new WorkOrderViewResponse(
@@ -103,6 +106,7 @@ public final class WorkOrderResponses {
         }
     }
 
+    /** 不可变稿件版本响应。 */
     public record Deliverable(
             UUID id,
             UUID workOrderId,
@@ -117,6 +121,7 @@ public final class WorkOrderResponses {
             UUID submittedBy,
             OffsetDateTime submittedAt,
             long lockVersion) {
+        /** 将不可变稿件版本领域对象映射为响应模型。 */
         public static Deliverable from(DeliverableVersion value) {
             return new Deliverable(
                     value.id(),
@@ -135,6 +140,7 @@ public final class WorkOrderResponses {
         }
     }
 
+    /** 稿件审核决定响应。 */
     public record Review(
             UUID id,
             UUID workOrderId,
@@ -144,6 +150,7 @@ public final class WorkOrderResponses {
             String reason,
             Map<String, ReviewCheck> checks,
             OffsetDateTime createdAt) {
+        /** 将审核决定领域对象映射为响应模型。 */
         public static Review from(DeliverableReview value) {
             return new Review(
                     value.id(),
@@ -157,18 +164,22 @@ public final class WorkOrderResponses {
         }
     }
 
+    /** 制作单时间线事件响应。 */
     public record TimelineEvent(
             UUID id, UUID actorId, WorkOrderEventType eventType, String detail, OffsetDateTime createdAt) {
+        /** 将制作单时间线事件领域对象映射为响应模型。 */
         public static TimelineEvent from(WorkOrderEvent value) {
             return new TimelineEvent(value.id(), value.actorId(), value.eventType(), value.detail(), value.createdAt());
         }
     }
 
+    /** 制作单详情响应，包含稿件、审核和时间线。 */
     public record Detail(
             WorkOrderViewResponse order,
             List<Deliverable> deliverables,
             List<Review> reviews,
             List<TimelineEvent> timeline) {
+        /** 将制作单详情聚合映射为响应模型。 */
         public static Detail from(WorkOrderDetail value) {
             return new Detail(
                     WorkOrderViewResponse.from(value.order()),
@@ -178,7 +189,9 @@ public final class WorkOrderResponses {
         }
     }
 
+    /** 可分派成员候选响应，包含制作与审核能力标记。 */
     public record Candidate(UUID userId, String username, String displayName, boolean canProduce, boolean canReview) {
+        /** 将制作单候选成员映射为响应模型。 */
         public static Candidate from(WorkOrderCandidate value) {
             return new Candidate(
                     value.userId(), value.username(), value.displayName(), value.canProduce(), value.canReview());

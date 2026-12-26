@@ -90,26 +90,32 @@ public class MembershipEntity {
         this.roleCode = roleCode;
     }
 
+    /** 获取乐观锁版本号。 */
     public Long getLockVersion() {
         return lockVersion;
     }
 
+    /** 设置乐观锁版本号。 */
     public void setLockVersion(Long lockVersion) {
         this.lockVersion = lockVersion;
     }
 
+    /** 获取逗号拼接的角色代码列表（非表字段）。 */
     public String getRoleCodes() {
         return roleCodes;
     }
 
+    /** 设置逗号拼接的角色代码列表（非表字段）。 */
     public void setRoleCodes(String roleCodes) {
         this.roleCodes = roleCodes;
     }
 
+    /** 获取逗号拼接的受众组列表（非表字段）。 */
     public String getAudienceGroups() {
         return audienceGroups;
     }
 
+    /** 设置逗号拼接的受众组列表（非表字段）。 */
     public void setAudienceGroups(String audienceGroups) {
         this.audienceGroups = audienceGroups;
     }

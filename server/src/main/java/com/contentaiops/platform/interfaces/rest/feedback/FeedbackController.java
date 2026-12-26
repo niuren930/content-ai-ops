@@ -35,11 +35,13 @@ public class FeedbackController {
     private final FeedbackApplicationService feedbacks;
     private final CurrentUser user;
 
+    /** 创建反馈接口适配器并注入反馈用例与当前用户端口。 */
     public FeedbackController(FeedbackApplicationService feedbacks, CurrentUser user) {
         this.feedbacks = feedbacks;
         this.user = user;
     }
 
+    /** 分页查询反馈列表，可按反馈状态过滤。 */
     @GetMapping
     public ApiResponse<PageResponse<FeedbackResponses.FeedbackView>> list(
             @PathVariable UUID workspaceId,
@@ -56,6 +58,7 @@ public class FeedbackController {
                 FeedbackResponses.FeedbackView::from));
     }
 
+    /** 登记反馈，要求通过 Idempotency-Key 请求头提供幂等键并返回完整反馈详情。 */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<FeedbackResponses.Detail> create(
@@ -75,11 +78,13 @@ public class FeedbackController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 查询单条反馈详情，包含处置行动与处理时间线。 */
     @GetMapping("/{feedbackId}")
     public ApiResponse<FeedbackResponses.Detail> detail(@PathVariable UUID workspaceId, @PathVariable UUID feedbackId) {
         return detail(feedbacks.detail(workspaceId, feedbackId, user.requireId(), RequestMetadataFactory.current()));
     }
 
+    /** 对反馈执行分流处理并记录备注。 */
     @PostMapping("/{feedbackId}/triage")
     public ApiResponse<FeedbackResponses.Detail> triage(
             @PathVariable UUID workspaceId,
@@ -94,11 +99,13 @@ public class FeedbackController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 登记反馈处置行动（转修订、转下一轮需求或不处理）。 */
     @PostMapping("/{feedbackId}/actions")
     public ApiResponse<FeedbackResponses.Detail> act(
             @PathVariable UUID workspaceId,
             @PathVariable UUID feedbackId,
             @Valid @RequestBody FeedbackRequests.Act body) {
+        // 将请求中的行动类型字符串转换为枚举，未传数量时默认 1
         return detail(feedbacks.act(
                 workspaceId,
                 feedbackId,
@@ -115,6 +122,7 @@ public class FeedbackController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 关闭反馈并记录解决结果。 */
     @PostMapping("/{feedbackId}/close")
     public ApiResponse<FeedbackResponses.Detail> close(
             @PathVariable UUID workspaceId,
@@ -129,6 +137,7 @@ public class FeedbackController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 不采纳反馈并记录原因。 */
     @PostMapping("/{feedbackId}/reject")
     public ApiResponse<FeedbackResponses.Detail> reject(
             @PathVariable UUID workspaceId,
@@ -143,6 +152,7 @@ public class FeedbackController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 重新打开已关闭或不采纳的反馈并记录原因。 */
     @PostMapping("/{feedbackId}/reopen")
     public ApiResponse<FeedbackResponses.Detail> reopen(
             @PathVariable UUID workspaceId,
@@ -157,6 +167,7 @@ public class FeedbackController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 将应用层反馈详情包装为统一成功响应。 */
     private ApiResponse<FeedbackResponses.Detail> detail(FeedbackDetail detail) {
         return ApiResponse.success(FeedbackResponses.Detail.from(detail));
     }

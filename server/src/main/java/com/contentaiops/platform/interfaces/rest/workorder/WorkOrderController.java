@@ -24,11 +24,13 @@ public class WorkOrderController {
     private final WorkOrderApplicationService workOrders;
     private final CurrentUser user;
 
+    /** 注入制作单应用服务与当前用户解析器。 */
     public WorkOrderController(WorkOrderApplicationService workOrders, CurrentUser user) {
         this.workOrders = workOrders;
         this.user = user;
     }
 
+    /** 分页查询制作单列表，可按状态过滤。 */
     @GetMapping
     public ApiResponse<PageResponse<WorkOrderResponses.WorkOrderViewResponse>> list(
             @PathVariable UUID workspaceId,
@@ -45,6 +47,7 @@ public class WorkOrderController {
                 WorkOrderResponses.WorkOrderViewResponse::from));
     }
 
+    /** 分页查询可分派成员候选。 */
     @GetMapping("/candidates")
     public ApiResponse<PageResponse<WorkOrderResponses.Candidate>> candidates(
             @PathVariable UUID workspaceId,
@@ -56,6 +59,7 @@ public class WorkOrderController {
                 WorkOrderResponses.Candidate::from));
     }
 
+    /** 使用请求头 Idempotency-Key 从缺口创建制作单。 */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<WorkOrderResponses.WorkOrderViewResponse> create(
@@ -79,6 +83,7 @@ public class WorkOrderController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 查询制作单详情（含稿件版本、审核记录和时间线）。 */
     @GetMapping("/{workOrderId}")
     public ApiResponse<WorkOrderResponses.Detail> detail(
             @PathVariable UUID workspaceId, @PathVariable UUID workOrderId) {
@@ -86,6 +91,7 @@ public class WorkOrderController {
                 workOrders.detail(workspaceId, workOrderId, user.requireId(), RequestMetadataFactory.current())));
     }
 
+    /** 按乐观锁版本调整制作单制作人、审核人和交付截止时间。 */
     @PostMapping("/{workOrderId}/assign")
     public ApiResponse<WorkOrderResponses.WorkOrderViewResponse> assign(
             @PathVariable UUID workspaceId,
@@ -102,6 +108,7 @@ public class WorkOrderController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 按乐观锁版本确认制作人接单。 */
     @PostMapping("/{workOrderId}/accept")
     public ApiResponse<WorkOrderResponses.WorkOrderViewResponse> accept(
             @PathVariable UUID workspaceId,
@@ -111,6 +118,7 @@ public class WorkOrderController {
                 workspaceId, workOrderId, body.lockVersion(), user.requireId(), RequestMetadataFactory.current()));
     }
 
+    /** 按乐观锁版本拒绝制作单并记录原因。 */
     @PostMapping("/{workOrderId}/reject")
     public ApiResponse<WorkOrderResponses.WorkOrderViewResponse> reject(
             @PathVariable UUID workspaceId,
@@ -125,6 +133,7 @@ public class WorkOrderController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 按乐观锁版本取消制作单并释放缺口份额。 */
     @PostMapping("/{workOrderId}/cancel")
     public ApiResponse<WorkOrderResponses.WorkOrderViewResponse> cancel(
             @PathVariable UUID workspaceId,
@@ -139,6 +148,7 @@ public class WorkOrderController {
                 RequestMetadataFactory.current()));
     }
 
+    /** 使用请求头 Idempotency-Key 提交不可变稿件版本。 */
     @PostMapping("/{workOrderId}/deliverables")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<WorkOrderResponses.Deliverable> submitDeliverable(
@@ -160,6 +170,7 @@ public class WorkOrderController {
                 RequestMetadataFactory.current())));
     }
 
+    /** 审核制作单当前稿件并逐项记录检查结果。 */
     @PostMapping("/{workOrderId}/deliverables/{deliverableId}/review")
     public ApiResponse<WorkOrderResponses.Review> review(
             @PathVariable UUID workspaceId,
@@ -178,6 +189,7 @@ public class WorkOrderController {
                 RequestMetadataFactory.current())));
     }
 
+    /** 按乐观锁版本发布通过审核的稿件为正式资产版本。 */
     @PostMapping("/{workOrderId}/publish")
     public ApiResponse<WorkOrderResponses.WorkOrderViewResponse> publish(
             @PathVariable UUID workspaceId,
@@ -187,6 +199,7 @@ public class WorkOrderController {
                 workspaceId, workOrderId, body.lockVersion(), user.requireId(), RequestMetadataFactory.current()));
     }
 
+    /** 下载稿件文件内容，设置响应类型、长度、附件文件名和防嗅探头。 */
     @GetMapping("/{workOrderId}/deliverables/{deliverableId}/files/{fileId}/content")
     public ResponseEntity<InputStreamResource> downloadDeliverableFile(
             @PathVariable UUID workspaceId,
@@ -195,6 +208,7 @@ public class WorkOrderController {
             @PathVariable UUID fileId) {
         var downloaded = workOrders.downloadDeliverable(
                 workspaceId, workOrderId, deliverableId, fileId, user.requireId(), RequestMetadataFactory.current());
+        // 以附件方式返回文件流，并禁止浏览器猜测内容类型
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.parseMediaType(downloaded.file().mimeType()));
         headers.setContentLength(downloaded.file().sizeBytes());
@@ -205,6 +219,7 @@ public class WorkOrderController {
         return new ResponseEntity<>(new InputStreamResource(downloaded.content()), headers, HttpStatus.OK);
     }
 
+    /** 将制作单展示视图包装为成功响应。 */
     private ApiResponse<WorkOrderResponses.WorkOrderViewResponse> view(
             com.contentaiops.platform.application.workorder.WorkOrderView value) {
         return ApiResponse.success(WorkOrderResponses.WorkOrderViewResponse.from(value));

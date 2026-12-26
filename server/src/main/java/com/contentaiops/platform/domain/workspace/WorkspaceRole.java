@@ -104,14 +104,17 @@ public enum WorkspaceRole {
 
     /** 返回拥有指定权限的全部角色。 */
     public static Set<WorkspaceRole> withPermission(WorkspacePermission permission) {
+        // 扫描全部角色，收集拥有该权限的角色集合
         return Arrays.stream(values()).filter(role -> role.allows(permission)).collect(Collectors.toUnmodifiableSet());
     }
 
     /** 解析角色代码，忽略大小写与首尾空白；无法识别时返回空。 */
     public static Optional<WorkspaceRole> parse(String value) {
+        // 空值直接视为无法识别
         if (value == null || value.isBlank()) {
             return Optional.empty();
         }
+        // 去空白并转大写入标准枚举名，非法值按无法识别处理
         try {
             return Optional.of(value.trim().toUpperCase(Locale.ROOT)).map(WorkspaceRole::valueOf);
         } catch (IllegalArgumentException exception) {
@@ -121,6 +124,7 @@ public enum WorkspaceRole {
 
     /** 从数据库代码还原角色，未知代码视为数据损坏并抛出异常。 */
     public static WorkspaceRole fromDatabase(String value) {
+        // 无法识别的数据库角色代码视为数据损坏，抛出非法状态异常
         return parse(value).orElseThrow(() -> new IllegalStateException(DomainMessages.unknownWorkspaceRole(value)));
     }
 }

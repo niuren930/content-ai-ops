@@ -12,7 +12,9 @@ public record AddMemberRequest(
         @Size(max = 32, message = ErrorMessages.ROLE_SIZE) String role,
         @Size(min = 1, max = 8) Set<@NotBlank String> roles) {
 
+    /** 归一化待分配角色集合：旧单角色字段与多角色字段必须且只能提供一个。 */
     public Set<String> assignedRoles() {
+        // 两个字段同时为空或同时提供均视为非法请求
         if ((role == null) == (roles == null)) {
             throw new ApplicationExceptions.BadRequest("role 与 roles 必须且只能提供一个");
         }

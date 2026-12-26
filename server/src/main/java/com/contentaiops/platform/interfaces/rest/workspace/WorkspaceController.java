@@ -99,6 +99,7 @@ public class WorkspaceController {
                 workspaces.currentMembership(workspaceId, currentUser.requireId(), RequestMetadataFactory.current())));
     }
 
+    /** 更新指定成员的角色和状态，需携带读取到的并发版本号。 */
     @PutMapping("/{workspaceId}/members/{userId}")
     public ApiResponse<WorkspaceMemberResponse> updateMember(
             @PathVariable UUID workspaceId,
@@ -114,6 +115,7 @@ public class WorkspaceController {
                 RequestMetadataFactory.current())));
     }
 
+    /** 使用并发版本号替换指定成员可领取的受众组配置。 */
     @PutMapping("/{workspaceId}/members/{userId}/audiences")
     public ApiResponse<WorkspaceMemberResponse> updateAudiences(
             @PathVariable UUID workspaceId,

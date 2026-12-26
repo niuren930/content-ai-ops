@@ -8,6 +8,7 @@ import java.util.List;
 
 /** 当前计划配置、最近完整覆盖批次及其需求结果和持续缺口。 */
 public record CoverageView(PreparationPlan plan, CoverageRun run, List<CoverageLine> lines, List<Gap> gaps) {
+    /** 规范化需求结果行与缺口列表，将空值转为不可变空集合。 */
     public CoverageView {
         lines = lines == null ? List.of() : List.copyOf(lines);
         gaps = gaps == null ? List.of() : List.copyOf(gaps);

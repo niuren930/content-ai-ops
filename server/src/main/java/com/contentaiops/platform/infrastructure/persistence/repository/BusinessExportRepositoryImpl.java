@@ -14,10 +14,12 @@ import org.springframework.stereotype.Repository;
 public class BusinessExportRepositoryImpl implements BusinessExportRepository {
     private final BusinessExportMapper mapper;
 
+    /** 创建业务导出只读仓储并注入 Mapper。 */
     public BusinessExportRepositoryImpl(BusinessExportMapper mapper) {
         this.mapper = mapper;
     }
 
+    /** 查询工作空间核心对象数量并转换为领域计数对象。 */
     @Override
     public WorkspaceDataCounts counts(UUID workspaceId) {
         BusinessExportRows.CountRow row = mapper.counts(workspaceId);
@@ -33,6 +35,7 @@ public class BusinessExportRepositoryImpl implements BusinessExportRepository {
                 row.auditEvents);
     }
 
+    /** 分页查询可导出文件清单并映射为领域文件摘要条目。 */
     @Override
     public List<FileManifestEntry> fileManifest(UUID workspaceId, long offset, int limit) {
         return mapper.fileManifest(workspaceId, offset, limit).stream()
