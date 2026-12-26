@@ -13,6 +13,7 @@ import com.contentaiops.platform.domain.workorder.WorkOrderStateException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
+import java.util.Comparator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -21,6 +22,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -117,7 +119,8 @@ public class ApiExceptionHandler {
         String detail;
         if (exception instanceof MethodArgumentNotValidException validation) {
             detail = validation.getBindingResult().getFieldErrors().stream()
-                    .map(error -> error.getDefaultMessage())
+                    .sorted(Comparator.comparingInt(ApiExceptionHandler::fieldErrorPriority))
+                    .map(FieldError::getDefaultMessage)
                     .findFirst()
                     .orElse(ErrorMessages.INVALID_REQUEST);
         } else if (exception instanceof ConstraintViolationException violation) {
@@ -156,6 +159,12 @@ public class ApiExceptionHandler {
         log.error(
                 ErrorMessages.LOG_UNHANDLED_EXCEPTION, RequestContext.requestId(), request.getRequestURI(), exception);
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", ErrorMessages.INTERNAL_SERVER_ERROR, request);
+    }
+
+    /** 必填类约束优先于长度、格式等其他约束，空值先返回“不能为空”提示。 */
+    private static int fieldErrorPriority(FieldError error) {
+        String code = error.getCode();
+        return "NotBlank".equals(code) || "NotNull".equals(code) || "NotEmpty".equals(code) ? 0 : 1;
     }
 
     /** 组装统一 RFC 9457 错误响应，并补全请求 ID 与响应类型。 */

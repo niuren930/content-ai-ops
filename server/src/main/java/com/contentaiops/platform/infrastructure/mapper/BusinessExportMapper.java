@@ -22,7 +22,7 @@ public interface BusinessExportMapper {
                    FROM asset_file af
                    JOIN asset a ON a.workspace_id = af.workspace_id AND a.id = af.asset_id
                    WHERE af.workspace_id = f.workspace_id
-                     AND af.file_id = f.id
+                     AND af.file_object_id = f.id
                      AND NOT EXISTS (
                        SELECT 1 FROM work_order wo
                        WHERE wo.workspace_id = a.workspace_id
@@ -49,7 +49,7 @@ public interface BusinessExportMapper {
                 FROM asset_file af
                 JOIN asset a ON a.workspace_id = af.workspace_id AND a.id = af.asset_id
                 WHERE af.workspace_id = f.workspace_id
-                  AND af.file_id = f.id
+                  AND af.file_object_id = f.id
                   AND NOT EXISTS (
                     SELECT 1 FROM work_order wo
                     WHERE wo.workspace_id = a.workspace_id
