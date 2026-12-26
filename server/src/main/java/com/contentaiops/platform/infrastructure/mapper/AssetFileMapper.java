@@ -12,6 +12,59 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface AssetFileMapper extends BaseMapper<AssetFileEntity> {
+    String ACTIVE_VERSION = "v.status <> 'WITHDRAWN' AND v.license_status NOT IN ('REVOKED', 'DENIED') AND "
+            + "(v.status <> 'PUBLISHED' OR (v.license_status = 'VERIFIED' AND "
+            + "CAST(v.content #>> '{sourceLicense,validFrom}' AS timestamptz) <= now() AND "
+            + "now() < CAST(v.content #>> '{sourceLicense,validUntil}' AS timestamptz)))";
+    String FILE_VISIBLE =
+            "(af.created_by = CAST(#{actorId} AS text) OR EXISTS (SELECT 1 FROM asset_version_file svf JOIN asset_version sv ON sv.workspace_id = svf.workspace_id AND sv.id = svf.version_id WHERE svf.workspace_id = af.workspace_id AND svf.file_id = af.file_object_id AND sv.asset_id = af.asset_id AND (sv.created_by = #{actorId} OR sv.reviewer_id = #{actorId})))";
+
+    @Select(
+            "SELECT EXISTS (SELECT 1 FROM asset_file af JOIN asset a ON a.workspace_id = af.workspace_id AND a.id = af.asset_id "
+                    + "WHERE af.workspace_id = #{workspaceId} AND af.file_object_id = #{fileId} AND a.status <> 'WITHDRAWN' AND ("
+                    + "(af.created_by = CAST(#{actorId} AS text) AND NOT EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v ON v.workspace_id = vf.workspace_id AND v.id = vf.version_id WHERE vf.workspace_id = af.workspace_id AND vf.file_id = af.file_object_id AND v.asset_id = af.asset_id))"
+                    + " OR EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v ON v.workspace_id = vf.workspace_id AND v.id = vf.version_id WHERE vf.workspace_id = af.workspace_id AND vf.file_id = af.file_object_id AND v.asset_id = af.asset_id AND "
+                    + ACTIVE_VERSION + " AND (v.created_by = #{actorId} OR v.reviewer_id = #{actorId}))) )")
+    boolean hasAccessibleAsset(
+            @Param("workspaceId") UUID workspaceId, @Param("fileId") UUID fileId, @Param("actorId") UUID actorId);
+
+    @Select(
+            "SELECT af.id AS attachment_id, af.created_by AS attachment_created_by, af.created_at AS attachment_created_at, "
+                    + "af.asset_id, fo.id AS file_id, fo.workspace_id, fo.original_name, fo.size_bytes, fo.mime_type, fo.sha256, fo.object_key, "
+                    + "fo.upload_status, fo.security_status, fo.content_processing_status, fo.storage_revision, fo.created_at AS file_created_at "
+                    + "FROM asset_file af JOIN file_object fo ON fo.workspace_id = af.workspace_id AND fo.id = af.file_object_id "
+                    + "WHERE af.workspace_id = #{workspaceId} AND af.asset_id = #{assetId} AND " + FILE_VISIBLE
+                    + " ORDER BY af.created_at DESC, af.id DESC LIMIT #{limit} OFFSET #{offset}")
+    List<AssetFileRow> visibleByAsset(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("assetId") UUID assetId,
+            @Param("actorId") UUID actorId,
+            @Param("offset") long offset,
+            @Param("limit") int limit);
+
+    @Select(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM asset_file af JOIN asset a
+                  ON a.workspace_id = af.workspace_id AND a.id = af.asset_id
+                WHERE af.workspace_id = #{workspaceId} AND af.file_object_id = #{fileId}
+                  AND a.status <> 'WITHDRAWN'
+                  AND (
+                    NOT EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v
+                      ON v.workspace_id = vf.workspace_id AND v.id = vf.version_id
+                      WHERE vf.workspace_id = af.workspace_id AND vf.file_id = af.file_object_id AND v.asset_id = af.asset_id)
+                    OR EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v
+                      ON v.workspace_id = vf.workspace_id AND v.id = vf.version_id
+                      WHERE vf.workspace_id = af.workspace_id AND vf.file_id = af.file_object_id AND v.asset_id = af.asset_id
+                        AND
+            """
+                    + ACTIVE_VERSION + """
+                    )
+                  )
+            )
+            """)
+    boolean hasActiveAsset(@Param("workspaceId") UUID workspaceId, @Param("fileId") UUID fileId);
+
     /** 依赖工作空间、资产与文件唯一键幂等建立关联。 */
     @Insert(
             """

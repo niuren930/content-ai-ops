@@ -21,6 +21,11 @@ public class MembershipEntity {
     private String subject;
     /** 角色代码：OWNER/ADMIN/OPERATOR/PRODUCER/REVIEWER/VIEWER。 */
     private String roleCode;
+
+    private Long lockVersion;
+
+    @TableField(exist = false)
+    private String roleCodes;
     /** 成员状态，ACTIVE 表示有效成员。 */
     private String status;
     /** 创建时间。 */
@@ -80,6 +85,22 @@ public class MembershipEntity {
     /** 设置成员角色代码。 */
     public void setRoleCode(String roleCode) {
         this.roleCode = roleCode;
+    }
+
+    public Long getLockVersion() {
+        return lockVersion;
+    }
+
+    public void setLockVersion(Long lockVersion) {
+        this.lockVersion = lockVersion;
+    }
+
+    public String getRoleCodes() {
+        return roleCodes;
+    }
+
+    public void setRoleCodes(String roleCodes) {
+        this.roleCodes = roleCodes;
     }
 
     /** 获取成员状态代码。 */

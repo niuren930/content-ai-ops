@@ -21,4 +21,6 @@ public interface ContentFileRepository {
 
     /** 使用乐观锁更新文件安全状态与更新时间。 */
     ContentFile updateSecurityStatus(ContentFile file);
+
+    void markImported(UUID workspaceId, UUID fileId);
 }

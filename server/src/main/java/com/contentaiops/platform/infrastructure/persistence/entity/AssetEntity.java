@@ -19,6 +19,16 @@ public class AssetEntity {
     private String title;
     /** 生命周期状态：DRAFT/PUBLISHED/WITHDRAWN。 */
     private String status;
+
+    private UUID currentVersionId;
+
+    public UUID getCurrentVersionId() {
+        return currentVersionId;
+    }
+
+    public void setCurrentVersionId(UUID currentVersionId) {
+        this.currentVersionId = currentVersionId;
+    }
     /** 创建时间。 */
     private OffsetDateTime createdAt;
     /** 创建人标识（通常为用户 ID 字符串）。 */

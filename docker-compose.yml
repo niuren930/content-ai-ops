@@ -1,61 +1,103 @@
+# 本地开发服务；${变量名:-默认值} 从宿主机环境或 .env 取值，缺失或为空时使用默认值。
 services:
+  # PostgreSQL 作为业务数据唯一事实源。
   postgres:
+    # PostgreSQL 16 Alpine 镜像。
     image: postgres:16-alpine
     environment:
+      # 首次初始化的数据库名；已有数据卷不会因变量变化而重新初始化。
       POSTGRES_DB: ${POSTGRES_DB:-content_ai_ops}
+      # 首次初始化的数据库用户名。
       POSTGRES_USER: ${POSTGRES_USER:-content_ai_ops}
+      # 仅供本地开发的默认密码，其他环境须覆盖。
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-content_ai_ops_dev}
+    # 宿主机 POSTGRES_PORT（默认 5432）映射到容器 PostgreSQL 端口。
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
+    # 数据库持久卷，容器替换后保留数据。
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
+      # $$ 将变量留给容器内 shell 展开，使用容器实际的用户和数据库。
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      # 每 5 秒检查一次。
       interval: 5s
+      # 单次检查最多等待 5 秒。
       timeout: 5s
+      # 连续失败 20 次后标记为不健康。
       retries: 20
 
+  # Spring Boot API，同时运行进程内异步处理调度器。
   api:
     build:
+      # 使用 server 目录下的 Dockerfile 构建。
       context: ./server
     environment:
+      # Spring 配置环境，默认 local。
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local}
+      # 容器间通过 postgres 服务名访问数据库，端口固定为容器内部的 5432。
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-content_ai_ops}
+      # 与数据库初始化用户保持一致。
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-content_ai_ops}
+      # 与数据库初始化密码保持一致。
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-content_ai_ops_dev}
+      # 容器内文件根目录；自定义时应仍位于下方持久卷内，或同时调整卷挂载。
       CONTENT_AI_OPS_STORAGE_ROOT: ${CONTENT_AI_OPS_STORAGE_ROOT:-/app/data/files}
+      # 单文件上传限制，默认 25MB，支持 Spring DataSize 单位。
       CONTENT_AI_OPS_MAX_FILE_SIZE: ${CONTENT_AI_OPS_MAX_FILE_SIZE:-25MB}
+      # 整个 multipart 请求限制，默认 26MB，须容纳文件及表单开销。
       CONTENT_AI_OPS_MAX_REQUEST_SIZE: ${CONTENT_AI_OPS_MAX_REQUEST_SIZE:-26MB}
+      # 默认启用 Outbox 中继和文件处理；false 会保留待处理任务。
       CONTENT_AI_OPS_PROCESSING_ENABLED: ${CONTENT_AI_OPS_PROCESSING_ENABLED:-true}
+      # signature 为内置签名检查；clamav 为外部 ClamAV 引擎。
       CONTENT_AI_OPS_MALWARE_SCANNER: ${CONTENT_AI_OPS_MALWARE_SCANNER:-signature}
+      # 选择 clamav 时填写 API 容器可访问的服务地址；本 Compose 未内置 ClamAV 服务。
       CONTENT_AI_OPS_CLAMAV_HOST: ${CONTENT_AI_OPS_CLAMAV_HOST:-localhost}
+      # ClamAV TCP 端口，默认 3310。
       CONTENT_AI_OPS_CLAMAV_PORT: ${CONTENT_AI_OPS_CLAMAV_PORT:-3310}
+      # ClamAV 连接与读取超时，单位毫秒，默认 5000。
       CONTENT_AI_OPS_CLAMAV_TIMEOUT_MS: ${CONTENT_AI_OPS_CLAMAV_TIMEOUT_MS:-5000}
+    # 宿主机 API_PORT（默认 8080）映射到 API 监听端口。
     ports:
       - "${API_PORT:-8080}:8080"
+    # 保存原始文件及应用本地数据。
     volumes:
       - api-data:/app/data
     healthcheck:
+      # 检查 API TCP 端口可连接；此检查不等同于完整业务或 Worker 就绪验收。
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080' || exit 1"]
+      # 每 15 秒检查一次。
       interval: 15s
+      # 单次检查超时 5 秒。
       timeout: 5s
+      # 连续失败 5 次后标记为不健康。
       retries: 5
+      # 给 JVM 启动和数据库迁移预留 30 秒宽限期。
       start_period: 30s
     depends_on:
       postgres:
+        # 等待数据库健康检查通过后再启动 API。
         condition: service_healthy
 
+  # Nginx 托管 Vue 产物，并将 API 请求代理到后端。
   web:
     build:
+      # 使用 web 目录下的 Dockerfile 构建。
       context: ./web
     environment:
+      # Nginx 请求体限制，默认 26m；单位遵循 Nginx 语法，须与后端请求限制配套。
       NGINX_CLIENT_MAX_BODY_SIZE: ${NGINX_CLIENT_MAX_BODY_SIZE:-26m}
+    # 宿主机 WEB_PORT（默认 5173）映射到 Nginx 的 80 端口。
     ports:
       - "${WEB_PORT:-5173}:80"
     depends_on:
+      # 确保 API 容器先启动；这里不等待 API 健康状态。
       - api
 
+# 使用 Docker 管理的命名卷，默认生命周期独立于容器。
 volumes:
+  # PostgreSQL 数据文件。
   postgres-data:
+  # API 文件存储及本地数据。
   api-data:
 

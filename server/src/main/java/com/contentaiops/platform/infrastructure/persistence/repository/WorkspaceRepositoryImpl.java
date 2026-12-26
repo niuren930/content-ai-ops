@@ -1,5 +1,7 @@
 package com.contentaiops.platform.infrastructure.persistence.repository;
 
+import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
@@ -11,9 +13,12 @@ import com.contentaiops.platform.infrastructure.persistence.entity.MembershipEnt
 import com.contentaiops.platform.infrastructure.persistence.entity.WorkspaceEntity;
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Repository;
 
 /** 工作空间持久化适配器。 */
@@ -22,6 +27,12 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     private final WorkspaceMapper workspaceMapper;
     private final MembershipMapper membershipMapper;
     private final Clock clock;
+
+    public List<WorkspaceMembership> findReviewers(UUID workspaceId, long offset, int limit) {
+        return membershipMapper.reviewers(workspaceId, offset, limit).stream()
+                .map(this::toMembership)
+                .toList();
+    }
 
     /** 创建工作空间持久化适配器并注入工作空间、成员 Mapper 与时钟。 */
     public WorkspaceRepositoryImpl(WorkspaceMapper workspaceMapper, MembershipMapper membershipMapper, Clock clock) {
@@ -52,8 +63,10 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
         owner.setSubject(actorUserId.toString());
         owner.setRoleCode(WorkspaceRole.OWNER.name());
         owner.setStatus(MembershipStatus.ACTIVE.name());
+        owner.setLockVersion(0L);
         owner.setCreatedAt(now);
         membershipMapper.insert(owner);
+        membershipMapper.insertRole(workspace.getId(), actorUserId, WorkspaceRole.OWNER.name());
         return toDomain(workspace);
     }
 
@@ -94,18 +107,50 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
             UUID userId,
             String username,
             String displayName,
-            WorkspaceRole role,
+            Set<WorkspaceRole> roles,
             MembershipStatus status) {
         MembershipEntity entity = new MembershipEntity();
         entity.setId(UUID.randomUUID());
         entity.setWorkspaceId(workspaceId);
         entity.setUserId(userId);
         entity.setSubject(userId.toString());
-        entity.setRoleCode(role.name());
+        entity.setRoleCode(roles.stream().sorted().findFirst().orElseThrow().name());
+        entity.setLockVersion(0L);
         entity.setStatus(status.name());
         entity.setCreatedAt(OffsetDateTime.now(clock));
         membershipMapper.insert(entity);
-        return new WorkspaceMembership(workspaceId, userId, username, displayName, role, status);
+        for (WorkspaceRole role : roles) {
+            membershipMapper.insertRole(workspaceId, userId, role.name());
+        }
+        return new WorkspaceMembership(workspaceId, userId, username, displayName, roles, status, 0L);
+    }
+
+    @Override
+    public void lockMembershipChanges(UUID workspaceId) {
+        if (membershipMapper.lockWorkspace(workspaceId) == null) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.RESOURCE_NOT_FOUND);
+        }
+    }
+
+    @Override
+    public long countOtherActiveAdministrators(UUID workspaceId, UUID excludedUserId) {
+        return membershipMapper.countOtherAdministrators(workspaceId, excludedUserId);
+    }
+
+    @Override
+    public WorkspaceMembership updateMember(
+            UUID workspaceId, UUID userId, Set<WorkspaceRole> roles, MembershipStatus status, long expectedVersion) {
+        String primaryRole = roles.stream().sorted().findFirst().orElseThrow().name();
+        if (membershipMapper.updateConfiguration(workspaceId, userId, primaryRole, status.name(), expectedVersion)
+                != 1) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
+        }
+        membershipMapper.deleteRoles(workspaceId, userId);
+        for (WorkspaceRole role : roles) {
+            membershipMapper.insertRole(workspaceId, userId, role.name());
+        }
+        return findMembership(workspaceId, userId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
     }
 
     /** 将工作空间实体还原为领域对象。 */
@@ -120,7 +165,10 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 entity.getUserId(),
                 entity.getUsername(),
                 entity.getDisplayName(),
-                WorkspaceRole.fromDatabase(entity.getRoleCode()),
-                MembershipStatus.valueOf(entity.getStatus()));
+                Arrays.stream(entity.getRoleCodes().split(","))
+                        .map(WorkspaceRole::fromDatabase)
+                        .collect(Collectors.toUnmodifiableSet()),
+                MembershipStatus.valueOf(entity.getStatus()),
+                entity.getLockVersion());
     }
 }

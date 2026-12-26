@@ -49,6 +49,7 @@ export class ApiClient {
 
   /** 发送 HTTP 请求并返回响应外层结构中的业务数据。 */
   async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+    const requestToken = this.token
     const headers = new Headers(options.headers)
     // 认证信息通过 Sa-Token 约定的请求头传递。
     if (this.token) {
@@ -66,7 +67,7 @@ export class ApiClient {
     })
 
     // 认证失效时先通知上层清理本地会话，再由调用方接收统一的 401 异常。
-    if (response.status === 401) {
+    if (response.status === 401 && this.token === requestToken) {
       this.unauthorizedHandler?.()
     }
     if (!response.ok) {
@@ -83,12 +84,13 @@ export class ApiClient {
 
   /** 下载二进制响应并复用统一的认证、错误与会话失效处理。 */
   async download(path: string): Promise<Blob> {
+    const requestToken = this.token
     const headers = new Headers()
     if (this.token) {
       headers.set('satoken', this.token)
     }
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, { headers })
-    if (response.status === 401) {
+    if (response.status === 401 && this.token === requestToken) {
       this.unauthorizedHandler?.()
     }
     if (!response.ok) {

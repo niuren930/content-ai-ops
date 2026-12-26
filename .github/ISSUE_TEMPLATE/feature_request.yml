@@ -1,20 +1,28 @@
+# GitHub 功能建议表单；界面元信息与业务配置分开维护。
 name: Feature request
+# 模板选择页的用途说明。
 description: 提议新的能力或改进
+# 新建 issue 的默认标题前缀。
 title: "[Feature] "
+# 自动标记为功能改进。
 labels: [enhancement]
+# type 控制输入组件，id 是稳定标识，attributes 定义文案，required 决定是否必填。
 body:
+  # 必填：说明需要解决的实际问题。
   - type: textarea
     id: problem
     attributes:
       label: 要解决的问题
     validations:
       required: true
+  # 必填：描述建议的行为或实现方案。
   - type: textarea
     id: proposal
     attributes:
       label: 建议方案
     validations:
       required: true
+  # 可选：补充 API、数据迁移和空间隔离方面的兼容性影响。
   - type: textarea
     id: boundaries
     attributes:

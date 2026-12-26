@@ -19,7 +19,9 @@ import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -58,6 +60,11 @@ public class WorkspaceApplicationService {
     /** 创建工作空间，并把创建者登记为 OWNER。 */
     @Transactional
     public Workspace create(String name, String timezone, UUID actorId, RequestMetadata request) {
+        try {
+            java.time.ZoneId.of(timezone.trim());
+        } catch (java.time.DateTimeException exception) {
+            throw new ApplicationExceptions.BadRequest("工作空间时区必须是有效的 IANA 时区");
+        }
         Workspace workspace = workspaces.create(name.trim(), timezone.trim(), actorId);
         audit.recordSuccess(
                 AuditContext.actor(workspace.id(), actorId, request),
@@ -86,11 +93,20 @@ public class WorkspaceApplicationService {
     @Transactional
     public WorkspaceMembership addMember(
             UUID workspaceId, String username, String role, UUID actorId, RequestMetadata request) {
+        return addMember(workspaceId, username, role == null ? Set.of() : Set.of(role), actorId, request);
+    }
+
+    @Transactional
+    public WorkspaceMembership addMember(
+            UUID workspaceId, String username, Set<String> roles, UUID actorId, RequestMetadata request) {
         WorkspaceContext context =
                 access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
-        WorkspaceRole workspaceRole = WorkspaceRole.parse(role)
-                .filter(candidate -> candidate != WorkspaceRole.OWNER)
-                .orElseThrow(() -> new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE));
+        Set<WorkspaceRole> assignedRoles = parseRoles(roles);
+        if (assignedRoles.contains(WorkspaceRole.OWNER)) {
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE);
+        }
+        workspaces.lockMembershipChanges(workspaceId);
+        access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
 
         UserAccount user = users.findByUsername(username.trim().toLowerCase(Locale.ROOT))
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.USER_NOT_FOUND));
@@ -103,7 +119,7 @@ public class WorkspaceApplicationService {
                     user.id(),
                     user.username(),
                     user.displayName(),
-                    workspaceRole,
+                    assignedRoles,
                     MembershipStatus.ACTIVE);
             audit.recordSuccess(
                     AuditContext.subject(context.workspaceId(), context.actorId(), user.username(), request),
@@ -115,6 +131,75 @@ public class WorkspaceApplicationService {
             // 先查后写仍可能并发冲突，由数据库唯一约束兜底并统一转换为业务冲突。
             throw new ApplicationExceptions.Conflict(ErrorMessages.USER_ALREADY_WORKSPACE_MEMBER);
         }
+    }
+
+    /** 返回自己的角色和当前操作权，供客户端决定入口；服务端仍独立鉴权。 */
+    @Transactional(readOnly = true)
+    public WorkspaceMembership currentMembership(UUID workspaceId, UUID actorId, RequestMetadata request) {
+        return access.requireMembership(workspaceId, actorId, request).membership();
+    }
+
+    /** 成员变更在空间级锁内复查权限及最后管理员，角色与状态一起原子更新。 */
+    @Transactional
+    public WorkspaceMembership updateMember(
+            UUID workspaceId,
+            UUID userId,
+            Set<String> roles,
+            String status,
+            long expectedVersion,
+            UUID actorId,
+            RequestMetadata request) {
+        access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
+        workspaces.lockMembershipChanges(workspaceId);
+        WorkspaceContext context =
+                access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
+        WorkspaceMembership current = workspaces
+                .findMembership(workspaceId, userId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
+        if (current.lockVersion() != expectedVersion) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
+        }
+        Set<WorkspaceRole> assignedRoles = parseRoles(roles);
+        if (assignedRoles.contains(WorkspaceRole.OWNER) != current.roles().contains(WorkspaceRole.OWNER)) {
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.OWNER_ROLE_IMMUTABLE);
+        }
+        MembershipStatus targetStatus;
+        try {
+            targetStatus = MembershipStatus.valueOf(status);
+        } catch (IllegalArgumentException | NullPointerException exception) {
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_MEMBERSHIP_STATUS);
+        }
+        WorkspaceMembership proposed = new WorkspaceMembership(
+                workspaceId,
+                userId,
+                current.username(),
+                current.displayName(),
+                assignedRoles,
+                targetStatus,
+                expectedVersion);
+        if (current.isAdministrator()
+                && !proposed.isAdministrator()
+                && workspaces.countOtherActiveAdministrators(workspaceId, userId) == 0) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.LAST_ADMINISTRATOR_REQUIRED);
+        }
+        WorkspaceMembership saved =
+                workspaces.updateMember(workspaceId, userId, assignedRoles, targetStatus, expectedVersion);
+        audit.recordSuccess(
+                AuditContext.actor(workspaceId, context.actorId(), request),
+                AuditAction.MEMBERSHIP_UPDATE,
+                "Membership",
+                userId);
+        return saved;
+    }
+
+    private Set<WorkspaceRole> parseRoles(Set<String> roles) {
+        if (roles == null || roles.isEmpty()) {
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE);
+        }
+        return roles.stream()
+                .map(role -> WorkspaceRole.parse(role)
+                        .orElseThrow(() -> new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE)))
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /** 分页查询工作空间审计事件。 */

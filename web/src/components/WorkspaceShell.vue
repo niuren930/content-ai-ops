@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import type { Asset, AssetFile, AuditEvent, Member, PageKey, User, Workspace } from '../types/api'
+import type { Asset, AssetFile, AuditEvent, Member, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
 import AuditPanel from './AuditPanel.vue'
 import MembersPanel from './MembersPanel.vue'
 import OverviewPanel from './OverviewPanel.vue'
+import type { PlatformApi } from '../api/platform'
+import AssetVersionsPanel from './AssetVersionsPanel.vue'
 
 const props = defineProps<{
+  api?: PlatformApi
+  currentMembership?: Member | null
   user: User | null
   workspaces: Workspace[]
   selectedWorkspaceId: string
@@ -19,6 +23,9 @@ const props = defineProps<{
   auditEvents: AuditEvent[]
   membersDenied: boolean
   auditDenied: boolean
+  permissions: WorkspacePermission[]
+  workspaceLoading: boolean
+  memberBusy: boolean
   errorMessage: string
   busy: boolean
   fileBusy: boolean
@@ -26,15 +33,19 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'switchWorkspace', workspaceId: string): void
+  (event: 'refreshWorkspace'): void
   (event: 'setPage', page: PageKey): void
   (event: 'logout'): void
   (event: 'createWorkspace', name: string): void
   (event: 'createAsset', title: string): void
+  (event: 'addMember', username: string, roles: WorkspaceRole[]): void
+  (event: 'updateMember', userId: string, update: MemberUpdate): void
   (event: 'selectAsset', assetId: string): void
   (event: 'refreshAssetFiles'): void
   (event: 'uploadAssetFile', assetId: string, file: File): void
   (event: 'loadMoreAssetFiles'): void
   (event: 'downloadAssetFile', file: AssetFile): void
+  (event: 'versionChanged'): void
 }>()
 
 /** 读取下拉框当前值并通知状态层切换工作空间。 */
@@ -45,6 +56,18 @@ function onWorkspaceChange(event: Event) {
 /** 将资产文件上传事件的两个参数显式转发给根组件。 */
 function forwardUploadAssetFile(assetId: string, file: File) {
   emit('uploadAssetFile', assetId, file)
+}
+
+function forwardAddMember(username: string, roles: WorkspaceRole[]) {
+  emit('addMember', username, roles)
+}
+
+function forwardUpdateMember(userId: string, update: MemberUpdate) {
+  emit('updateMember', userId, update)
+}
+
+function can(permission: WorkspacePermission) {
+  return props.permissions.includes(permission)
 }
 </script>
 
@@ -63,13 +86,13 @@ function forwardUploadAssetFile(assetId: string, file: File) {
         <button type="button" :class="{ current: props.page === 'overview' }" @click="emit('setPage', 'overview')">
           概览
         </button>
-        <button type="button" :class="{ current: props.page === 'assets' }" @click="emit('setPage', 'assets')">
+        <button v-if="can('ASSET_READ')" type="button" :class="{ current: props.page === 'assets' }" @click="emit('setPage', 'assets')">
           内容资产
         </button>
-        <button type="button" :class="{ current: props.page === 'members' }" @click="emit('setPage', 'members')">
+        <button v-if="can('WORKSPACE_MANAGE_MEMBERS')" type="button" :class="{ current: props.page === 'members' }" @click="emit('setPage', 'members')">
           成员与权限
         </button>
-        <button type="button" :class="{ current: props.page === 'audit' }" @click="emit('setPage', 'audit')">
+        <button v-if="can('WORKSPACE_VIEW_AUDIT')" type="button" :class="{ current: props.page === 'audit' }" @click="emit('setPage', 'audit')">
           审计记录
         </button>
       </nav>
@@ -85,26 +108,30 @@ function forwardUploadAssetFile(assetId: string, file: File) {
           <span class="muted">工作空间</span>
           <h2>{{ props.selectedWorkspace?.name || '尚未创建工作空间' }}</h2>
         </div>
-        <span class="user-pill">{{ props.user?.username }}</span>
+        <div class="inline-form"><button v-if="props.selectedWorkspaceId" class="secondary" type="button" :disabled="props.workspaceLoading" @click="emit('refreshWorkspace')">刷新工作空间</button><span class="user-pill">{{ props.user?.username }}</span></div>
       </header>
       <p v-if="props.errorMessage" class="notice page-notice">{{ props.errorMessage }}</p>
 
+      <p v-if="props.workspaceLoading" role="status">正在加载工作空间…</p>
       <OverviewPanel
-        v-if="props.page === 'overview'"
-        :asset-count="props.assets.length"
-        :member-count="props.members.length"
-        :audit-count="props.auditEvents.length"
+        v-else-if="props.page === 'overview'"
+        :asset-count="can('ASSET_READ') ? props.assets.length : null"
+        :member-count="can('WORKSPACE_MANAGE_MEMBERS') ? props.members.length : null"
+        :audit-count="can('WORKSPACE_VIEW_AUDIT') ? props.auditEvents.length : null"
         :busy="props.busy"
         @create-workspace="emit('createWorkspace', $event)"
       />
       <AssetsPanel
-        v-else-if="props.page === 'assets'"
+        v-else-if="props.page === 'assets' && can('ASSET_READ')"
+        :key="props.selectedWorkspaceId"
         :assets="props.assets"
         :selected-asset-id="props.selectedAssetId"
         :asset-files="props.assetFiles"
         :asset-files-has-more="props.assetFilesHasMore"
         :busy="props.busy"
         :file-busy="props.fileBusy"
+        :can-create="can('ASSET_WRITE')"
+        :can-upload="can('FILE_WRITE')"
         @create-asset="emit('createAsset', $event)"
         @select-asset="emit('selectAsset', $event)"
         @refresh-asset-files="emit('refreshAssetFiles')"
@@ -113,11 +140,29 @@ function forwardUploadAssetFile(assetId: string, file: File) {
         @download-asset-file="emit('downloadAssetFile', $event)"
       />
       <MembersPanel
-        v-else-if="props.page === 'members'"
+        v-else-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS')"
+        :key="props.selectedWorkspaceId"
         :members="props.members"
         :denied="props.membersDenied"
+        :busy="props.memberBusy"
+        @add-member="forwardAddMember"
+        @update-member="forwardUpdateMember"
       />
-      <AuditPanel v-else :events="props.auditEvents" :denied="props.auditDenied" />
+      <AuditPanel v-else-if="props.page === 'audit' && can('WORKSPACE_VIEW_AUDIT')" :events="props.auditEvents" :denied="props.auditDenied" />
+      <p v-else class="notice">当前角色无权打开此页面，请返回概览或重新选择工作空间。</p>
+      <AssetVersionsPanel
+        v-if="!props.workspaceLoading && props.page === 'assets' && can('ASSET_READ') && props.api && props.assets.find(asset => asset.id === props.selectedAssetId)"
+        :key="`${props.selectedWorkspaceId}/${props.selectedAssetId}`"
+        :api="props.api"
+        :workspace-id="props.selectedWorkspaceId"
+        :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
+        :asset="props.assets.find(asset => asset.id === props.selectedAssetId)!"
+        :files="props.assetFiles"
+        :user-id="props.user?.id ?? ''"
+        :permissions="props.permissions"
+        :operator="props.currentMembership?.roles.includes('OPERATOR') ?? false"
+        @changed="emit('versionChanged')"
+      />
     </main>
   </div>
 </template>

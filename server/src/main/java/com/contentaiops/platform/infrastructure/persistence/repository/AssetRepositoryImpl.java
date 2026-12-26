@@ -18,6 +18,24 @@ import org.springframework.stereotype.Repository;
 public class AssetRepositoryImpl implements AssetRepository {
     private final AssetMapper mapper;
 
+    public void recordCreator(UUID workspaceId, UUID assetId, UUID actorId) {
+        mapper.recordCreator(workspaceId, assetId, actorId);
+    }
+
+    public boolean isVisibleTo(UUID workspaceId, UUID assetId, UUID actorId) {
+        return mapper.visible(workspaceId, assetId, actorId);
+    }
+
+    public boolean isOwnedBy(UUID workspaceId, UUID assetId, UUID actorId) {
+        return mapper.owned(workspaceId, assetId, actorId);
+    }
+
+    public List<Asset> findVisible(UUID workspaceId, UUID actorId, long offset, int limit) {
+        return mapper.visiblePage(workspaceId, actorId, offset, limit).stream()
+                .map(this::toDomain)
+                .toList();
+    }
+
     /** 创建资产持久化适配器并注入 MyBatis-Plus Mapper。 */
     public AssetRepositoryImpl(AssetMapper mapper) {
         this.mapper = mapper;
@@ -60,7 +78,8 @@ public class AssetRepositoryImpl implements AssetRepository {
                 asset.status(),
                 asset.createdAt(),
                 asset.updatedAt(),
-                asset.lockVersion() + 1);
+                asset.lockVersion() + 1,
+                asset.currentVersionId());
     }
 
     /** 按工作空间和分页窗口查询资产。 */
@@ -89,6 +108,7 @@ public class AssetRepositoryImpl implements AssetRepository {
                 AssetStatus.valueOf(entity.getStatus()),
                 entity.getCreatedAt(),
                 entity.getUpdatedAt(),
-                entity.getLockVersion());
+                entity.getLockVersion(),
+                entity.getCurrentVersionId());
     }
 }

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -114,7 +115,7 @@ class PlatformFlowIT {
         Boolean validated = jdbcTemplate.queryForObject(
                 "SELECT convalidated FROM pg_constraint WHERE conname = 'asset_status_check'", Boolean.class);
 
-        assertThat(applied).isGreaterThanOrEqualTo(6);
+        assertThat(applied).isGreaterThanOrEqualTo(8);
         assertThat(flyway.info().pending()).isEmpty();
         assertThat(validated).isTrue();
 
@@ -212,7 +213,7 @@ class PlatformFlowIT {
     }
 
     @Test
-    void staleAssetVersionCannotOverwriteNewerStateOrCrossWorkspace() throws Exception {
+    void staleAssetLockVersionCannotOverwriteNewerStateOrCrossWorkspace() throws Exception {
         String token = registerAndLogin("concurrent");
         String workspaceId = createWorkspace(token, "Concurrent workspace");
         String secondWorkspaceId = createWorkspace(token, "Second workspace");
@@ -606,6 +607,315 @@ class PlatformFlowIT {
         }
     }
 
+    @Test
+    void ownerNeedsExplicitBusinessRoleAndStaleRoleUpdatesCannotRestoreAccess() throws Exception {
+        String token = registerAndLogin("owner-scope");
+        String workspaceId = createAdministrativeWorkspace(token, "Admin only");
+        JsonNode membership = currentMembership(token, workspaceId);
+        String userId = membership.path("userId").asText();
+        assertThat(membership.path("permissions").toString()).doesNotContain("FILE_READ", "ASSET_READ");
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets", workspaceId)
+                        .header("satoken", token))
+                .andExpect(status().isForbidden());
+        updateMember(token, workspaceId, userId, List.of("OWNER", "OPERATOR"), "ACTIVE", 0)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lockVersion").value(1));
+        String assetId = createAsset(token, workspaceId, "Explicit access");
+        updateMember(token, workspaceId, userId, List.of("OWNER"), "ACTIVE", 1).andExpect(status().isOk());
+        updateMember(token, workspaceId, userId, List.of("OWNER", "OPERATOR"), "ACTIVE", 0)
+                .andExpect(status().isConflict());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets/{assetId}", workspaceId, assetId)
+                        .header("satoken", token))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void producerCannotPublishAndLegacyPublicationDoesNotApproveDrafts() throws Exception {
+        String owner = registerAndLogin("publisher-owner");
+        String producer = registerAndLogin("producer");
+        String workspaceId = createWorkspace(owner, "Publication boundary");
+        addMember(owner, workspaceId, producer, List.of("PRODUCER"));
+        String assetId = createAsset(producer, workspaceId, "Unreviewed draft");
+        mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/assets/{assetId}/publish", workspaceId, assetId)
+                        .header("satoken", producer))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/assets/{assetId}/publish", workspaceId, assetId)
+                        .header("satoken", owner))
+                .andExpect(status().isConflict());
+        assertThat(assets.findById(UUID.fromString(workspaceId), UUID.fromString(assetId))
+                        .orElseThrow()
+                        .status())
+                .isEqualTo(com.contentaiops.platform.domain.asset.AssetStatus.DRAFT);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id = ? AND action = 'ASSET_PUBLISH' AND outcome = 'DENIED'",
+                        Integer.class,
+                        UUID.fromString(workspaceId)))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void disabledMembershipRejectsExistingSessionAndCanBeReenabled() throws Exception {
+        String owner = registerAndLogin("disable-owner");
+        String operator = registerAndLogin("disabled-operator");
+        String workspaceId = createWorkspace(owner, "Disabled membership");
+        JsonNode member = addMember(owner, workspaceId, operator, List.of("OPERATOR"));
+        String userId = member.path("userId").asText();
+        updateMember(owner, workspaceId, userId, List.of("OPERATOR"), "DISABLED", 0)
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets", workspaceId)
+                        .header("satoken", operator))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/members/me", workspaceId)
+                        .header("satoken", operator))
+                .andExpect(status().isForbidden());
+        updateMember(owner, workspaceId, userId, List.of("OPERATOR"), "ACTIVE", 1)
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets", workspaceId)
+                        .header("satoken", operator))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void concurrentSelfDisablingAdministratorsAlwaysLeaveOneActiveAdministrator() throws Exception {
+        String owner = registerAndLogin("last-owner");
+        String admin = registerAndLogin("last-admin");
+        String workspaceId = createAdministrativeWorkspace(owner, "Last administrator");
+        String ownerId = currentMembership(owner, workspaceId).path("userId").asText();
+        String adminId = addMember(owner, workspaceId, admin, List.of("ADMIN"))
+                .path("userId")
+                .asText();
+        var ready = new java.util.concurrent.CountDownLatch(2);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                return updateMember(owner, workspaceId, ownerId, List.of("OWNER"), "DISABLED", 0)
+                        .andReturn()
+                        .getResponse()
+                        .getStatus();
+            });
+            var second = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                return updateMember(admin, workspaceId, adminId, List.of("ADMIN"), "DISABLED", 0)
+                        .andReturn()
+                        .getResponse()
+                        .getStatus();
+            });
+            assertThat(ready.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            assertThat(List.of(
+                            first.get(15, java.util.concurrent.TimeUnit.SECONDS),
+                            second.get(15, java.util.concurrent.TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM membership WHERE workspace_id = ? AND status = 'ACTIVE'",
+                        Integer.class,
+                        UUID.fromString(workspaceId)))
+                .isEqualTo(1);
+    }
+
+    @Test
+    void withdrawalBlocksOldFileAccessWithoutRevokingIndependentSharedAsset() throws Exception {
+        String token = registerAndLogin("withdraw-files");
+        String workspaceId = createWorkspace(token, "Withdrawal");
+        String firstAsset = createAsset(token, workspaceId, "First asset");
+        String secondAsset = createAsset(token, workspaceId, "Independent asset");
+        byte[] content = "shared withdrawal content".getBytes(StandardCharsets.UTF_8);
+        String fileId = dataValue(
+                uploadFile(token, workspaceId, firstAsset, "a.txt", "text/plain", content)
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        uploadFile(token, workspaceId, secondAsset, "b.txt", "text/plain", content)
+                .andExpect(status().isCreated());
+        processing.runBatch(100);
+        for (String assetId : List.of(firstAsset, secondAsset)) {
+            Asset asset = assets.findById(UUID.fromString(workspaceId), UUID.fromString(assetId))
+                    .orElseThrow();
+            asset.publish(OffsetDateTime.now(clock));
+            assets.update(asset);
+        }
+        uploadFile(token, workspaceId, firstAsset, "changed.txt", "text/plain", new byte[] {1})
+                .andExpect(status().isConflict());
+        mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/assets/{assetId}/withdraw", workspaceId, firstAsset)
+                        .header("satoken", token))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets/{assetId}/files", workspaceId, firstAsset)
+                        .header("satoken", token))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/files/{fileId}/content", workspaceId, fileId)
+                        .header("satoken", token))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/assets/{assetId}/withdraw", workspaceId, secondAsset)
+                        .header("satoken", token))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/files/{fileId}/content", workspaceId, fileId)
+                        .header("satoken", token))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void versionReviewPublicationAndWithdrawalPreserveOldSnapshotAndCurrentPointer() throws Exception {
+        String owner = registerAndLogin("version-owner");
+        String reviewer = registerAndLogin("version-reviewer");
+        String workspaceId = createWorkspace(owner, "Version workflow");
+        String reviewerId = addMember(owner, workspaceId, reviewer, List.of("REVIEWER"))
+                .path("userId")
+                .asText();
+        String assetId = createAsset(owner, workspaceId, "Versioned guide");
+        String fileId = dataValue(
+                uploadFile(
+                                owner,
+                                workspaceId,
+                                assetId,
+                                "guide.txt",
+                                "text/plain",
+                                "version source".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        processing.runBatch(100);
+        var now = OffsetDateTime.now(clock);
+        var source = new com.contentaiops.platform.domain.asset.SourceLicense(
+                "SELF_AUTHORED",
+                "Synthetic source",
+                "Example team",
+                "Created",
+                now,
+                "Internal source",
+                "Synthetic evidence",
+                java.util.Set.of("EXTERNAL"),
+                java.util.Set.of("advisors"),
+                java.util.Set.of("LOCAL"),
+                java.util.Set.of("CN"),
+                now.minusDays(1),
+                now.plusDays(30));
+        var content = new com.contentaiops.platform.domain.asset.VersionContent(
+                "Guide v1", "guide", java.util.Set.of(), List.of(UUID.fromString(fileId)), source, null);
+        String root = "/api/v1/workspaces/" + workspaceId + "/assets/" + assetId + "/versions";
+        MvcResult first = mockMvc.perform(post(root)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("content", content))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String versionId = dataValue(first, "id");
+        mockMvc.perform(post(root + "/" + versionId + "/submit")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 0, "reviewerId", reviewerId))))
+                .andExpect(status().isOk());
+        var passed = Map.of("CONTENT_CORRECT", true, "FORMAT_READABLE", true, "PURPOSE_MATCH", true);
+        mockMvc.perform(post(root + "/" + versionId + "/review")
+                        .header("satoken", reviewer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("lockVersion", 1, "approved", true, "reason", "Reviewed", "checks", passed))))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(root + "/" + versionId + "/license")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("lockVersion", 2, "decision", "VERIFIED", "reason", "Evidence checked"))))
+                .andExpect(status().isOk());
+        var scope = new com.contentaiops.platform.domain.asset.PublicationScope(
+                "EXTERNAL", "advisors", "LOCAL", "CN", now, now.plusDays(10));
+        mockMvc.perform(post(root + "/" + versionId + "/publish")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 3, "scope", scope))))
+                .andExpect(status().isOk());
+        UUID secondKey = UUID.randomUUID();
+        MvcResult second = mockMvc.perform(post(root)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", secondKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("content", content, "previousVersionId", versionId))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String secondId = dataValue(second, "id");
+        mockMvc.perform(post(root)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", secondKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("content", content, "previousVersionId", versionId))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.id").value(secondId));
+        mockMvc.perform(post(root + "/" + secondId + "/submit")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 0, "reviewerId", reviewerId))))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(root + "/" + secondId + "/review")
+                        .header("satoken", reviewer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion", 1, "approved", false, "reason", "Needs revision", "checks", passed))))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets/{assetId}", workspaceId, assetId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentVersionId").value(versionId));
+        mockMvc.perform(get(root + "/" + secondId + "/decisions").header("satoken", reviewer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].reason").value("Needs revision"));
+        mockMvc.perform(post(root + "/" + versionId + "/withdraw")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 4, "reason", "Outdated"))))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(root + "/" + versionId + "/files/" + fileId + "/content")
+                        .header("satoken", owner))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets/{assetId}", workspaceId, assetId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentVersionId").doesNotExist());
+    }
+
+    private JsonNode currentMembership(String token, String workspaceId) throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/members/me", workspaceId)
+                        .header("satoken", token))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper
+                .readTree(result.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data");
+    }
+
+    private JsonNode addMember(String owner, String workspaceId, String memberToken, List<String> roles)
+            throws Exception {
+        MvcResult user = mockMvc.perform(get("/api/v1/auth/me").header("satoken", memberToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        String username = dataValue(user, "username");
+        MvcResult result = mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/members", workspaceId)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("username", username, "roles", roles))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper
+                .readTree(result.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data");
+    }
+
+    private org.springframework.test.web.servlet.ResultActions updateMember(
+            String token, String workspaceId, String userId, List<String> roles, String status, long lockVersion)
+            throws Exception {
+        return mockMvc.perform(put("/api/v1/workspaces/{workspaceId}/members/{userId}", workspaceId, userId)
+                .header("satoken", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(
+                        Map.of("roles", roles, "status", status, "lockVersion", lockVersion))));
+    }
+
     private String registerAndLogin(String prefix) throws Exception {
         String username = prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
         String password = "password123";
@@ -636,6 +946,14 @@ class PlatformFlowIT {
     }
 
     private String createWorkspace(String token, String name) throws Exception {
+        String workspaceId = createAdministrativeWorkspace(token, name);
+        String userId = currentMembership(token, workspaceId).path("userId").asText();
+        updateMember(token, workspaceId, userId, List.of("OWNER", "OPERATOR", "PUBLISHER"), "ACTIVE", 0)
+                .andExpect(status().isOk());
+        return workspaceId;
+    }
+
+    private String createAdministrativeWorkspace(String token, String name) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/v1/workspaces")
                         .header("satoken", token)
                         .contentType(MediaType.APPLICATION_JSON)

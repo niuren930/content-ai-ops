@@ -1,19 +1,29 @@
 # Content AI Ops
 
-开源内容资产 AI 运营平台。当前已完成 D0 基础骨架、D1 身份/工作空间/权限/审计基线、D2 资产文件上传与存储基线，以及 D3 文件安全扫描与异步处理基线。
+开源内容资产 AI 运营平台。当前具备身份与空间、成员角色组合、初步文件存储与扫描，以及独立版本、来源许可核验、逐项审核、入库和撤回的基础人工链路，正在按需求补齐 v0.1。批量导入、计划缺口、制作单、发布清单、领取和反馈闭环尚未完成。
 
-## D0 已包含
+## 需求与开发基线
+
+- 当前范围与优先级：[核心 MVP 需求规格书 v0.1](docs/内容资产与AI运营平台-五份研发文档-D1.1/open-source-core-mvp-requirements-v0.1.md)。
+- 任务、依赖和关闭条件：[v0.1 开发任务清单](docs/内容资产与AI运营平台-五份研发文档-D1.1/open-source-core-v0.1-development-task-list.md)。任务编号默认指这份清单。
+- 业务规则补充：同目录的 02 平台 PRD；长期架构与扩展边界参考 03/04；教育专用规则按 05 留在私有模块。
+- 实施前偏差：[对照分析](docs/implementation-gap-analysis.md)；修复状态与待办：[开发进度](docs/development-progress.md)；术语：[CONTEXT](CONTEXT.md)。
+
+原五份规划与新增 MVP 的同名版本和任务编号存在差异。当前以新增 MVP 规格及其任务清单作为执行基线，冲突需显式记录。旧 README 中的“D3 文件扫描”是历史工程标签，不代表新计划的 D3“计划和制作”已完成。
+
+## 已包含的基础能力
 
 - `server/`：Spring Boot 3.4、Java 21 API 骨架；
 - `web/`：Vue 3 + Vite 前端壳；
-- `contracts/openapi.yaml`：v1 基础 API 契约；
+- [中文接口文档](contracts/openapi.yaml)：OpenAPI 3.1 契约，包含接口规则、请求参数、响应和模型字段说明；
 - `server/src/main/resources/db/migration/`：PostgreSQL/Flyway 基线迁移唯一来源；
 - `docker-compose.yml`：PostgreSQL、API 和 Web 本地环境；
 - `.github/workflows/ci.yml`：后端单测与 PostgreSQL 集成测试、前端 lint/类型检查/测试/构建、OpenAPI 校验和容器构建；
 - `scripts/reset-test-db.ps1` / `scripts/reset-test-db.sh`：测试库重置和迁移入口。
-- D1：Sa-Token 登录、注册、工作空间、成员角色、资产空间隔离和审计记录。
-- D2：工作空间内文件上传、SHA-256 自动去重、资产文件关联、租户隔离下载、权限与审计，以及本地文件存储适配器。
-- D3：事务性 Outbox、幂等处理任务、定时 Worker、文件安全状态机、恶意内容扫描端口与感染文件下载隔离。
+- 身份与空间：Sa-Token 登录、注册、工作空间、成员角色组合、停用、并发配置保护和审计；管理身份不默认授予正文权限。
+- 文件存储：空间内单文件上传、SHA-256 自动去重、资产文件关联、鉴权下载、撤回关联检查和本地存储适配器。
+- 文件处理：事务性 Outbox、幂等处理任务、定时 Worker、文件安全状态机、扫描端口与感染文件下载隔离。
+- 版本与审核：内容/文件快照、来源许可、独立审核与退回重交、许可核验与撤销、当前正式版指针、版本级受控下载和审核历史。
 
 ## 本地启动
 
@@ -83,17 +93,28 @@ mvn spring-boot:run
 - 工作空间资源统一嵌套在 `/api/v1/workspaces/{workspaceId}/...` 下；
 - 所有列表接口统一接收 `page`（从 0 开始）与 `size`（1–100），返回 `{ items, page, size, hasMore }`；
 - 业务错误统一返回 RFC 9457 Problem Details，错误码位于 `code` 字段；
-- 修改 API 时必须同步更新 `contracts/openapi.yaml`，CI 会执行 Redocly 校验。
+- 修改 API 时必须同步更新 [中文接口文档](contracts/openapi.yaml)。在 `web` 目录执行 `npm run lint:openapi`，先检查中文说明完整性，再执行 Redocly 契约校验，CI 同步执行。
 
-### D2 文件接口
+### 成员与内容权限
+
+- 创建空间后初始角色只有 OWNER，允许管理成员和审计元数据。需要操作内容时，在“成员与权限”中明确为自己或其他成员分配 OPERATOR、PRODUCER、REVIEWER、PUBLISHER 或 VIEWER 等业务角色。
+- OWNER/ADMIN 不默认拥有正文权限；PRODUCER/OPERATOR 不拥有发布和撤回权限。CONSUMER 不拥有后台原文件读取权，后续通过受控领取访问。
+- `GET /api/v1/workspaces/{workspaceId}/members/me` 返回自己的角色、当前操作权和 `lockVersion`。
+- 添加成员支持原 `role` 或新 `roles` 数组，两者只能提供一个；当前添加的是已注册账号，邀请链接生命周期仍待实现。
+- `PUT /api/v1/workspaces/{workspaceId}/members/{userId}` 同时提交 `roles`、`status` 和读取到的 `lockVersion`。过期配置返回 409；不能停用最后一名有效管理员，不能通过此接口转移 OWNER 身份。
+- 成员停用与角色撤销在下一次服务端空间请求生效。制作人只可写本人创建的资产与提交文件，审核人只可读审受派版本；运营、发布和只读负责人的显式角色提供空间范围读取。只读角色与制作角色组合不会扩大制作范围。自定义对象授权、受众组和完整显式拒绝策略仍待实现。
+
+### 文件接口
 
 - `POST /api/v1/workspaces/{workspaceId}/assets/{assetId}/files`：`multipart/form-data` 上传单个文件并幂等关联到资产；
 - `GET /api/v1/workspaces/{workspaceId}/assets/{assetId}/files`：分页查询资产关联文件；
 - `GET /api/v1/workspaces/{workspaceId}/files/{fileId}/content`：鉴权下载文件，强制以附件和 `nosniff` 返回；
 - 同一工作空间内文件按 SHA-256 去重；同一资产重复关联同一文件保持幂等；
-- 文件对象保存内容元数据与处理状态；上传后的安全扫描由 D3 异步 Worker 推进，正文解析和向量处理留待后续阶段。
+- 上传仅关联状态为 DRAFT 的资产候选文件池，历史 PUBLISHED/WITHDRAWN 资产仍禁止追加。新流程的版本内容与文件集合独立冻结，新候选文件不改变旧版本。
+- 被撤回资产的文件列表拒绝读取；原 fileId 下载要求仍有同空间未撤回资产关联。同一文件被另一独立资产合法复用时，保留该资产的内部取用。
+- 文件对象保存内容元数据与处理状态；上传后的安全扫描由异步 Worker 推进，正文解析和向量处理留待后续阶段。
 
-### D3 文件安全处理
+### 文件安全处理
 
 - 文件上传事务同时写入 `outbox_event`，由后台 Worker 原子领取并幂等创建 `SECURITY_SCAN` 任务；
 - 文件安全状态按 `NOT_SCANNED → SCANNING → CLEAN/INFECTED` 流转，扫描异常进入 `SCAN_FAILED` 并按退避策略重试，最多 3 次；
@@ -101,6 +122,23 @@ mvn spring-boot:run
 - 扫描结果写入系统审计 `FILE_SECURITY_SCAN`；仅 `CLEAN` 文件允许下载，扫描中返回 `409`，`INFECTED`/`SCAN_FAILED` 返回 `403`；
 - 因扫描器故障进入终态失败的任务，在新上传事件到达时会重置并以新配置重新入队扫描；
 - 前端文件表展示安全状态，并提供“刷新状态”按钮获取 Worker 处理后的最新结果。
+
+### 版本、许可和审核
+
+资源中心选中资产后，可在“版本、许可与审核”登记独立版本。确认登记将选中文件标记为 IMPORTED；安全检查与正文处理状态独立保存。版本创建须携带 UUID 格式 `Idempotency-Key`，重试同一内容返回同一版本，不重复入库。
+
+新接口位于 `/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions`：
+
+- GET/POST：按范围分页查看版本、确认不可变快照；新稿引用旧稿 ID，不覆盖旧内容。
+- `/{versionId}/submit`：选择有效且非制作人本人的审核人。
+- `/{versionId}/review`：逐项检查必需验收项，通过或填写原因退回；修订另建新版本。
+- `/{versionId}/license`：发布负责人核对完整来源、证据、用途、受众、渠道、地域和期限，追加通过/不通过/撤销记录。
+- `/{versionId}/publish`：须审核通过、许可已核验且覆盖完整目标窗口、文件已登记并扫描通过；发布为内容入库，尚不向受众开放领取。
+- `/{versionId}/withdraw`：带原因撤回确定版本，清除匹配的当前正式版指针，不自动回退到旧版。
+- `/{versionId}/decisions`：分页查询审核项、意见及许可核验历史。
+- `/{versionId}/files/{fileId}/content`：重新鉴权下载确定版本；撤回、许可撤销或已发布版本许可失效时拒绝。旧 fileId 入口也检查有效且当前用户有权的关联，不能借其他人的有效资产放行。
+
+版本动作均携带读取到的 `lockVersion`，过期决定返回 409。创建草稿和退回不改变当前正式版，只有实际发布成功才切换指针。来源和时间按 UTC 规范化，避免相同请求因时区表示不同被误判。许可声明随版本冻结，补充或变更声明需新版本；核验决定保留独立历史。
 
 ### 代码风格
 
@@ -143,5 +181,13 @@ $env:CONFIRM_RESET = 'YES'
 
 ## 当前边界
 
-D3 已完成恶意内容扫描与异步任务基线，但仍不包含正文抽取、AI 结构化解析、向量索引、教育规则或真实渠道连接器；默认签名扫描器不是生产级病毒库，生产部署应切换 ClamAV 或其他安全引擎。本地文件存储面向单实例部署，后续可经 `FileStorage` 端口替换为对象存储。后续开发以 `contracts/openapi.yaml`、`docs/architecture.md` 和 ADR 为准。
+旧 `POST /assets/{assetId}/publish` 继续保持停用：无发布权返回 403，有发布权返回 409，需使用上述版本流程。资产旧 `status` 不能代替版本状态，当前正式版以 `currentVersionId` 为准。
+
+V7 迁移把原角色原样转为角色集合，OWNER/ADMIN 不会自动补发内容权限。升级时应同步部署 API 与 Web，由管理员明确配置业务角色。迁移不把既有资产自动认定为已审核版本。直接回切到旧授权代码会恢复旧管理员正文权限，不能作为安全回退方案。
+
+V8 新增版本、文件快照关联、核验/审核历史及当前正式版指针，不把历史数据自动认定为已审核版本。历史资产缺少创建人时，不根据上传记录自动授予整项资产编辑权，由获明确运营授权者处理。V8 写入 IMPORTED 后旧程序无法完整解释文件状态，不应直接回切旧二进制。
+
+表和字段通过 SQL `COMMENT ON` 维护数据库注释，新增字段须与迁移一同提供注释。V9 仅补齐历史 Outbox 和文件处理任务主键注释，不修改结构或业务数据；已发布的 V1–V6 保持原文。YAML 配置中的中文注释说明用途、单位、默认值和环境变量覆盖方式，具体约定见 [AGENTS.md](AGENTS.md) 与 [贡献指南](CONTRIBUTING.md)。
+
+当前仍缺完整上传批次/CSV、完整 MIME/配额/加密预检、多来源和共享许可治理、计划缺口、制作单、发布领取、反馈及业务导出恢复。默认签名扫描器只用于开发，当前功能不代表 v0.1 已通过发布验收。本地存储后续可经 `FileStorage` 端口替换。后续变更应同时遵守上述需求基线、`contracts/openapi.yaml`、`docs/architecture.md` 和 ADR。
 

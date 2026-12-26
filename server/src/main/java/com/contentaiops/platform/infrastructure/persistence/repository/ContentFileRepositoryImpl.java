@@ -18,6 +18,11 @@ import org.springframework.stereotype.Repository;
 public class ContentFileRepositoryImpl implements ContentFileRepository {
     private final ContentFileMapper mapper;
 
+    @Override
+    public void markImported(UUID workspaceId, UUID fileId) {
+        mapper.markImported(workspaceId, fileId);
+    }
+
     /** 创建文件对象持久化适配器并注入 Mapper。 */
     public ContentFileRepositoryImpl(ContentFileMapper mapper) {
         this.mapper = mapper;

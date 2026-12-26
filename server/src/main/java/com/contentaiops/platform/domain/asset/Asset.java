@@ -19,6 +19,7 @@ public final class Asset {
     private final OffsetDateTime createdAt;
     private OffsetDateTime updatedAt;
     private final long lockVersion;
+    private final UUID currentVersionId;
 
     /** 仅通过工厂方法或持久化重建入口创建资产，确保字段经过统一校验。 */
     private Asset(
@@ -28,7 +29,8 @@ public final class Asset {
             AssetStatus status,
             OffsetDateTime createdAt,
             OffsetDateTime updatedAt,
-            long lockVersion) {
+            long lockVersion,
+            UUID currentVersionId) {
         this.id = Objects.requireNonNull(id, "id");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
         this.title = requireTitle(title);
@@ -36,11 +38,12 @@ public final class Asset {
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
         this.updatedAt = Objects.requireNonNull(updatedAt, "updatedAt");
         this.lockVersion = lockVersion;
+        this.currentVersionId = currentVersionId;
     }
 
     /** 创建一个处于草稿状态的新资产。 */
     public static Asset create(UUID workspaceId, String title, OffsetDateTime now) {
-        return new Asset(UUID.randomUUID(), workspaceId, title, AssetStatus.DRAFT, now, now, 0L);
+        return new Asset(UUID.randomUUID(), workspaceId, title, AssetStatus.DRAFT, now, now, 0L, null);
     }
 
     /** 从持久化数据重建资产。 */
@@ -52,7 +55,23 @@ public final class Asset {
             OffsetDateTime createdAt,
             OffsetDateTime updatedAt,
             long lockVersion) {
-        return new Asset(id, workspaceId, title, status, createdAt, updatedAt, lockVersion);
+        return new Asset(id, workspaceId, title, status, createdAt, updatedAt, lockVersion, null);
+    }
+
+    public static Asset reconstitute(
+            UUID id,
+            UUID workspaceId,
+            String title,
+            AssetStatus status,
+            OffsetDateTime createdAt,
+            OffsetDateTime updatedAt,
+            long lockVersion,
+            UUID currentVersionId) {
+        return new Asset(id, workspaceId, title, status, createdAt, updatedAt, lockVersion, currentVersionId);
+    }
+
+    public UUID currentVersionId() {
+        return currentVersionId;
     }
 
     /** 校验并规范化标题：去除首尾空白，不得为空且不超过 512 个字符。 */

@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import { ApiClient, ApiError } from '../api/client'
+import { ApiClient } from '../api/client'
 import { PlatformApi, type LoginPayload } from '../api/platform'
 import { ERROR_MESSAGES } from '../constants/messages'
 import type {
@@ -9,6 +9,9 @@ import type {
   AuthCredentials,
   AuthMode,
   Member,
+  MemberUpdate,
+  WorkspacePermission,
+  WorkspaceRole,
   PageKey,
   PageResult,
   User,
@@ -19,11 +22,6 @@ import type {
 const TOKEN_KEY = 'content-ai-ops.token'
 /** 本地持久化使用的当前工作空间键名。 */
 const WORKSPACE_KEY = 'content-ai-ops.workspace'
-/** 全局共享的 HTTP 客户端，保证认证状态一致。 */
-const client = new ApiClient()
-/** 基于统一 HTTP 客户端构建的平台接口集合。 */
-const api = new PlatformApi(client)
-
 /** 触发浏览器保存已经鉴权下载的 Blob。 */
 function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
@@ -41,21 +39,13 @@ function errorMessageOf(error: unknown, fallback: string = ERROR_MESSAGES.operat
   return error instanceof Error ? error.message : fallback
 }
 
-/** 将可选页面请求转换成“数据 + 是否因权限被拒绝”的结果。 */
-async function optionalPage<T>(request: Promise<PageResult<T>>) {
-  try {
-    return { result: await request, denied: false }
-  } catch (error) {
-    // 成员和审计接口可能因角色权限返回 403，此时保留页面并展示无权限提示。
-    if (error instanceof ApiError && error.status === 403) {
-      return { result: null, denied: true }
-    }
-    throw error
-  }
+function emptyPage<T>(): PageResult<T> {
+  return { items: [], page: 0, size: 50, hasMore: false }
 }
 
 /** 创建平台状态与操作集合，供根组件和各业务面板共享。 */
-export function usePlatform() {
+export function usePlatform(client = new ApiClient()) {
+  const api = new PlatformApi(client)
   // 会话恢复所需的基础状态。
   const token = ref(localStorage.getItem(TOKEN_KEY) ?? '')
   const user = ref<User | null>(null)
@@ -68,19 +58,25 @@ export function usePlatform() {
   const assetFiles = ref<AssetFile[]>([])
   const assetFilePage = ref(0)
   const assetFilesHasMore = ref(false)
-  const pendingFileOperations = ref(0)
+  const pendingFileOperations = ref(new Set<symbol>())
   const members = ref<Member[]>([])
   const auditEvents = ref<AuditEvent[]>([])
   const membersDenied = ref(false)
   const auditDenied = ref(false)
+  const currentMembership = ref<Member | null>(null)
+  const permissions = computed(() => currentMembership.value?.permissions ?? [])
+  const workspaceLoading = ref(false)
+  const memberBusy = ref(false)
   // 页面导航、认证模式和用户反馈状态。
   const page = ref<PageKey>('overview')
   const authMode = ref<AuthMode>('login')
   const authNotice = ref('')
   const errorMessage = ref('')
   const busy = ref(false)
-  const fileBusy = computed(() => pendingFileOperations.value > 0)
+  const fileBusy = computed(() => pendingFileOperations.value.size > 0)
   let assetFileRequestSequence = 0
+  let workspaceRequestSequence = 0
+  let workspaceListSequence = 0
 
   if (token.value) {
     client.setToken(token.value)
@@ -94,14 +90,38 @@ export function usePlatform() {
   )
   const isLoggedIn = computed(() => Boolean(token.value && user.value))
 
+  function can(permission: WorkspacePermission) {
+    return permissions.value.includes(permission)
+  }
+
+  function resetWorkspaceData() {
+    currentMembership.value = null
+    assets.value = []
+    selectedAssetId.value = ''
+    clearAssetFiles()
+    members.value = []
+    auditEvents.value = []
+    membersDenied.value = false
+    auditDenied.value = false
+    pendingFileOperations.value.clear()
+  }
+
+  function canOpenPage(nextPage: PageKey) {
+    return nextPage === 'overview' || (nextPage === 'assets' && can('ASSET_READ'))
+      || (nextPage === 'members' && can('WORKSPACE_MANAGE_MEMBERS'))
+      || (nextPage === 'audit' && can('WORKSPACE_VIEW_AUDIT'))
+  }
+
   /** 标记一次文件操作进行中，避免多个并发请求相互提前清除忙碌状态。 */
   function beginFileOperation() {
-    pendingFileOperations.value += 1
+    const operation = Symbol('file-operation')
+    pendingFileOperations.value.add(operation)
+    return operation
   }
 
   /** 完成一次文件操作并释放全局文件忙碌状态。 */
-  function finishFileOperation() {
-    pendingFileOperations.value = Math.max(0, pendingFileOperations.value - 1)
+  function finishFileOperation(operation: symbol) {
+    pendingFileOperations.value.delete(operation)
   }
 
   /** 清空文件列表并使所有旧请求失效，防止切换资产或工作空间后写入过期结果。 */
@@ -124,11 +144,14 @@ export function usePlatform() {
   /** 页面加载时根据本地令牌恢复用户与工作空间上下文。 */
   async function restoreSession() {
     if (!token.value) return
+    const requestToken = token.value
     try {
-      user.value = await api.me()
+      const restoredUser = await api.me()
+      if (token.value !== requestToken) return
+      user.value = restoredUser
       await refreshWorkspaces()
     } catch {
-      clearSession()
+      if (token.value === requestToken) clearSession()
     }
   }
 
@@ -168,7 +191,10 @@ export function usePlatform() {
 
   /** 刷新可见工作空间列表，并在原选择失效时自动选择第一个工作空间。 */
   async function refreshWorkspaces() {
+    const requestId = ++workspaceListSequence
+    const requestToken = token.value
     const result = await api.listWorkspaces(0, 100)
+    if (requestId !== workspaceListSequence || requestToken !== token.value) return
     workspaces.value = result.items
     if (!workspaces.value.some((item) => item.id === selectedWorkspaceId.value)) {
       selectedWorkspaceId.value = workspaces.value[0]?.id ?? ''
@@ -180,48 +206,90 @@ export function usePlatform() {
   /** 并行加载当前工作空间的资产、成员和审计数据。 */
   async function loadWorkspace() {
     const workspaceId = selectedWorkspaceId.value
+    const requestId = ++workspaceRequestSequence
+    resetWorkspaceData()
     if (!workspaceId) {
-      assets.value = []
-      selectedAssetId.value = ''
-      clearAssetFiles()
-      members.value = []
-      auditEvents.value = []
-      membersDenied.value = false
-      auditDenied.value = false
+      workspaceLoading.value = false
       return
     }
+    const isCurrent = () => requestId === workspaceRequestSequence && selectedWorkspaceId.value === workspaceId
+    workspaceLoading.value = true
+    try {
+      const membership = await api.currentMembership(workspaceId)
+      if (!isCurrent()) return
+      currentMembership.value = membership
+      const allowed = (permission: WorkspacePermission) => membership.permissions.includes(permission)
+      const [assetPage, memberPage, auditPage] = await Promise.all([
+        allowed('ASSET_READ') ? api.listAssets(workspaceId, 0, 50) : emptyPage<Asset>(),
+        allowed('WORKSPACE_MANAGE_MEMBERS') ? api.listMembers(workspaceId, 0, 50) : emptyPage<Member>(),
+        allowed('WORKSPACE_VIEW_AUDIT') ? api.listAudit(workspaceId, 0, 50) : emptyPage<AuditEvent>(),
+      ])
+      if (!isCurrent()) return
+      assets.value = assetPage.items
+      selectedAssetId.value = assets.value.find((asset) => asset.status !== 'WITHDRAWN')?.id ?? ''
+      members.value = memberPage.items
+      auditEvents.value = auditPage.items
+      membersDenied.value = !allowed('WORKSPACE_MANAGE_MEMBERS')
+      auditDenied.value = !allowed('WORKSPACE_VIEW_AUDIT')
+      if (!canOpenPage(page.value)) page.value = 'overview'
+      if (allowed('FILE_READ')) await loadAssetFiles(selectedAssetId.value)
+    } catch (error) {
+      if (isCurrent()) {
+        resetWorkspaceData()
+        errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.loadWorkspaceFailed)
+      }
+    } finally {
+      if (isCurrent()) workspaceLoading.value = false
+    }
+  }
 
-    clearAssetFiles()
-    const [assetPage, memberPage, auditPage] = await Promise.all([
-      api.listAssets(workspaceId, 0, 50),
-      optionalPage(api.listMembers(workspaceId, 0, 50)),
-      optionalPage(api.listAudit(workspaceId, 0, 50)),
-    ])
-    if (selectedWorkspaceId.value !== workspaceId) {
-      return
+  async function addMember(username: string, roles: WorkspaceRole[]) {
+    const workspaceId = selectedWorkspaceId.value
+    const requestId = workspaceRequestSequence
+    if (!workspaceId || !can('WORKSPACE_MANAGE_MEMBERS')) return
+    memberBusy.value = true
+    errorMessage.value = ''
+    try {
+      await api.addMember(workspaceId, username.trim(), roles)
+      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) await loadWorkspace()
+    } catch (error) {
+      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error)
+    } finally {
+      memberBusy.value = false
     }
-    assets.value = assetPage.items
-    if (!assets.value.some((item) => item.id === selectedAssetId.value)) {
-      selectedAssetId.value = assets.value[0]?.id ?? ''
+  }
+
+  async function updateMember(userId: string, update: MemberUpdate) {
+    const workspaceId = selectedWorkspaceId.value
+    const requestId = workspaceRequestSequence
+    if (!workspaceId || !can('WORKSPACE_MANAGE_MEMBERS')) return
+    memberBusy.value = true
+    errorMessage.value = ''
+    try {
+      await api.updateMember(workspaceId, userId, update)
+      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) await loadWorkspace()
+    } catch (error) {
+      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error)
+    } finally {
+      memberBusy.value = false
     }
-    members.value = memberPage.result?.items ?? []
-    auditEvents.value = auditPage.result?.items ?? []
-    membersDenied.value = memberPage.denied
-    auditDenied.value = auditPage.denied
-    await loadAssetFiles(selectedAssetId.value)
   }
 
   /** 创建工作空间后切换到新空间并刷新数据。 */
   async function createWorkspace(name: string) {
+    const requestToken = token.value
     errorMessage.value = ''
     busy.value = true
     try {
       const workspace = await api.createWorkspace(name.trim(), 'Asia/Shanghai')
+      if (token.value !== requestToken) return
+      workspaceRequestSequence += 1
+      resetWorkspaceData()
       selectedWorkspaceId.value = workspace.id
       persistWorkspace()
       await refreshWorkspaces()
     } catch (error) {
-      errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.createWorkspaceFailed)
+      if (token.value === requestToken) errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.createWorkspaceFailed)
     } finally {
       busy.value = false
     }
@@ -229,14 +297,16 @@ export function usePlatform() {
 
   /** 在当前工作空间创建资产并刷新工作台数据。 */
   async function createAsset(title: string) {
-    if (!selectedWorkspaceId.value) return
+    const workspaceId = selectedWorkspaceId.value
+    const requestId = workspaceRequestSequence
+    if (!workspaceId || !can('ASSET_WRITE')) return
     errorMessage.value = ''
     busy.value = true
     try {
-      await api.createAsset(selectedWorkspaceId.value, title.trim())
-      await loadWorkspace()
+      await api.createAsset(workspaceId, title.trim())
+      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) await loadWorkspace()
     } catch (error) {
-      errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.createAssetFailed)
+      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.createAssetFailed)
     } finally {
       busy.value = false
     }
@@ -246,7 +316,7 @@ export function usePlatform() {
   async function loadAssetFiles(assetId: string) {
     const workspaceId = selectedWorkspaceId.value
     clearAssetFiles()
-    if (!workspaceId || !assetId) {
+    if (!workspaceId || !assetId || !can('FILE_READ')) {
       return
     }
     const requestId = assetFileRequestSequence
@@ -261,15 +331,20 @@ export function usePlatform() {
 
   /** 切换当前文件面板选中的资产并刷新文件列表。 */
   async function selectAsset(assetId: string) {
+    const workspaceId = selectedWorkspaceId.value
     selectedAssetId.value = assetId
     errorMessage.value = ''
-    beginFileOperation()
+    const operation = beginFileOperation()
+    const loading = loadAssetFiles(assetId)
+    const requestId = assetFileRequestSequence
     try {
-      await loadAssetFiles(assetId)
+      await loading
     } catch (error) {
-      errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.loadAssetFilesFailed)
+      if (isCurrentAssetFileContext(workspaceId, assetId, requestId)) {
+        errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.loadAssetFilesFailed)
+      }
     } finally {
-      finishFileOperation()
+      finishFileOperation(operation)
     }
   }
 
@@ -280,22 +355,40 @@ export function usePlatform() {
     }
   }
 
+  async function refreshAsset() {
+    const workspaceId = selectedWorkspaceId.value
+    const assetId = selectedAssetId.value
+    const sequence = workspaceRequestSequence
+    if (!workspaceId || !assetId) return
+    try {
+      const current = await api.getAsset(workspaceId, assetId)
+      if (sequence !== workspaceRequestSequence || selectedAssetId.value !== assetId) return
+      assets.value = assets.value.map((asset) => asset.id === assetId ? current : asset)
+      await loadAssetFiles(assetId)
+    } catch (error) {
+      if (sequence === workspaceRequestSequence && selectedAssetId.value === assetId) errorMessage.value = errorMessageOf(error)
+    }
+  }
+
   /** 上传文件到指定资产，并刷新该资产的文件列表。 */
   async function uploadAssetFile(assetId: string, file: File) {
     const workspaceId = selectedWorkspaceId.value
-    if (!workspaceId) return
+    const requestId = workspaceRequestSequence
+    if (!workspaceId || !can('FILE_WRITE')) return
     errorMessage.value = ''
-    beginFileOperation()
+    const operation = beginFileOperation()
     try {
       await api.uploadAssetFile(workspaceId, assetId, file)
-      if (selectedWorkspaceId.value !== workspaceId || selectedAssetId.value !== assetId) {
+      if (requestId !== workspaceRequestSequence || selectedWorkspaceId.value !== workspaceId || selectedAssetId.value !== assetId) {
         return
       }
       await loadAssetFiles(assetId)
     } catch (error) {
-      errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.uploadAssetFileFailed)
+      if (requestId === workspaceRequestSequence && selectedWorkspaceId.value === workspaceId && selectedAssetId.value === assetId) {
+        errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.uploadAssetFileFailed)
+      }
     } finally {
-      finishFileOperation()
+      finishFileOperation(operation)
     }
   }
 
@@ -307,7 +400,7 @@ export function usePlatform() {
     const requestId = assetFileRequestSequence
     const nextPage = assetFilePage.value + 1
     errorMessage.value = ''
-    beginFileOperation()
+    const operation = beginFileOperation()
     try {
       const result = await api.listAssetFiles(workspaceId, assetId, nextPage, 50)
       if (!isCurrentAssetFileContext(workspaceId, assetId, requestId)) {
@@ -321,25 +414,30 @@ export function usePlatform() {
       assetFilePage.value = result.page
       assetFilesHasMore.value = result.hasMore
     } catch (error) {
-      errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.loadAssetFilesFailed)
+      if (isCurrentAssetFileContext(workspaceId, assetId, requestId)) {
+        errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.loadAssetFilesFailed)
+      }
     } finally {
-      finishFileOperation()
+      finishFileOperation(operation)
     }
   }
 
   /** 下载文件内容并交给浏览器保存。 */
   async function downloadAssetFile(file: AssetFile) {
     const workspaceId = selectedWorkspaceId.value
-    if (!workspaceId) return
+    const requestId = workspaceRequestSequence
+    if (!workspaceId || !can('FILE_READ')) return
     errorMessage.value = ''
-    beginFileOperation()
+    const operation = beginFileOperation()
     try {
       const blob = await api.downloadAssetFile(workspaceId, file.fileId)
-      saveBlob(blob, file.originalName)
+      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) saveBlob(blob, file.originalName)
     } catch (error) {
-      errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.downloadAssetFileFailed)
+      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) {
+        errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.downloadAssetFileFailed)
+      }
     } finally {
-      finishFileOperation()
+      finishFileOperation(operation)
     }
   }
 
@@ -355,14 +453,20 @@ export function usePlatform() {
     }
   }
 
+  async function refreshWorkspace() {
+    if (workspaceLoading.value) return
+    errorMessage.value = ''
+    await loadWorkspace()
+  }
+
   /** 尽量注销服务端会话，无论网络是否成功都清理本地状态。 */
   async function logout() {
+    const pendingLogout = api.logout()
+    clearSession()
     try {
-      await api.logout()
+      await pendingLogout
     } catch {
       // 服务端不可达时仍必须清理本地会话，避免用户被困在失效登录态。
-    } finally {
-      clearSession()
     }
   }
 
@@ -375,7 +479,7 @@ export function usePlatform() {
 
   /** 切换主工作区当前页面。 */
   function setPage(nextPage: PageKey) {
-    page.value = nextPage
+    page.value = canOpenPage(nextPage) ? nextPage : 'overview'
   }
 
   /** 将当前工作空间 ID 持久化，供下次打开页面时恢复。 */
@@ -400,17 +504,18 @@ export function usePlatform() {
     user.value = null
     workspaces.value = []
     selectedWorkspaceId.value = ''
-    assets.value = []
-    selectedAssetId.value = ''
-    clearAssetFiles()
-    members.value = []
-    auditEvents.value = []
+    workspaceRequestSequence += 1
+    workspaceListSequence += 1
+    resetWorkspaceData()
+    workspaceLoading.value = false
+    page.value = 'overview'
     client.setToken(null)
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(WORKSPACE_KEY)
   }
 
   return {
+    api,
     token,
     user,
     workspaces,
@@ -424,6 +529,10 @@ export function usePlatform() {
     auditEvents,
     membersDenied,
     auditDenied,
+    permissions,
+    currentMembership,
+    workspaceLoading,
+    memberBusy,
     page,
     authMode,
     authNotice,
@@ -435,12 +544,16 @@ export function usePlatform() {
     authenticate,
     createWorkspace,
     createAsset,
+    addMember,
+    updateMember,
     selectAsset,
     refreshAssetFiles,
+    refreshAsset,
     uploadAssetFile,
     loadMoreAssetFiles,
     downloadAssetFile,
     switchWorkspace,
+    refreshWorkspace,
     logout,
     setAuthMode,
     setPage,

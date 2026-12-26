@@ -72,6 +72,7 @@ export interface Asset {
   /** DRAFT：草稿；PUBLISHED：已发布；WITHDRAWN：已下架。 */
   status: 'DRAFT' | 'PUBLISHED' | 'WITHDRAWN'
   createdAt: string
+  currentVersionId?: string | null
 }
 
 /** 内容资产关联的文件对象。 */
@@ -83,7 +84,7 @@ export interface AssetFile {
   sizeBytes: number
   mimeType: string
   sha256: string
-  uploadStatus: 'UPLOADED'
+  uploadStatus: 'UPLOADED' | 'IMPORTED'
   securityStatus: 'NOT_SCANNED' | 'SCANNING' | 'CLEAN' | 'INFECTED' | 'SCAN_FAILED'
   contentProcessingStatus: 'NOT_STARTED' | 'PROCESSING' | 'COMPLETED' | 'FAILED'
   storageRevision: number
@@ -91,15 +92,89 @@ export interface AssetFile {
 }
 
 /** 工作空间成员信息。 */
+export type WorkspaceRole = 'OWNER' | 'ADMIN' | 'OPERATOR' | 'PRODUCER' | 'REVIEWER' | 'PUBLISHER' | 'CONSUMER' | 'VIEWER'
+export type WorkspacePermission = 'WORKSPACE_MANAGE_MEMBERS' | 'WORKSPACE_VIEW_AUDIT' | 'ASSET_READ' | 'ASSET_WRITE' | 'ASSET_REVIEW' | 'ASSET_PUBLISH' | 'ASSET_WITHDRAW' | 'FILE_READ' | 'FILE_WRITE'
+
+export interface SourceLicense {
+  sourceType: string
+  sourceName: string
+  author: string
+  acquisitionMethod: string
+  acquiredAt: string | null
+  reference: string
+  evidence: string
+  purposes: string[]
+  audiences: string[]
+  channels: string[]
+  regions: string[]
+  validFrom: string | null
+  validUntil: string | null
+}
+
+export interface VersionContent {
+  title: string
+  typeCode: string
+  tags: string[]
+  fileIds: string[]
+  sourceLicense: SourceLicense
+  acceptanceItems?: string[]
+}
+
+export interface PublicationScope {
+  purpose: 'INTERNAL' | 'EXTERNAL' | 'RESTRICTED'
+  audience: string
+  channel: string
+  region: string
+  from: string
+  until: string
+}
+
+export interface AssetVersion {
+  id: string
+  workspaceId: string
+  assetId: string
+  number: number
+  previousVersionId?: string | null
+  content: VersionContent
+  createdBy: string
+  createdAt: string
+  status: 'DRAFT' | 'IN_REVIEW' | 'CHANGES_REQUESTED' | 'APPROVED' | 'PUBLISHED' | 'WITHDRAWN'
+  licenseStatus: 'UNKNOWN' | 'VERIFIED' | 'DENIED' | 'REVOKED'
+  reviewerId?: string | null
+  reviewComment?: string | null
+  publication?: PublicationScope | null
+  lockVersion: number
+}
+
+export interface VersionDecision {
+  id: string
+  actorId: string
+  decision: string
+  reason: string
+  createdAt: string
+  checks: Record<string, boolean>
+}
+
+export interface ReviewerOption { id: string; displayName: string }
+
 export interface Member {
   workspaceId: string
   userId: string
   username: string
   displayName: string
-  /** OWNER 管理全部，ADMIN 管理成员，其余角色按权限矩阵只读或读写资产。 */
-  roleCode: 'OWNER' | 'ADMIN' | 'OPERATOR' | 'PRODUCER' | 'REVIEWER' | 'VIEWER'
+  /** 兼容主角色，仅供展示；授权使用 permissions。 */
+  roleCode: WorkspaceRole
+  roles: WorkspaceRole[]
+  permissions: WorkspacePermission[]
+  lockVersion: number
   /** ACTIVE：有效成员；DISABLED：已停用。 */
   status: 'ACTIVE' | 'DISABLED'
+}
+
+export interface MemberUpdate {
+  roles: WorkspaceRole[]
+  status: Member['status']
+  lockVersion: number
 }
 
 /** 审计事件记录。 */

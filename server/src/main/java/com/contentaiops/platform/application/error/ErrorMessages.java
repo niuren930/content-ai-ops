@@ -101,6 +101,16 @@ public final class ErrorMessages {
     /** 资产并发修改冲突提示。 */
     public static final String ASSET_UPDATE_CONFLICT = "资产已被其他请求修改或删除，请刷新后重试";
 
+    public static final String VERSION_PUBLICATION_REQUIRED = "请先完成版本、许可和独立审核流程；旧资产直接发布入口已停用";
+    public static final String ASSET_FILES_IMMUTABLE = "正式或已撤回资产不能追加附件，请创建独立新版本";
+    public static final String FILE_ACCESS_UNAVAILABLE = "文件当前没有可访问的资产关联";
+    public static final String ASSET_WITHDRAWN = "资产已撤回，不能读取其文件";
+    public static final String MEMBER_NOT_FOUND = "成员不存在";
+    public static final String MEMBERSHIP_UPDATE_CONFLICT = "成员配置已变更，请刷新后重试";
+    public static final String LAST_ADMINISTRATOR_REQUIRED = "不能停用或移除最后一名有效管理员的管理角色";
+    public static final String OWNER_ROLE_IMMUTABLE = "所有者身份不能通过成员角色配置转移或移除";
+    public static final String INVALID_MEMBERSHIP_STATUS = "成员状态无效";
+
     /** 上传请求缺少文件部件提示。 */
     public static final String FILE_REQUIRED = "请选择要上传的文件";
 

@@ -27,6 +27,21 @@ public class WorkspaceAccessService {
     /** 要求用户是活跃成员，并且角色拥有指定权限；拒绝时写入独立提交的审计。 */
     public WorkspaceContext require(
             UUID workspaceId, UUID userId, WorkspacePermission permission, RequestMetadata request) {
+        WorkspaceContext context = requireMembership(workspaceId, userId, request);
+        WorkspaceMembership membership = context.membership();
+        if (!membership.allows(permission)) {
+            audit.recordDenied(
+                    AuditContext.subject(workspaceId, userId, membership.username(), request),
+                    AuditAction.WORKSPACE_ACTION,
+                    "Workspace",
+                    workspaceId);
+            throw new ApplicationExceptions.Forbidden(ErrorMessages.ROLE_FORBIDDEN);
+        }
+        return context;
+    }
+
+    /** 查询自己的空间身份不要求管理或内容权限。 */
+    public WorkspaceContext requireMembership(UUID workspaceId, UUID userId, RequestMetadata request) {
         WorkspaceMembership membership = repository
                 .findMembership(workspaceId, userId)
                 .filter(WorkspaceMembership::isActive)
@@ -38,14 +53,6 @@ public class WorkspaceAccessService {
                     "Workspace",
                     workspaceId);
             throw new ApplicationExceptions.Forbidden(ErrorMessages.NOT_ACTIVE_WORKSPACE_MEMBER);
-        }
-        if (!membership.roleCode().allows(permission)) {
-            audit.recordDenied(
-                    AuditContext.subject(workspaceId, userId, membership.username(), request),
-                    AuditAction.WORKSPACE_ACTION,
-                    "Workspace",
-                    workspaceId);
-            throw new ApplicationExceptions.Forbidden(ErrorMessages.ROLE_FORBIDDEN);
         }
         return new WorkspaceContext(workspaceId, userId, membership);
     }

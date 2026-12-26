@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { Asset, AssetFile } from '../types/api'
 
 const props = defineProps<{
@@ -9,6 +9,8 @@ const props = defineProps<{
   assetFilesHasMore: boolean
   busy: boolean
   fileBusy: boolean
+  canCreate?: boolean
+  canUpload?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -27,8 +29,14 @@ const selectedAsset = computed(
   () => props.assets.find((asset) => asset.id === props.selectedAssetId) ?? null,
 )
 
+watch(() => props.selectedAssetId, () => {
+  selectedFile.value = null
+  if (fileInput.value) fileInput.value.value = ''
+})
+
 /** 校验资产标题后发出创建事件，并清空输入框。 */
 function submitAsset() {
+  if (!props.canCreate || props.busy) return
   const value = title.value.trim()
   if (!value) return
   emit('createAsset', value)
@@ -42,6 +50,7 @@ function onFileChange(event: Event) {
 
 /** 提交当前资产与已选文件，并重置文件选择器。 */
 function submitUpload() {
+  if (!props.canUpload || props.fileBusy || selectedAsset.value?.status !== 'DRAFT') return
   if (!props.selectedAssetId || !selectedFile.value) return
   emit('uploadAssetFile', props.selectedAssetId, selectedFile.value)
   selectedFile.value = null
@@ -79,7 +88,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
         <h1>内容资产</h1>
         <p class="muted">维护资产并为每个资产上传可追溯的源文件。</p>
       </div>
-      <div class="inline-form">
+      <div v-if="props.canCreate" class="inline-form">
         <input v-model="title" placeholder="资产标题" @keyup.enter="submitAsset" />
         <button class="primary" type="button" :disabled="props.busy" @click="submitAsset">新增资产</button>
       </div>
@@ -93,13 +102,14 @@ function downloadLabel(status: AssetFile['securityStatus']) {
         <tbody>
           <tr v-for="asset in props.assets" :key="asset.id">
             <td>{{ asset.title }}</td>
-            <td><span class="status-tag">{{ asset.status }}</span></td>
+            <td><span class="status-tag">{{ asset.status === 'WITHDRAWN' ? '资产已撤回' : asset.currentVersionId ? '已有正式版本' : '待版本发布' }}</span></td>
             <td>{{ new Date(asset.createdAt).toLocaleString() }}</td>
             <td>
               <button
                 class="secondary selection-button"
                 :class="{ selected: asset.id === props.selectedAssetId }"
                 type="button"
+                :disabled="asset.status === 'WITHDRAWN'"
                 @click="emit('selectAsset', asset.id)"
               >
                 {{ asset.id === props.selectedAssetId ? '当前资产' : '管理文件' }}
@@ -116,14 +126,15 @@ function downloadLabel(status: AssetFile['securityStatus']) {
     <div class="panel file-panel">
       <div class="file-panel__heading">
         <div>
-          <h2>资产文件</h2>
+          <h2>候选文件</h2>
           <p v-if="selectedAsset" class="muted">
-            当前资产：{{ selectedAsset.title }}，相同内容在同一工作空间内自动去重。
+            当前资产：{{ selectedAsset.title }}。上传后在下方登记版本；新候选文件不会修改正式版。
           </p>
           <p v-else class="muted">先在上方列表中选择一个资产。</p>
         </div>
         <div v-if="selectedAsset" class="file-upload">
           <input
+            v-if="props.canUpload && selectedAsset.status === 'DRAFT'"
             ref="fileInput"
             class="file-picker"
             type="file"
@@ -131,6 +142,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
             @change="onFileChange"
           />
           <button
+            v-if="props.canUpload && selectedAsset.status === 'DRAFT'"
             class="primary"
             type="button"
             :disabled="props.fileBusy || !selectedFile"

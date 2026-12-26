@@ -93,7 +93,7 @@ class AssetFileApplicationServiceTest {
             workspaceId,
             actorId,
             new WorkspaceMembership(
-                    workspaceId, actorId, "actor", "Actor", WorkspaceRole.OWNER, MembershipStatus.ACTIVE));
+                    workspaceId, actorId, "actor", "Actor", WorkspaceRole.OPERATOR, MembershipStatus.ACTIVE));
     private final Asset asset = Asset.reconstitute(
             assetId,
             workspaceId,
@@ -268,6 +268,7 @@ class AssetFileApplicationServiceTest {
         ContentFile existing = seededFile();
         InputStream content = new ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8));
         when(files.findById(workspaceId, existing.id())).thenReturn(Optional.of(existing));
+        when(assetFiles.hasActiveAsset(workspaceId, existing.id())).thenReturn(true);
         when(storage.open(existing.objectKey())).thenReturn(content);
 
         var downloaded = service.download(workspaceId, existing.id(), actorId, REQUEST);
@@ -336,6 +337,46 @@ class AssetFileApplicationServiceTest {
         verify(storage, never()).open(anyString());
     }
 
+    @Test
+    void downloadRejectsCleanFileWhenEveryAssociatedAssetIsWithdrawn() throws Exception {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, REQUEST))
+                .thenReturn(workspaceContext);
+        ContentFile file = seededFile();
+        when(files.findById(workspaceId, file.id())).thenReturn(Optional.of(file));
+        when(assetFiles.hasActiveAsset(workspaceId, file.id())).thenReturn(false);
+        var failure = assertThrows(
+                ApplicationExceptions.Forbidden.class,
+                () -> service.download(workspaceId, file.id(), actorId, REQUEST));
+        assertEquals(ErrorMessages.FILE_ACCESS_UNAVAILABLE, failure.getMessage());
+        verify(storage, never()).open(anyString());
+        verify(audit)
+                .recordDenied(
+                        AuditContext.actor(workspaceId, actorId, REQUEST),
+                        AuditAction.FILE_DOWNLOAD,
+                        "FileObject",
+                        file.id());
+    }
+
+    @Test
+    void uploadingNewFileCannotMutatePublishedAssets() throws Exception {
+        stubWritableAsset();
+        asset.publish(OffsetDateTime.now(CLOCK));
+        assertThrows(
+                ApplicationExceptions.Conflict.class,
+                () -> service.upload(
+                        workspaceId,
+                        assetId,
+                        new FileUploadCommand(
+                                "new.txt",
+                                "text/plain",
+                                5,
+                                new ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8))),
+                        actorId,
+                        REQUEST));
+        verify(storage, never()).put(anyString(), any(Path.class));
+        verify(assetFiles, never()).createOrGet(any());
+    }
+
     private ContentFile seededFile() {
         return ContentFile.reconstitute(
                 UUID.randomUUID(),
@@ -350,6 +391,54 @@ class AssetFileApplicationServiceTest {
                 ContentProcessingStatus.NOT_STARTED,
                 1,
                 OffsetDateTime.now(CLOCK));
+    }
+
+    @Test
+    void combiningGlobalReadWithProducerDoesNotPermitUploadingToAnotherAuthorsAsset() throws Exception {
+        WorkspaceMembership membership = new WorkspaceMembership(
+                workspaceId,
+                actorId,
+                "actor",
+                "Actor",
+                java.util.Set.of(WorkspaceRole.VIEWER, WorkspaceRole.PRODUCER),
+                MembershipStatus.ACTIVE,
+                0L);
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, REQUEST))
+                .thenReturn(new WorkspaceContext(workspaceId, actorId, membership));
+        when(assets.findById(workspaceId, assetId)).thenReturn(Optional.of(asset));
+        when(assets.isOwnedBy(workspaceId, assetId, actorId)).thenReturn(false);
+        assertThrows(
+                ApplicationExceptions.NotFound.class,
+                () -> service.upload(
+                        workspaceId,
+                        assetId,
+                        new FileUploadCommand("file.txt", "text/plain", 1, new ByteArrayInputStream(new byte[] {1})),
+                        actorId,
+                        REQUEST));
+        verify(storage, never()).put(anyString(), any(Path.class));
+    }
+
+    @Test
+    void anotherActiveAssetDoesNotAuthorizeReadingAnUnassignedFile() throws Exception {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, REQUEST))
+                .thenReturn(new WorkspaceContext(
+                        workspaceId,
+                        actorId,
+                        new WorkspaceMembership(
+                                workspaceId,
+                                actorId,
+                                "reviewer",
+                                "Reviewer",
+                                WorkspaceRole.REVIEWER,
+                                MembershipStatus.ACTIVE)));
+        var file = seededFile();
+        when(files.findById(workspaceId, file.id())).thenReturn(Optional.of(file));
+        when(assetFiles.hasActiveAsset(workspaceId, file.id())).thenReturn(true);
+        when(assetFiles.hasAccessibleAsset(workspaceId, file.id(), actorId)).thenReturn(false);
+        assertThrows(
+                ApplicationExceptions.Forbidden.class,
+                () -> service.download(workspaceId, file.id(), actorId, REQUEST));
+        verify(storage, never()).open(anyString());
     }
 
     private void stubWritableAsset() {

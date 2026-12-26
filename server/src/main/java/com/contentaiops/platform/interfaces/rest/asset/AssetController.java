@@ -68,7 +68,7 @@ public class AssetController {
                 assets.get(workspaceId, assetId, currentUser.requireId(), RequestMetadataFactory.current())));
     }
 
-    /** 发布当前工作空间内的草稿资产。 */
+    /** 兼容旧入口：直接发布已停用，须使用具有许可和独立审核证据的版本流程。 */
     @PostMapping("/{assetId}/publish")
     public ApiResponse<AssetResponse> publish(@PathVariable UUID workspaceId, @PathVariable UUID assetId) {
         return ApiResponse.success(AssetResponse.from(

@@ -5,6 +5,8 @@ import WorkspaceShell from './components/WorkspaceShell.vue'
 import { usePlatform } from './composables/usePlatform'
 
 const {
+  api,
+  currentMembership,
   user,
   workspaces,
   selectedWorkspaceId,
@@ -17,6 +19,9 @@ const {
   auditEvents,
   membersDenied,
   auditDenied,
+  permissions,
+  workspaceLoading,
+  memberBusy,
   page,
   authMode,
   authNotice,
@@ -28,12 +33,16 @@ const {
   authenticate,
   createWorkspace,
   createAsset,
+  addMember,
+  updateMember,
   selectAsset,
   refreshAssetFiles,
+  refreshAsset,
   uploadAssetFile,
   loadMoreAssetFiles,
   downloadAssetFile,
   switchWorkspace,
+  refreshWorkspace,
   logout,
   setAuthMode,
   setPage,
@@ -58,6 +67,8 @@ onMounted(() => {
   <WorkspaceShell
     v-else
     :user="user"
+    :api="api"
+    :current-membership="currentMembership"
     :workspaces="workspaces"
     :selected-workspace-id="selectedWorkspaceId"
     :selected-workspace="selectedWorkspace"
@@ -70,16 +81,23 @@ onMounted(() => {
     :audit-events="auditEvents"
     :members-denied="membersDenied"
     :audit-denied="auditDenied"
+    :permissions="permissions"
+    :workspace-loading="workspaceLoading"
+    :member-busy="memberBusy"
     :error-message="errorMessage"
     :busy="busy"
     :file-busy="fileBusy"
     @switch-workspace="switchWorkspace"
+    @refresh-workspace="refreshWorkspace"
     @set-page="setPage"
     @logout="logout"
     @create-workspace="createWorkspace"
     @create-asset="createAsset"
+    @add-member="addMember"
+    @update-member="updateMember"
     @select-asset="selectAsset"
     @refresh-asset-files="refreshAssetFiles"
+    @version-changed="refreshAsset"
     @upload-asset-file="uploadAssetFile"
     @load-more-asset-files="loadMoreAssetFiles"
     @download-asset-file="downloadAssetFile"

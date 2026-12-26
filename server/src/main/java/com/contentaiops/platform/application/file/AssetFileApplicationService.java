@@ -12,8 +12,11 @@ import com.contentaiops.platform.application.port.out.file.AssetFileRepository;
 import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
 import com.contentaiops.platform.application.port.out.file.FileStorage;
 import com.contentaiops.platform.application.port.out.processing.OutboxEventRepository;
+import com.contentaiops.platform.application.workspace.ContentScope;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
+import com.contentaiops.platform.domain.asset.Asset;
+import com.contentaiops.platform.domain.asset.AssetStatus;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.file.AssetFile;
 import com.contentaiops.platform.domain.file.ContentFile;
@@ -94,7 +97,13 @@ public class AssetFileApplicationService {
             UUID actorId,
             RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
-        requireAsset(context.workspaceId(), assetId);
+        Asset asset = requireAsset(context.workspaceId(), assetId);
+        if (ContentScope.restrictedWriter(context) != null && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        }
+        if (asset.status() != AssetStatus.DRAFT) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.ASSET_FILES_IMMUTABLE);
+        }
         if (command.declaredSizeBytes() > policy.maxFileSizeBytes()) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.fileTooLarge(policy.maxFileSizeBytes()));
         }
@@ -127,8 +136,19 @@ public class AssetFileApplicationService {
     public PageResult<AssetFile> list(
             UUID workspaceId, UUID assetId, PageRequest page, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, request);
-        requireAsset(context.workspaceId(), assetId);
-        var fetched = assetFiles.findByAsset(context.workspaceId(), assetId, page.offset(), page.fetchSize());
+        if (requireAsset(context.workspaceId(), assetId).status() == AssetStatus.WITHDRAWN) {
+            audit.recordDenied(
+                    AuditContext.actor(context.workspaceId(), context.actorId(), request),
+                    AuditAction.FILE_LIST,
+                    "Asset",
+                    assetId);
+            throw new ApplicationExceptions.Forbidden(ErrorMessages.ASSET_WITHDRAWN);
+        }
+        if (ContentScope.restrictedActor(context) != null && !assets.isVisibleTo(workspaceId, assetId, actorId))
+            throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        var fetched = ContentScope.restrictedActor(context) == null
+                ? assetFiles.findByAsset(context.workspaceId(), assetId, page.offset(), page.fetchSize())
+                : assetFiles.findVisibleByAsset(workspaceId, assetId, actorId, page.offset(), page.fetchSize());
         audit.recordReadSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.FILE_LIST,
@@ -151,6 +171,16 @@ public class AssetFileApplicationService {
         }
         if (file.securityStatus() != SecurityStatus.CLEAN) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_SECURITY_PENDING);
+        }
+        if (!assetFiles.hasActiveAsset(context.workspaceId(), fileId)
+                || (ContentScope.restrictedActor(context) != null
+                        && !assetFiles.hasAccessibleAsset(workspaceId, fileId, actorId))) {
+            audit.recordDenied(
+                    AuditContext.actor(context.workspaceId(), context.actorId(), request),
+                    AuditAction.FILE_DOWNLOAD,
+                    "FileObject",
+                    fileId);
+            throw new ApplicationExceptions.Forbidden(ErrorMessages.FILE_ACCESS_UNAVAILABLE);
         }
         try {
             InputStream content = storage.open(file.objectKey());
@@ -224,8 +254,8 @@ public class AssetFileApplicationService {
     }
 
     /** 只在工作空间租户内校验资产存在，不触发额外的资产读取审计。 */
-    private void requireAsset(UUID workspaceId, UUID assetId) {
-        assets.findById(workspaceId, assetId)
+    private Asset requireAsset(UUID workspaceId, UUID assetId) {
+        return assets.findById(workspaceId, assetId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
     }
 

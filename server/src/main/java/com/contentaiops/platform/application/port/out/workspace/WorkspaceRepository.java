@@ -6,6 +6,7 @@ import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -35,6 +36,16 @@ public interface WorkspaceRepository {
             UUID userId,
             String username,
             String displayName,
-            WorkspaceRole role,
+            Set<WorkspaceRole> roles,
             MembershipStatus status);
+
+    /** 串行化一个空间的成员配置变更，避免并发停用最后两名管理员。 */
+    void lockMembershipChanges(UUID workspaceId);
+
+    long countOtherActiveAdministrators(UUID workspaceId, UUID excludedUserId);
+
+    WorkspaceMembership updateMember(
+            UUID workspaceId, UUID userId, Set<WorkspaceRole> roles, MembershipStatus status, long expectedVersion);
+
+    List<WorkspaceMembership> findReviewers(UUID workspaceId, long offset, int limit);
 }

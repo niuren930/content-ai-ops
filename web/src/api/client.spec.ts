@@ -11,6 +11,20 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 describe('ApiClient', () => {
+  it('does not let a delayed 401 from an old token clear a new session', async () => {
+    let resolve!: (value: Response) => void
+    const fetchImpl = vi.fn<typeof fetch>(() => new Promise<Response>((done) => { resolve = done }))
+    const client = new ApiClient({ fetchImpl })
+    const expired = vi.fn()
+    client.setUnauthorizedHandler(expired)
+    client.setToken('old-token')
+    const pending = client.request('/auth/me')
+    client.setToken('new-token')
+    resolve(jsonResponse({ detail: 'Expired' }, 401))
+    await expect(pending).rejects.toMatchObject({ status: 401 })
+    expect(expired).not.toHaveBeenCalled()
+  })
+
   it('attaches the session token and unwraps the response envelope', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResponse({

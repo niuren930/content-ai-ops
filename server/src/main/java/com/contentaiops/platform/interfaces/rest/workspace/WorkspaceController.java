@@ -10,6 +10,7 @@ import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.AddMemberRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.AuditEventResponse;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.CreateWorkspaceRequest;
+import com.contentaiops.platform.interfaces.rest.workspace.dto.UpdateMemberRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.WorkspaceMemberResponse;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.WorkspaceResponse;
 import jakarta.validation.Valid;
@@ -21,6 +22,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -84,7 +86,29 @@ public class WorkspaceController {
         return ApiResponse.success(WorkspaceMemberResponse.from(workspaces.addMember(
                 workspaceId,
                 request.username(),
-                request.role(),
+                request.assignedRoles(),
+                currentUser.requireId(),
+                RequestMetadataFactory.current())));
+    }
+
+    /** 每个有效成员均可查询自己的角色与操作权。 */
+    @GetMapping("/{workspaceId}/members/me")
+    public ApiResponse<WorkspaceMemberResponse> currentMembership(@PathVariable UUID workspaceId) {
+        return ApiResponse.success(WorkspaceMemberResponse.from(
+                workspaces.currentMembership(workspaceId, currentUser.requireId(), RequestMetadataFactory.current())));
+    }
+
+    @PutMapping("/{workspaceId}/members/{userId}")
+    public ApiResponse<WorkspaceMemberResponse> updateMember(
+            @PathVariable UUID workspaceId,
+            @PathVariable UUID userId,
+            @Valid @RequestBody UpdateMemberRequest request) {
+        return ApiResponse.success(WorkspaceMemberResponse.from(workspaces.updateMember(
+                workspaceId,
+                userId,
+                request.roles(),
+                request.status(),
+                request.lockVersion(),
                 currentUser.requireId(),
                 RequestMetadataFactory.current())));
     }

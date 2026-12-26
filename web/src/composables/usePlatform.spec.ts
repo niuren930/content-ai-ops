@@ -1,0 +1,148 @@
+import { flushPromises } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiClient } from '../api/client'
+import type { Asset, Member, PageResult, WorkspacePermission } from '../types/api'
+import { usePlatform } from './usePlatform'
+
+function response(data: unknown, status = 200) {
+  return new Response(JSON.stringify(status === 200 ? { data } : { detail: '加载失败' }), {
+    status, headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+function page<T>(items: T[]): PageResult<T> {
+  return { items, page: 0, size: 50, hasMore: false }
+}
+
+function asset(workspaceId: string, title = workspaceId): Asset {
+  return { id: `asset-${workspaceId}`, workspaceId, title, status: 'DRAFT', createdAt: '2026-01-01T00:00:00Z' }
+}
+
+function membership(workspaceId: string, permissions: WorkspacePermission[] = ['ASSET_READ', 'FILE_READ']): Member {
+  return { workspaceId, userId: 'user', username: 'reader', displayName: 'Reader', roleCode: 'VIEWER',
+    roles: ['VIEWER'], permissions, status: 'ACTIVE', lockVersion: 0 }
+}
+
+function deferred() {
+  let resolve!: (value: Response) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<Response>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+
+function setup(overrides: Record<string, () => Response | Promise<Response>> = {}) {
+  localStorage.setItem('content-ai-ops.token', 'token')
+  localStorage.setItem('content-ai-ops.workspace', 'a')
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const path = String(input).replace('/api/v1', '')
+    if (overrides[path]) return overrides[path]()
+    if (path === '/auth/me') return response({ id: 'user', username: 'reader', displayName: 'Reader', status: 'ACTIVE' })
+    if (path === '/auth/logout') return response(null)
+    if (path === '/workspaces?page=0&size=100') return response(page(['a', 'b'].map((id) => ({ id, name: id, timezone: 'UTC' }))))
+    const workspaceId = path.includes('/workspaces/a/') ? 'a' : 'b'
+    if (path.endsWith('/members/me')) return response(membership(workspaceId))
+    if (path.endsWith('/assets?page=0&size=50')) return response(page([asset(workspaceId)]))
+    if (path.endsWith('/files?page=0&size=50')) return response(page([]))
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  return { platform: usePlatform(new ApiClient({ fetchImpl })), fetchImpl }
+}
+
+beforeEach(() => { localStorage.clear() })
+
+describe('workspace context', () => {
+  it('clears all old data and permissions before a new workspace finishes loading, including failure', async () => {
+    const pending = deferred()
+    let attempts = 0
+    const { platform } = setup({ '/workspaces/b/members/me': () => ++attempts === 1 ? pending.promise : response(membership('b')) })
+    await platform.restoreSession()
+    expect(platform.assets.value[0]?.workspaceId).toBe('a')
+    platform.members.value = [membership('a')]
+    platform.auditEvents.value = [{ id: 'old-audit', workspaceId: 'a', actorUserId: 'user', subject: 'reader',
+      action: 'ASSET_READ', objectType: 'Asset', objectId: 'asset-a', outcome: 'SUCCESS',
+      requestId: 'request', traceId: 'trace', createdAt: '2026-01-01T00:00:00Z' }]
+
+    const switching = platform.switchWorkspace('b')
+    expect(platform.assets.value).toEqual([])
+    expect(platform.members.value).toEqual([])
+    expect(platform.auditEvents.value).toEqual([])
+    expect(platform.assetFiles.value).toEqual([])
+    expect(platform.selectedAssetId.value).toBe('')
+    expect(platform.permissions.value).toEqual([])
+
+    pending.reject(new Error('B unavailable'))
+    await switching
+    expect(platform.assets.value).toEqual([])
+    expect(platform.errorMessage.value).toBe('B unavailable')
+    expect(platform.workspaceLoading.value).toBe(false)
+    await platform.refreshWorkspace()
+    expect(platform.errorMessage.value).toBe('')
+    expect(platform.assets.value[0]?.workspaceId).toBe('b')
+  })
+
+  it('ignores an old A response after switching A to B and back to A', async () => {
+    const pending = deferred()
+    let calls = 0
+    const { platform } = setup({ '/workspaces/a/assets?page=0&size=50': () => ++calls === 1
+      ? pending.promise : response(page([asset('a', 'Current A')])) })
+    const restoring = platform.restoreSession()
+    await flushPromises()
+    expect(calls).toBe(1)
+    await platform.switchWorkspace('b')
+    await platform.switchWorkspace('a')
+    pending.resolve(response(page([asset('a', 'Outdated A')])))
+    await restoring
+    expect(platform.assets.value.map((item) => item.title)).toEqual(['Current A'])
+  })
+
+  it('does not restore workspace data when a pending response arrives after logout', async () => {
+    const pending = deferred()
+    const { platform } = setup({ '/workspaces/a/assets?page=0&size=50': () => pending.promise })
+    const restoring = platform.restoreSession()
+    await flushPromises()
+    await platform.logout()
+    pending.resolve(response(page([asset('a')])))
+    await restoring
+    expect(platform.assets.value).toEqual([])
+    expect(platform.permissions.value).toEqual([])
+    expect(platform.isLoggedIn.value).toBe(false)
+  })
+
+  it('loads a metadata administrator without requesting content or granting an assets page', async () => {
+    const { platform, fetchImpl } = setup({
+      '/workspaces/a/members/me': () => response(membership('a', ['WORKSPACE_MANAGE_MEMBERS', 'WORKSPACE_VIEW_AUDIT'])),
+      '/workspaces/a/members?page=0&size=50': () => response(page([])),
+      '/workspaces/a/audit?page=0&size=50': () => response(page([])),
+    })
+    await platform.restoreSession()
+    expect(platform.isLoggedIn.value).toBe(true)
+    expect(platform.errorMessage.value).toBe('')
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('/assets'))).toBe(false)
+    platform.setPage('assets')
+    expect(platform.page.value).toBe('overview')
+  })
+
+  it('does not let an old file operation block or finish an operation in the new workspace', async () => {
+    const oldFile = deferred()
+    const currentFile = deferred()
+    let aCalls = 0
+    let bCalls = 0
+    const { platform } = setup({
+      '/workspaces/a/assets/asset-a/files?page=0&size=50': () => ++aCalls === 1 ? response(page([])) : oldFile.promise,
+      '/workspaces/b/assets/asset-b/files?page=0&size=50': () => ++bCalls === 1 ? response(page([])) : currentFile.promise,
+    })
+    await platform.restoreSession()
+    const oldOperation = platform.refreshAssetFiles()
+    expect(platform.fileBusy.value).toBe(true)
+    await platform.switchWorkspace('b')
+    expect(platform.fileBusy.value).toBe(false)
+    const newOperation = platform.refreshAssetFiles()
+    oldFile.reject(new Error('Old A request failed'))
+    await oldOperation
+    expect(platform.fileBusy.value).toBe(true)
+    expect(platform.errorMessage.value).toBe('')
+    currentFile.resolve(response(page([])))
+    await newOperation
+    expect(platform.fileBusy.value).toBe(false)
+  })
+})

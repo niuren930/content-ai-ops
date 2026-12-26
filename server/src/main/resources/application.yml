@@ -1,64 +1,113 @@
+# Spring Boot 基础配置；${变量名:默认值} 表示可由环境变量覆盖。
 spring:
+  # 应用标识，供日志、监控和服务信息使用。
   application:
+    # API 服务名。
     name: content-ai-ops-api
+  # PostgreSQL 连接；以下默认账户仅供本地开发，部署时通过环境变量提供凭据。
   datasource:
+    # JDBC 地址，默认连接本机 5432 端口的 content_ai_ops 数据库。
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/content_ai_ops}
+    # 数据库登录用户名。
     username: ${SPRING_DATASOURCE_USERNAME:content_ai_ops}
+    # 数据库登录密码，不应在生产环境沿用开发默认值。
     password: ${SPRING_DATASOURCE_PASSWORD:content_ai_ops_dev}
+  # 启动时应用版本化数据库迁移。
   flyway:
+    # 默认启用迁移；历史已发布脚本不可原地修改。
     enabled: true
+    # 从打包资源内加载 SQL 迁移。
     locations: classpath:db/migration
+  # JSON 接口编码与请求字段检查。
   jackson:
+    # 响应省略 null 属性，避免将缺失值当成有效业务值。
     default-property-inclusion: non_null
     deserialization:
+      # 请求包含未知属性时拒绝，防止拼写错误被静默忽略。
       fail-on-unknown-properties: true
   servlet:
+    # HTTP multipart 限额；反向代理限额须与请求上限配套设置。
     multipart:
+      # 单文件上限，支持 MB 等 DataSize 单位，默认 25MB。
       max-file-size: ${CONTENT_AI_OPS_MAX_FILE_SIZE:25MB}
+      # 整个 multipart 请求上限，默认 26MB，额外空间用于表单与协议开销。
       max-request-size: ${CONTENT_AI_OPS_MAX_REQUEST_SIZE:26MB}
+# 平台自有存储、安全扫描和异步任务参数。
 content-ai-ops:
   storage:
+    # 本地文件存储根目录，相对路径以进程工作目录为基准；容器中应指向持久卷。
     root: ${CONTENT_AI_OPS_STORAGE_ROOT:./data/files}
+    # 应用层流式上传大小上限，默认 25MB，与 multipart 单文件限制使用同一环境变量。
     max-file-size: ${CONTENT_AI_OPS_MAX_FILE_SIZE:25MB}
   processing:
+    # 是否启动进程内 Outbox 中继和文件处理调度器，默认 true；关闭后任务保留待处理。
     scheduling-enabled: ${CONTENT_AI_OPS_PROCESSING_ENABLED:true}
+    # 调度轮询间隔，单位毫秒，默认 1000。
     poll-interval-ms: ${CONTENT_AI_OPS_PROCESSING_POLL_INTERVAL_MS:1000}
+    # 处理任务租约，单位秒，默认 300；过期租约可被其他 Worker 重新领取。
     task-lease-seconds: ${CONTENT_AI_OPS_TASK_LEASE_SECONDS:300}
+    # Outbox 中继最大尝试次数（含首次），默认 5。
     outbox-max-attempts: ${CONTENT_AI_OPS_OUTBOX_MAX_ATTEMPTS:5}
+    # 文件处理任务最大尝试次数（含首次），默认 3。
     task-max-attempts: ${CONTENT_AI_OPS_TASK_MAX_ATTEMPTS:3}
   security:
+    # 扫描器实现：signature 为内置签名检查，clamav 连接 ClamAV；内置实现不等同于完整杀毒引擎。
     scanner: ${CONTENT_AI_OPS_MALWARE_SCANNER:signature}
+    # 选择 clamav 扫描器时使用以下 TCP 连接参数。
     clamav:
+      # ClamAV 服务地址，默认 localhost；容器部署时应填容器可访问的主机名。
       host: ${CONTENT_AI_OPS_CLAMAV_HOST:localhost}
+      # ClamAV 服务 TCP 端口，默认 3310。
       port: ${CONTENT_AI_OPS_CLAMAV_PORT:3310}
+      # TCP 连接与读取超时，单位毫秒，默认 5000。
       timeout-ms: ${CONTENT_AI_OPS_CLAMAV_TIMEOUT_MS:5000}
+# MyBatis-Plus 持久化映射设置。
 mybatis-plus:
+  # 扫描自定义 UUID 类型处理器，完成 JDBC 与 Java UUID 的转换。
   type-handlers-package: com.contentaiops.platform.infrastructure.persistence.typehandler
   configuration:
+    # 将数据库下划线列名映射到 Java 驼峰属性。
     map-underscore-to-camel-case: true
+    # 数据库值为 null 时也调用 setter，避免残留旧属性值。
     call-setters-on-nulls: true
+# HTTP 服务监听配置。
 server:
+  # API 监听端口，默认 8080，可由 SERVER_PORT 覆盖。
   port: ${SERVER_PORT:8080}
+# Actuator 仅暴露健康与版本信息。
 management:
   endpoints:
     web:
       exposure:
+        # HTTP 暴露的端点白名单，不开放配置、环境变量等敏感端点。
         include: health,info
   endpoint:
     health:
       probes:
+        # 启用存活与就绪探针端点。
         enabled: true
+# /actuator/info 的应用元信息。
 info:
   app:
+    # 对外展示的服务名称。
     name: content-ai-ops-api
+    # 构建或部署时由 APP_VERSION 覆盖，默认开发快照版本。
     version: ${APP_VERSION:0.1.0-SNAPSHOT}
 
+# Sa-Token 登录会话设置；空间角色授权仍由服务端成员配置独立判断。
 sa-token:
+  # 登录令牌名称，供客户端随请求传递。
   token-name: satoken
+  # 登录令牌总有效期，单位秒，默认 86400（24 小时）。
   timeout: 86400
+  # 会话闲置超时，单位秒；-1 表示不因闲置而过期，仍受总有效期约束。
   active-timeout: -1
+  # 允许同一账号同时登录多个会话。
   is-concurrent: true
+  # 多次登录生成独立令牌，不复用同一令牌。
   is-share: false
+  # 令牌采用 UUID 样式。
   token-style: uuid
+  # 关闭框架操作日志，业务审计由应用审计服务记录。
   is-log: false
 

@@ -8,6 +8,7 @@ import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
+import com.contentaiops.platform.application.workspace.ContentScope;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.Asset;
@@ -45,8 +46,12 @@ public class AssetApplicationService {
                 AuditAction.ASSET_LIST,
                 "Asset",
                 null);
+        UUID restrictedActor = ContentScope.restrictedActor(context);
         return PageResult.fromFetched(
-                assets.findByWorkspace(context.workspaceId(), page.offset(), page.fetchSize()), page);
+                restrictedActor == null
+                        ? assets.findByWorkspace(context.workspaceId(), page.offset(), page.fetchSize())
+                        : assets.findVisible(workspaceId, actorId, page.offset(), page.fetchSize()),
+                page);
     }
 
     /** 在工作空间内创建草稿资产。 */
@@ -55,6 +60,7 @@ public class AssetApplicationService {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
         Asset asset = Asset.create(context.workspaceId(), title, OffsetDateTime.now(clock));
         Asset saved = assets.create(asset);
+        assets.recordCreator(workspaceId, saved.id(), actorId);
         audit.recordSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.ASSET_CREATE,
@@ -67,6 +73,9 @@ public class AssetApplicationService {
     @Transactional(readOnly = true)
     public Asset get(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, request);
+        if (ContentScope.restrictedActor(context) != null && !assets.isVisibleTo(workspaceId, assetId, actorId)) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        }
         Asset asset = assets.findById(context.workspaceId(), assetId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
         audit.recordReadSuccess(
@@ -77,26 +86,24 @@ public class AssetApplicationService {
         return asset;
     }
 
-    /** 发布草稿资产。 */
+    /** 旧入口不具备版本、许可和独立审核证明，在新发布流程接入前拒绝发布。 */
     @Transactional
     public Asset publish(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
-        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_PUBLISH, request);
         Asset asset = assets.findById(context.workspaceId(), assetId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
-        asset.publish(OffsetDateTime.now(clock));
-        Asset saved = assets.update(asset);
-        audit.recordSuccess(
+        audit.recordDenied(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.ASSET_PUBLISH,
                 "Asset",
-                saved.id());
-        return saved;
+                asset.id());
+        throw new ApplicationExceptions.Conflict(ErrorMessages.VERSION_PUBLICATION_REQUIRED);
     }
 
     /** 下架已发布资产。 */
     @Transactional
     public Asset withdraw(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
-        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WITHDRAW, request);
         Asset asset = assets.findById(context.workspaceId(), assetId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
         asset.withdraw(OffsetDateTime.now(clock));

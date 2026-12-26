@@ -12,6 +12,7 @@ import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
@@ -61,7 +62,7 @@ class AssetApplicationServiceTest {
             workspaceId,
             actorId,
             new WorkspaceMembership(
-                    workspaceId, actorId, "actor", "Actor", WorkspaceRole.OWNER, MembershipStatus.ACTIVE));
+                    workspaceId, actorId, "actor", "Actor", WorkspaceRole.OPERATOR, MembershipStatus.ACTIVE));
 
     @BeforeEach
     void useFixedClock() {
@@ -102,13 +103,32 @@ class AssetApplicationServiceTest {
     void publishRejectsAssetOutsideWorkspace() {
         UUID assetId = UUID.randomUUID();
         when(assets.findById(workspaceId, assetId)).thenReturn(Optional.empty());
-        when(access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, REQUEST))
+        when(access.require(workspaceId, actorId, WorkspacePermission.ASSET_PUBLISH, REQUEST))
                 .thenReturn(workspaceContext);
 
         assertThrows(
                 ApplicationExceptions.NotFound.class, () -> service.publish(workspaceId, assetId, actorId, REQUEST));
-        verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, REQUEST);
+        verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_PUBLISH, REQUEST);
         verify(assets, never()).update(any());
+    }
+
+    @Test
+    void legacyPublishCannotApproveAnUnreviewedAssetEvenWithPublisherPermission() {
+        Asset draft = Asset.create(workspaceId, "Unreviewed", OffsetDateTime.now(CLOCK));
+        when(access.require(workspaceId, actorId, WorkspacePermission.ASSET_PUBLISH, REQUEST))
+                .thenReturn(workspaceContext);
+        when(assets.findById(workspaceId, draft.id())).thenReturn(Optional.of(draft));
+        var failure = assertThrows(
+                ApplicationExceptions.Conflict.class, () -> service.publish(workspaceId, draft.id(), actorId, REQUEST));
+        assertEquals(ErrorMessages.VERSION_PUBLICATION_REQUIRED, failure.getMessage());
+        assertEquals(AssetStatus.DRAFT, draft.status());
+        verify(assets, never()).update(any());
+        verify(audit)
+                .recordDenied(
+                        AuditContext.actor(workspaceId, actorId, REQUEST),
+                        AuditAction.ASSET_PUBLISH,
+                        "Asset",
+                        draft.id());
     }
 
     @Test

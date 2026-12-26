@@ -1,8 +1,15 @@
+# OpenAPI 静态校验配置；在 web 目录执行 npm run lint:openapi。
 extends:
+  # 采用 Redocly 推荐规则，以下仅列出本项目的明确例外。
   - recommended
 rules:
+  # API 元信息不单独要求 license；仓库许可证见根目录 LICENSE。
   info-license: off
+  # 不限制服务 URL 中的示例主机名，本地契约使用 localhost。
   no-server-example.com: off
+  # 允许健康检查等操作没有业务 4xx 响应。
   operation-4xx-response: off
+  # 不强制每个操作重复填写 description，简短操作可只提供 summary。
   operation-description: off
+  # 不强制每个分组标签单独填写 description。
   tag-description: off
