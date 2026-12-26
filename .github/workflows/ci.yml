@@ -53,7 +53,7 @@ jobs:
       # 拉取当前提交的代码。
       - uses: actions/checkout@v4
       # 安装 Node.js 并使用锁文件关联缓存。
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           # 使用项目要求的 Node.js 22 系列。
           node-version: '22'
