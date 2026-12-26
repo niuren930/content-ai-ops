@@ -25,7 +25,7 @@ jobs:
         working-directory: server
     steps:
       # 拉取当前提交的代码。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # 安装 JDK 并缓存 Maven 下载的依赖。
       - uses: actions/setup-java@v4
         with:
@@ -51,7 +51,7 @@ jobs:
         working-directory: web
     steps:
       # 拉取当前提交的代码。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # 安装 Node.js 并使用锁文件关联缓存。
       - uses: actions/setup-node@v4
         with:
@@ -84,7 +84,7 @@ jobs:
     timeout-minutes: 20
     steps:
       # 拉取 Compose 和 Dockerfile。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # 展开并校验 Compose 配置，不启动服务。
       - run: docker compose config
       # 构建 API 和 Web 镜像。
@@ -100,7 +100,7 @@ jobs:
         working-directory: server
     steps:
       # 拉取待扫描的依赖定义。
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # 安装与后端一致的 JDK 并启用 Maven 缓存。
       - uses: actions/setup-java@v4
         with:
