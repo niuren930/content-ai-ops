@@ -2,12 +2,21 @@ package com.contentaiops.platform.domain.planning;
 
 import java.util.*;
 
-/** 纯领域覆盖算法：按用途、许可全期、类型、内容去重和需求上限计算内容覆盖。 */
+/** 纯领域覆盖算法：按用途、许可全期、类型、内容去重、需求上限和渠道回执计算覆盖。 */
 public final class CoverageCalculator {
     private CoverageCalculator() {}
 
     public static CoverageCalculation calculate(
             PreparationPlan plan, List<RequirementSnapshot> snapshots, List<CoverageCandidate> candidates) {
+        return calculate(plan, snapshots, candidates, null);
+    }
+
+    /** channelReadyVersionIds 为空集时所有合格候选均待上架；为 null 时保留旧调用方的内容就绪语义。 */
+    public static CoverageCalculation calculate(
+            PreparationPlan plan,
+            List<RequirementSnapshot> snapshots,
+            List<CoverageCandidate> candidates,
+            Set<UUID> channelReadyVersionIds) {
         List<RequirementSnapshot> active = snapshots.stream()
                 .filter(snapshot -> snapshot.requirement().status() == RequirementStatus.ACTIVE)
                 .sorted(Comparator.comparing(snapshot -> snapshot.requirement().stableKey()))
@@ -21,7 +30,8 @@ public final class CoverageCalculator {
                 .toList();
         Map<UUID, DraftLine> linesByRequirement = new LinkedHashMap<>();
         for (RequirementSnapshot snapshot : active) {
-            linesByRequirement.put(snapshot.requirement().id(), evaluate(plan, snapshot, ordered));
+            linesByRequirement.put(
+                    snapshot.requirement().id(), evaluate(plan, snapshot, ordered, channelReadyVersionIds));
         }
         List<CoverageLine> lines =
                 linesByRequirement.values().stream().map(DraftLine::toDomain).toList();
@@ -48,7 +58,7 @@ public final class CoverageCalculator {
                 .filter(CoverageLine::required)
                 .mapToInt(CoverageLine::pendingListingQuantity)
                 .sum();
-        boolean fullyCovered = requiredCount > 0 && missingQuantity == 0;
+        boolean fullyCovered = requiredCount > 0 && missingQuantity == 0 && pending == 0;
         CoverageSummary summary = new CoverageSummary(
                 active.size(),
                 requiredCount,
@@ -63,7 +73,10 @@ public final class CoverageCalculator {
     }
 
     private static DraftLine evaluate(
-            PreparationPlan plan, RequirementSnapshot snapshot, List<CoverageCandidate> candidates) {
+            PreparationPlan plan,
+            RequirementSnapshot snapshot,
+            List<CoverageCandidate> candidates,
+            Set<UUID> channelReadyVersionIds) {
         RequirementRevision revision = snapshot.revision();
         EnumMap<CoverageReason, Integer> exclusions = new EnumMap<>(CoverageReason.class);
         Set<String> digests = new HashSet<>();
@@ -83,14 +96,19 @@ public final class CoverageCalculator {
             }
         }
         int eligible = selected.size();
-        int ready = eligible;
+        int ready = channelReadyVersionIds == null
+                ? eligible
+                : (int) selected.stream()
+                        .filter(candidate -> channelReadyVersionIds.contains(candidate.versionId()))
+                        .count();
         int missing = revision.quantity() - eligible;
+        int pending = eligible - ready;
         return new DraftLine(
                 snapshot,
                 eligible,
                 ready,
                 missing,
-                0,
+                pending,
                 exclusions.entrySet().stream()
                         .sorted(Map.Entry.comparingByKey())
                         .map(entry -> new CoverageExclusion(entry.getKey(), entry.getValue()))

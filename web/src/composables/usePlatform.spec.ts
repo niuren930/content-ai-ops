@@ -20,7 +20,7 @@ function asset(workspaceId: string, title = workspaceId): Asset {
 
 function membership(workspaceId: string, permissions: WorkspacePermission[] = ['ASSET_READ', 'FILE_READ']): Member {
   return { workspaceId, userId: 'user', username: 'reader', displayName: 'Reader', roleCode: 'VIEWER',
-    roles: ['VIEWER'], permissions, status: 'ACTIVE', lockVersion: 0 }
+    roles: ['VIEWER'], permissions, audienceGroups: [], status: 'ACTIVE', lockVersion: 0 }
 }
 
 function deferred() {

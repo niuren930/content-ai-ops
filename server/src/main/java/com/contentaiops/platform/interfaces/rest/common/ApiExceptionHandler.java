@@ -5,6 +5,8 @@ import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.common.context.RequestContext;
 import com.contentaiops.platform.domain.asset.AssetStateException;
+import com.contentaiops.platform.domain.distribution.ReleaseStateException;
+import com.contentaiops.platform.domain.feedback.FeedbackStateException;
 import com.contentaiops.platform.domain.file.InvalidFileException;
 import com.contentaiops.platform.domain.planning.PlanningStateException;
 import com.contentaiops.platform.domain.workorder.WorkOrderStateException;
@@ -72,8 +74,13 @@ public class ApiExceptionHandler {
         return error(HttpStatus.CONFLICT, "ASSET_STATE_CONFLICT", exception.getMessage(), request);
     }
 
-    /** 将计划和制作单状态流转失败转换为 409 问题响应。 */
-    @ExceptionHandler({PlanningStateException.class, WorkOrderStateException.class})
+    /** 将计划、制作、发布和反馈状态流转失败转换为 409 问题响应。 */
+    @ExceptionHandler({
+        PlanningStateException.class,
+        WorkOrderStateException.class,
+        ReleaseStateException.class,
+        FeedbackStateException.class
+    })
     public ResponseEntity<ApiError> handlePlanningStateConflict(
             RuntimeException exception, HttpServletRequest request) {
         return error(HttpStatus.CONFLICT, "WORKFLOW_STATE_CONFLICT", exception.getMessage(), request);

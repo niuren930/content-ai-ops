@@ -35,6 +35,7 @@ const {
   createAsset,
   addMember,
   updateMember,
+  updateMemberAudiences,
   selectAsset,
   refreshAssetFiles,
   refreshAsset,
@@ -95,6 +96,7 @@ onMounted(() => {
     @create-asset="createAsset"
     @add-member="addMember"
     @update-member="updateMember"
+    @update-member-audiences="updateMemberAudiences"
     @select-asset="selectAsset"
     @refresh-asset-files="refreshAssetFiles"
     @version-changed="refreshAsset"

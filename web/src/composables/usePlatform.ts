@@ -9,6 +9,7 @@ import type {
   AuthCredentials,
   AuthMode,
   Member,
+  MemberAudienceUpdate,
   MemberUpdate,
   WorkspacePermission,
   WorkspaceRole,
@@ -110,6 +111,8 @@ export function usePlatform(client = new ApiClient()) {
     return nextPage === 'overview' || (nextPage === 'assets' && can('ASSET_READ'))
       || (nextPage === 'planning' && can('PLAN_READ'))
       || (nextPage === 'work-orders' && can('WORK_ORDER_READ'))
+      || (nextPage === 'distribution' && (can('RELEASE_READ') || can('CLAIM_READ')))
+      || (nextPage === 'feedback' && (can('FEEDBACK_READ') || can('EXPORT_DATA')))
       || (nextPage === 'members' && can('WORKSPACE_MANAGE_MEMBERS'))
       || (nextPage === 'audit' && can('WORKSPACE_VIEW_AUDIT'))
   }
@@ -269,6 +272,22 @@ export function usePlatform(client = new ApiClient()) {
     errorMessage.value = ''
     try {
       await api.updateMember(workspaceId, userId, update)
+      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) await loadWorkspace()
+    } catch (error) {
+      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error)
+    } finally {
+      memberBusy.value = false
+    }
+  }
+
+  async function updateMemberAudiences(userId: string, update: MemberAudienceUpdate) {
+    const workspaceId = selectedWorkspaceId.value
+    const requestId = workspaceRequestSequence
+    if (!workspaceId || !can('WORKSPACE_MANAGE_MEMBERS')) return
+    memberBusy.value = true
+    errorMessage.value = ''
+    try {
+      await api.updateMemberAudiences(workspaceId, userId, update.audienceGroups, update.lockVersion)
       if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) await loadWorkspace()
     } catch (error) {
       if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error)
@@ -548,6 +567,7 @@ export function usePlatform(client = new ApiClient()) {
     createAsset,
     addMember,
     updateMember,
+    updateMemberAudiences,
     selectAsset,
     refreshAssetFiles,
     refreshAsset,

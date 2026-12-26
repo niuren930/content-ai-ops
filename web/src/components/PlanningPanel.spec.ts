@@ -76,7 +76,7 @@ describe('PlanningPanel', () => {
 
     expect(wrapper.text()).toContain('期中复习资料准备')
     expect(wrapper.text()).toContain('同内容去重')
-    expect(wrapper.text()).toContain('渠道回执尚未接入')
+    expect(wrapper.text()).toContain('最新回执已核验')
     const createButton = wrapper.findAll('button').find((button) => button.text() === '创建制作单')
     await createButton!.trigger('click')
     expect(wrapper.emitted('openWorkOrder')?.[0]?.[0]).toEqual({

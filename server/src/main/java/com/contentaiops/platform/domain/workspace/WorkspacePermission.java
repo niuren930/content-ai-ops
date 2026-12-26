@@ -39,5 +39,23 @@ public enum WorkspacePermission {
     /** 分派、转派、重新分派和发布前取消制作单。 */
     WORK_ORDER_MANAGE,
     /** 逐项审核分派给自己的制作稿件。 */
-    WORK_ORDER_REVIEW
+    WORK_ORDER_REVIEW,
+    /** 读取发布清单、渠道回执、领取与外部副本处置记录。 */
+    RELEASE_READ,
+    /** 创建发布清单并追加不可变修订。 */
+    RELEASE_MANAGE,
+    /** 锁定清单、录入回执、开放、关闭、撤回并处置外部副本。 */
+    RELEASE_CONTROL,
+    /** 读取自己或权限范围内的受控领取记录。 */
+    CLAIM_READ,
+    /** 在开放窗口内领取内容、查看、下载并确认使用。 */
+    CLAIM_USE,
+    /** 提交绑定版本、清单或领取场景的使用反馈。 */
+    FEEDBACK_CREATE,
+    /** 读取反馈与处置历史，内容使用者仅能读取本人反馈。 */
+    FEEDBACK_READ,
+    /** 对反馈分流、转行动、转下一轮需求、关闭、不采纳或重开。 */
+    FEEDBACK_MANAGE,
+    /** 导出当前权限范围内的业务摘要和文件摘要清单。 */
+    EXPORT_DATA
 }

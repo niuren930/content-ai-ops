@@ -192,6 +192,37 @@ public class WorkspaceApplicationService {
         return saved;
     }
 
+    /** 显式配置成员可领取的受众组；未配置任何受众组时不能领取受控内容。 */
+    @Transactional
+    public WorkspaceMembership updateAudiences(
+            UUID workspaceId,
+            UUID userId,
+            Set<String> audiences,
+            long expectedVersion,
+            UUID actorId,
+            RequestMetadata request) {
+        access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
+        workspaces.lockMembershipChanges(workspaceId);
+        WorkspaceContext context =
+                access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
+        WorkspaceMembership current = workspaces
+                .findMembership(workspaceId, userId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
+        if (current.lockVersion() != expectedVersion) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
+        }
+        Set<String> normalized = audiences == null
+                ? Set.of()
+                : audiences.stream().map(String::trim).collect(Collectors.toUnmodifiableSet());
+        WorkspaceMembership saved = workspaces.updateAudiences(workspaceId, userId, normalized, expectedVersion);
+        audit.recordSuccess(
+                AuditContext.actor(workspaceId, context.actorId(), request),
+                AuditAction.MEMBERSHIP_UPDATE,
+                "Membership",
+                userId);
+        return saved;
+    }
+
     private Set<WorkspaceRole> parseRoles(Set<String> roles) {
         if (roles == null || roles.isEmpty()) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE);

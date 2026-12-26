@@ -3,8 +3,8 @@ openapi: 3.1.0
 # API 名称、契约版本和能力说明；不是运行时应用版本配置。
 info:
   title: "内容资产与 AI 运营平台接口"
-  version: 0.4.0
-  description: "提供账号认证、工作空间隔离、成员多角色、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核及审计接口。版本入库不等同于对外发放；发布清单、受控领取和反馈接口尚未实现。"
+  version: 0.5.0
+  description: "提供账号认证、工作空间隔离、成员多角色与显式受众、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核、发布清单、渠道回执、受控领取、撤回处置、反馈闭环、基础导出及审计接口。版本入库不等同于对外发放；发布清单锁定具体版本，领取后每次访问仍重新鉴权。"
 # 本地服务地址，客户端部署地址由各运行环境配置。
 servers:
   - description: "本地开发 API 服务地址。"
@@ -25,6 +25,10 @@ tags:
     name: "计划与缺口"
   - description: "从缺口创建制作单，执行分派、接单、不可变稿件提交、逐项审核、返工、取消和发布入库。"
     name: "制作与审核"
+  - description: "发布清单、人工渠道回执、开放领取、文件下载、确认使用、撤回和外部副本处置。"
+    name: "发布与领取"
+  - description: "使用反馈、分流、转修订或下一轮需求、关闭、不采纳、重开及权限过滤的基础导出。"
+    name: "反馈与导出"
 # 路径、鉴权、请求与响应定义；接口实现变更时同步维护。
 paths:
   /api/v1/health:
@@ -245,6 +249,34 @@ paths:
       responses:
         '200':
           description: "成员角色与状态更新成功"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseMembership' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/members/{userId}/audiences:
+    put:
+      summary: "更新成员显式受众组"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限及当前 lockVersion。只替换成员可领取的受众组并递增成员配置版本；未分配受众组的内容使用者不能领取任何发布内容。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: updateWorkspaceMemberAudiences
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/MemberPathId'
+      requestBody:
+        description: "显式受众组列表和读取到的成员配置版本。"
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateAudiencesRequest' }
+      responses:
+        '200':
+          description: "成员受众组更新成功"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseMembership' }
@@ -1267,6 +1299,635 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/releases":
+    get:
+      summary: "分页查询发布清单"
+      description: "需要 RELEASE_READ 权限。返回当前工作空间发布清单的当前修订、锁定版本、回执和开放阻断原因；可按状态筛选。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: listReleases
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: status
+          in: query
+          description: "按发布清单状态筛选；省略时返回全部状态。"
+          schema: { type: string, enum: [DRAFT, LOCKED, OPEN, CLOSED, INVALIDATED] }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "发布清单分页"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseReleasePage' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: "创建发布清单草稿"
+      description: "需要 RELEASE_MANAGE 权限和 Idempotency-Key。从已启用计划创建草稿并锁定具体已发布版本；版本须许可已核验、文件已入库且安全通过。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: createRelease
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        description: "来源计划、首批锁定版本和开放领取窗口。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CreateReleaseRequest' } } }
+      responses:
+        '201':
+          description: "发布清单草稿创建成功"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseRelease' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/releases/{releaseId}":
+    get:
+      summary: "查询发布清单详情"
+      description: "需要 RELEASE_READ 权限。返回当前清单状态、当前修订锁定项、渠道回执、外部副本处置和开放阻断原因。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: getRelease
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReleasePathId'
+      responses:
+        '200':
+          description: "发布清单详情"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseRelease' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/revisions":
+    post:
+      summary: "追加发布清单修订"
+      description: "需要 RELEASE_MANAGE 权限和当前 lockVersion。仅草稿可追加修订；新修订重新冻结标题、版本、受众、渠道和窗口，历史不覆盖。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: reviseRelease
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReleasePathId'
+      requestBody:
+        description: "新修订配置和读取到的清单乐观锁版本。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReviseReleaseRequest' } } }
+      responses:
+        '200':
+          description: "新修订已追加"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseRelease' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/lock":
+    post:
+      summary: "锁定发布清单"
+      description: "需要 RELEASE_CONTROL 权限。草稿至少包含一个版本时锁定当前修订；锁定后不能继续追加修订，只能录入渠道回执。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: lockRelease
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReleasePathId'
+      requestBody:
+        description: "读取到的清单乐观锁版本。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LockVersionRequest' } } }
+      responses:
+        '200':
+          description: "发布清单已锁定"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseRelease' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/receipts":
+    post:
+      summary: "录入人工渠道回执"
+      description: "需要 RELEASE_CONTROL 权限和 Idempotency-Key。仅已锁定且未开放清单可录入；每个内容项最新回执必须为 VERIFIED 才不阻断开放。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: recordChannelReceipt
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReleasePathId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        description: "核验目标、入口、证据和结论。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/RecordReceiptRequest' } } }
+      responses:
+        '201':
+          description: "渠道回执已保存"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseReceipt' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/open":
+    post:
+      summary: "开放发布清单领取"
+      description: "需要 RELEASE_CONTROL 权限。开放前逐项确认最新回执通过、版本仍为正式发布且许可和文件有效；开放后仅匹配受众组且处于窗口内的使用者可领取。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: openRelease
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReleasePathId'
+      requestBody:
+        description: "读取到的清单乐观锁版本。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LockVersionRequest' } } }
+      responses:
+        '200':
+          description: "发布清单已开放"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseRelease' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/close":
+    post:
+      summary: "关闭发布清单"
+      description: "需要 RELEASE_CONTROL 权限。关闭已锁定或开放清单后不再允许新领取和文件下载；历史领取和回执仍保留。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: closeRelease
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReleasePathId'
+      requestBody:
+        description: "读取到的清单乐观锁版本。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LockVersionRequest' } } }
+      responses:
+        '200':
+          description: "发布清单已关闭"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseRelease' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/invalidate":
+    post:
+      summary: "撤回发布清单"
+      description: "需要 RELEASE_CONTROL 权限。撤回后清单和有效领取立即失效；根据已核验回执登记待处置外部副本并保留证据。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: invalidateRelease
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReleasePathId'
+      requestBody:
+        description: "清单乐观锁版本和撤回原因。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/InvalidateReleaseRequest' } } }
+      responses:
+        '200':
+          description: "发布清单已撤回失效"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseRelease' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/dispositions":
+    get:
+      summary: "分页查询外部副本处置"
+      description: "需要 RELEASE_READ 权限。返回清单撤回后登记的已知外部副本、待处置或已核实状态。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: listExternalCopyDispositions
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReleasePathId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "外部副本处置分页"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseDispositionPage' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/external-copies/{dispositionId}/resolve":
+    post:
+      summary: "核实外部副本处置结果"
+      description: "需要 RELEASE_CONTROL 权限和当前 lockVersion。将待处置外部副本标记为已核实停用、收回或替换，并保留处置说明。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: resolveExternalCopyDisposition
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/DispositionPathId'
+      requestBody:
+        description: "处置记录乐观锁版本和核实说明。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ResolveDispositionRequest' } } }
+      responses:
+        '200':
+          description: "外部副本处置已核实"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseDisposition' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/claim-catalog":
+    get:
+      summary: "分页查询可领取开放目录"
+      description: "需要 CLAIM_READ 权限。仅返回当前开放、处于开放窗口且受众匹配当前成员显式受众组的清单；不暴露渠道回执和内部证据。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: listClaimCatalog
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "开放领取目录分页"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseClaimCatalogPage' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/items/{itemId}/claims":
+    post:
+      summary: "在开放窗口领取指定版本"
+      description: "需要 CLAIM_USE 权限和 Idempotency-Key。领取前再次检查清单开放、时间窗口、成员受众、版本状态、许可范围和文件安全；查看、下载和使用确认另行留证。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: createClaim
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReleasePathId'
+        - $ref: '#/components/parameters/ReleaseItemPathId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: "领取成功"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseClaim' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/claims":
+    get:
+      summary: "分页查询受控领取记录"
+      description: "需要 CLAIM_READ 权限。内容使用者仅查看本人领取；运营、发布和只读角色可按权限查看空间记录，可按发布清单筛选。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: listClaims
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: releaseId
+          in: query
+          description: "按发布清单 ID 筛选领取记录；省略时返回权限范围内全部记录。"
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "受控领取记录分页"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseClaimPage' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/claims/{claimId}":
+    get:
+      summary: "查询领取详情"
+      description: "需要 CLAIM_READ 权限。返回领取版本文件元数据、当前可用性、阻断原因和访问事件；使用者只能读取本人领取。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: getClaim
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ClaimPathId'
+      responses:
+        '200':
+          description: "受控领取详情"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseClaim' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/claims/{claimId}/view":
+    post:
+      summary: "记录领取内容查看"
+      description: "需要 CLAIM_USE 权限。仅领取人本人可追加 VIEWED 事件；查看不会替代下载或确认使用证据。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: recordClaimView
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ClaimPathId'
+      responses:
+        '200':
+          description: "查看事件已记录"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseClaim' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/claims/{claimId}/confirm-use":
+    post:
+      summary: "确认已经使用领取内容"
+      description: "需要 CLAIM_USE 权限。仅领取人本人可追加 CONFIRMED_USE 事件；有效领取仍要求版本为正式发布且许可已核验。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: confirmClaimUse
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ClaimPathId'
+      requestBody:
+        description: "可选的使用确认说明。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ConfirmUseRequest' } } }
+      responses:
+        '200':
+          description: "确认使用事件已记录"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseClaim' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/claims/{claimId}/events":
+    get:
+      summary: "分页查询领取访问事件"
+      description: "需要 CLAIM_READ 权限。返回领取、查看、下载和确认使用事件；使用者只能读取本人领取事件。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: listClaimEvents
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ClaimPathId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "领取访问事件分页"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseClaimEventPage' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/claims/{claimId}/files/{fileId}/content":
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/ClaimPathId'
+      - $ref: '#/components/parameters/FilePathId'
+    get:
+      summary: "下载领取版本文件"
+      description: "需要 CLAIM_USE 权限且为领取人本人。每次下载重新检查领取有效、清单仍开放、版本正式发布、许可覆盖、文件摘要来源与安全状态；成功后追加 DOWNLOADED 事件。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: downloadClaimFile
+      responses:
+        '200':
+          description: "鉴权通过后返回领取文件附件"
+          headers:
+            Content-Disposition:
+              description: "附件下载信息，包含服务端提供的文件名。"
+              schema: { type: string }
+            X-Content-Type-Options:
+              description: "禁用浏览器 MIME 嗅探，固定为 nosniff。"
+              schema: { type: string, const: nosniff }
+          content: { application/octet-stream: { schema: { type: string, format: binary } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/feedback":
+    get:
+      summary: "分页查询使用反馈"
+      description: "需要 FEEDBACK_READ 权限。内容使用者仅查看本人反馈；运营、发布和只读角色可查看空间反馈，可按状态筛选。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: listFeedback
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: status
+          in: query
+          description: "按反馈处理状态筛选；省略时返回全部状态。"
+          schema: { type: string, enum: [OPEN, TRIAGED, ACTIONED, CLOSED, REJECTED] }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "反馈分页"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseFeedbackPage' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: "提交绑定版本的使用反馈"
+      description: "需要 FEEDBACK_CREATE 权限和 Idempotency-Key。必须绑定具体资产版本及使用场景；关联他人领取时仅内容运营可代为登记。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: createFeedback
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        description: "绑定版本、可选清单或领取场景以及反馈正文。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CreateFeedbackRequest' } } }
+      responses:
+        '201':
+          description: "反馈创建成功"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseFeedbackDetail' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/feedback/{feedbackId}":
+    get:
+      summary: "查询反馈详情与时间线"
+      description: "需要 FEEDBACK_READ 权限。内容使用者仅能读取本人反馈；返回当前状态、转出行动和完整处理时间线。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: getFeedback
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/FeedbackPathId'
+      responses:
+        '200':
+          description: "反馈详情"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseFeedbackDetail' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/feedback/{feedbackId}/triage":
+    post:
+      summary: "分流待处理反馈"
+      description: "需要 FEEDBACK_MANAGE 权限。待处理反馈登记分流意见后进入 TRIAGED，并追加时间线事件。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: triageFeedback
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/FeedbackPathId'
+      requestBody:
+        description: "反馈乐观锁版本和分流意见。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/FeedbackTriageRequest' } } }
+      responses:
+        '200':
+          description: "反馈已完成分流"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseFeedbackDetail' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/feedback/{feedbackId}/actions":
+    post:
+      summary: "把反馈转为修订或下一轮需求"
+      description: "需要 FEEDBACK_MANAGE 权限；NEXT_ROUND 还须具备 PLAN_MANAGE。修订行动绑定目标资产，下一轮行动在草稿计划中创建确定需求，不自动关闭反馈。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: createFeedbackAction
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/FeedbackPathId'
+      requestBody:
+        description: "行动类型、说明和对应资产或下一轮需求配置。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/FeedbackActionRequest' } } }
+      responses:
+        '200':
+          description: "反馈行动已登记"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseFeedbackDetail' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/feedback/{feedbackId}/close":
+    post:
+      summary: "关闭反馈并保留结果"
+      description: "需要 FEEDBACK_MANAGE 权限。关闭必须给出结果、证据或执行说明；已关闭反馈保留历史并可重开。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: closeFeedback
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/FeedbackPathId'
+      requestBody:
+        description: "反馈乐观锁版本和关闭结果。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/FeedbackResolutionRequest' } } }
+      responses:
+        '200':
+          description: "反馈已关闭"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseFeedbackDetail' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/feedback/{feedbackId}/reject":
+    post:
+      summary: "标记反馈不采纳"
+      description: "需要 FEEDBACK_MANAGE 权限。不采纳必须填写理由并进入 REJECTED；之后仍可说明依据重开。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: rejectFeedback
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/FeedbackPathId'
+      requestBody:
+        description: "反馈乐观锁版本和不采纳理由。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/FeedbackReasonRequest' } } }
+      responses:
+        '200':
+          description: "反馈已标记不采纳"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseFeedbackDetail' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/feedback/{feedbackId}/reopen":
+    post:
+      summary: "重新打开反馈"
+      description: "需要 FEEDBACK_MANAGE 权限。已关闭或不采纳反馈须说明新场景或依据后重开，原关闭记录保留在时间线。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: reopenFeedback
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/FeedbackPathId'
+      requestBody:
+        description: "反馈乐观锁版本和重开依据。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/FeedbackReasonRequest' } } }
+      responses:
+        '200':
+          description: "反馈已重新打开"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseFeedbackDetail' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/exports/business":
+    get:
+      summary: "生成权限过滤的基础业务导出摘要"
+      description: "需要 EXPORT_DATA 权限。只返回当前角色可查看的业务数量及有 FILE_READ 权限时的文件 SHA-256 清单，不暴露内部对象键；不执行完整备份恢复。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: exportBusinessSummary
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      responses:
+        '200':
+          description: "基础业务导出摘要"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseBusinessExport' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
     SaToken:
@@ -1278,6 +1939,42 @@ components:
     WorkspacePathId:
       description: "工作空间标识（UUID），所有业务对象须属于此空间。"
       name: workspaceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MemberPathId:
+      description: "成员用户账户标识（UUID），须属于路径指定的工作空间。"
+      name: userId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ReleasePathId:
+      description: "发布清单标识（UUID），须属于路径指定的工作空间。"
+      name: releaseId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ReleaseItemPathId:
+      description: "发布清单修订中的内容项标识（UUID）。"
+      name: itemId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ClaimPathId:
+      description: "受控领取记录标识（UUID），须属于路径指定的工作空间。"
+      name: claimId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DispositionPathId:
+      description: "外部副本处置记录标识（UUID）。"
+      name: dispositionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    FeedbackPathId:
+      description: "使用反馈标识（UUID），须属于路径指定的工作空间。"
+      name: feedbackId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -1472,7 +2169,7 @@ components:
       title: "空间成员配置"
       description: "空间角色、状态和操作权限；roles 是完整角色集合，permissions 是允许操作，roleCode 仅作兼容展示。"
       type: object
-      required: [workspaceId, userId, username, displayName, roleCode, roles, permissions, status, lockVersion]
+      required: [workspaceId, userId, username, displayName, roleCode, roles, permissions, audienceGroups, status, lockVersion]
       properties:
         workspaceId: { type: string, format: uuid , description: "所属工作空间标识（UUID），必须与请求路径中的空间一致。"}
         userId: { type: string, format: uuid , description: "用户账户标识（UUID）。"}
@@ -1488,13 +2185,34 @@ components:
           uniqueItems: true
           items: { $ref: '#/components/schemas/WorkspaceRole' }
         permissions:
-          description: "允许操作代码：WORKSPACE_MANAGE_MEMBERS 管理成员、WORKSPACE_VIEW_AUDIT 查看审计、ASSET_READ 读取资产、ASSET_WRITE 编辑资产、ASSET_REVIEW 审核版本、ASSET_PUBLISH 核验许可及入库、ASSET_WITHDRAW 撤回、FILE_READ 读取文件、FILE_WRITE 上传文件。服务端仍会校验对象范围和状态。"
+          description: "允许操作代码：工作空间管理、审计查看、资产与文件读写、计划缺口、制作审核、发布控制、受控领取、反馈处理和权限过滤导出。服务端仍会校验对象范围、受众组和状态。"
           type: array
           uniqueItems: true
           items:
             type: string
-            enum: [WORKSPACE_MANAGE_MEMBERS, WORKSPACE_VIEW_AUDIT, ASSET_READ, ASSET_WRITE, ASSET_REVIEW, ASSET_PUBLISH, ASSET_WITHDRAW, FILE_READ, FILE_WRITE]
+            enum: [WORKSPACE_MANAGE_MEMBERS, WORKSPACE_VIEW_AUDIT, ASSET_READ, ASSET_WRITE, ASSET_REVIEW, ASSET_PUBLISH, ASSET_WITHDRAW, FILE_READ, FILE_WRITE, PLAN_READ, PLAN_MANAGE, COVERAGE_RUN, GAP_READ, GAP_MANAGE, WORK_ORDER_READ, WORK_ORDER_CREATE, WORK_ORDER_EXECUTE, WORK_ORDER_MANAGE, WORK_ORDER_REVIEW, RELEASE_READ, RELEASE_MANAGE, RELEASE_CONTROL, CLAIM_READ, CLAIM_USE, FEEDBACK_CREATE, FEEDBACK_READ, FEEDBACK_MANAGE, EXPORT_DATA]
+        audienceGroups:
+          description: "显式分配的内容受众组稳定标识；发布清单受众和领取下载均按此列表及当前成员状态重新校验。"
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 160, description: "受众组稳定标识，最长 160 个字符且不能包含逗号。" }
+        status: { type: string, enum: [ACTIVE, DISABLED], description: "空间成员状态：ACTIVE 启用、DISABLED 停用；停用后不再允许空间业务操作。" }
         lockVersion: { type: integer, format: int64, minimum: 0 , description: "当前并发锁版本；写操作须提交最新值，版本过期返回 409。"}
+    UpdateAudiencesRequest:
+      title: "更新成员受众组请求"
+      description: "使用成员当前配置版本显式替换受众组；空数组表示不授予任何发布受众。"
+      type: object
+      additionalProperties: false
+      required: [audienceGroups, lockVersion]
+      properties:
+        audienceGroups:
+          description: "要分配给成员的受众组列表；每项不能为空、不能含逗号且最长 160 个字符。"
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 160, description: "受众组稳定标识。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "读取到的成员配置乐观锁版本。" }
         status: { type: string, enum: [ACTIVE, DISABLED] , description: "空间成员状态：ACTIVE 启用、DISABLED 停用；停用后不再允许空间业务操作。"}
     WorkspaceRole:
       title: "空间角色代码"
@@ -2397,7 +3115,7 @@ components:
         count: { type: integer, minimum: 1, description: "具有该排除原因的资产数量。" }
     CoverageSummary:
       title: "覆盖汇总"
-      description: "必需需求的目标、合格、内容就绪、缺件和待上架汇总；渠道未接入时 ready 只表示内容就绪。"
+      description: "必需需求的目标、合格、渠道就绪、内容缺件和待上架汇总；ready 只统计当前锁定或开放清单中最新已核验渠道回执覆盖的版本。"
       type: object
       additionalProperties: false
       required: [requirementCount, requiredRequirementCount, requiredQuantity, eligibleQuantity, readyQuantity, missingQuantity, pendingListingQuantity, fullyCovered]
@@ -2406,10 +3124,10 @@ components:
         requiredRequirementCount: { type: integer, minimum: 0, description: "其中必需需求项数量。" }
         requiredQuantity: { type: integer, minimum: 0, description: "必需项目标份数 q 之和。" }
         eligibleQuantity: { type: integer, minimum: 0, description: "合格独立资产份数 a 之和。" }
-        readyQuantity: { type: integer, minimum: 0, description: "内容就绪份数 r 之和；不代表渠道已就绪。" }
+        readyQuantity: { type: integer, minimum: 0, description: "渠道就绪份数 r 之和；只统计存在当前有效已核验渠道回执的入选版本。" }
         missingQuantity: { type: integer, minimum: 0, description: "内容缺件份数 q-a 之和。" }
-        pendingListingQuantity: { type: integer, minimum: 0, description: "待上架份数 a-r 之和。" }
-        fullyCovered: { type: boolean, description: "是否存在必需项且每项内容缺件均为零。" }
+        pendingListingQuantity: { type: integer, minimum: 0, description: "待上架份数 a-r 之和；合格但尚无当前有效已核验渠道回执。" }
+        fullyCovered: { type: boolean, description: "是否存在必需项，且内容缺件和待上架数量均为零。" }
         emptyReason: { type: ["string", "null"], description: "无必需项等空结果原因码。" }
     CoverageRunStatus:
       title: "覆盖批次状态"
@@ -2878,3 +3596,548 @@ components:
           required: [data]
           properties:
             data: { $ref: '#/components/schemas/DeliverableReview', description: "接口返回的稿件审核记录。" }
+    PageMeta:
+      title: "通用分页元数据"
+      description: "后端统一分页元数据；业务分页模型通过 allOf 组合该结构。"
+      type: object
+      required: [page, size, hasMore]
+      properties:
+        page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+        size: { type: integer, minimum: 1, maximum: 100, description: "本次请求的每页最大条数。" }
+        hasMore: { type: boolean, description: "是否还有下一页。" }
+    ReleaseItemInput:
+      title: "发布内容项输入"
+      description: "锁定到发布清单修订中的一个具体资产版本，不能只提交资产 ID。"
+      type: object
+      additionalProperties: false
+      required: [assetId, versionId]
+      properties:
+        assetId: { type: string, format: uuid, description: "内容所属资产稳定身份 ID。" }
+        versionId: { type: string, format: uuid, description: "要锁定的具体已发布资产版本 ID。" }
+    CreateReleaseRequest:
+      title: "创建发布清单请求"
+      description: "从已启用计划创建草稿清单并固定首批具体版本、用途范围和开放领取窗口。"
+      type: object
+      additionalProperties: false
+      required: [planId, title, items, openFrom, openUntil]
+      properties:
+        planId: { type: string, format: uuid, description: "来源内容准备计划 ID，计划须已启用且未结束。" }
+        title: { type: string, minLength: 1, maxLength: 512, description: "清单修订标题。" }
+        items: { type: array, minItems: 1, maxItems: 100, description: "锁定的具体资产版本列表。", items: { $ref: '#/components/schemas/ReleaseItemInput' } }
+        openFrom: { type: string, format: date-time, description: "开放领取开始时间，采用 ISO 8601；输入按工作空间时区解释后保存为 UTC。" }
+        openUntil: { type: string, format: date-time, description: "开放领取结束时间，必须晚于开始时间且不得晚于计划使用窗口结束。" }
+        timezone: { type: [string, 'null'], maxLength: 64, description: "展示时使用的 IANA 时区；省略时继承计划时区。" }
+        note: { type: [string, 'null'], maxLength: 2000, description: "清单修订说明。" }
+    ReviseReleaseRequest:
+      title: "追加发布清单修订请求"
+      description: "仅草稿清单可追加新修订；已锁定清单必须新建，旧修订和回执历史永久保留。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, title, items, openFrom, openUntil]
+      properties:
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "读取到的清单乐观锁版本。" }
+        title: { type: string, minLength: 1, maxLength: 512, description: "新修订标题。" }
+        items: { type: array, minItems: 1, maxItems: 100, description: "新修订锁定的具体版本列表。", items: { $ref: '#/components/schemas/ReleaseItemInput' } }
+        openFrom: { type: string, format: date-time, description: "新修订的开放开始时间。" }
+        openUntil: { type: string, format: date-time, description: "新修订的开放结束时间。" }
+        timezone: { type: [string, 'null'], maxLength: 64, description: "展示时使用的 IANA 时区；省略时继承计划时区。" }
+        note: { type: [string, 'null'], maxLength: 2000, description: "本次修订说明。" }
+    RecordReceiptRequest:
+      title: "录入渠道回执请求"
+      description: "人工核验渠道目标、入口、具体版本和证据；同一内容项以最新回执决定开放阻断。"
+      type: object
+      additionalProperties: false
+      required: [releaseItemId, targetIdentity, evidence, status]
+      properties:
+        releaseItemId: { type: string, format: uuid, description: "被核验的当前清单内容项 ID。" }
+        targetIdentity: { type: string, minLength: 1, maxLength: 512, description: "渠道目标身份或发布位置稳定标识。" }
+        entryUrl: { type: [string, 'null'], maxLength: 2000, description: "渠道入口地址，不得包含访问凭证。" }
+        evidence: { type: string, minLength: 1, maxLength: 2000, description: "人工核验证据说明或证据引用。" }
+        status: { type: string, enum: [VERIFIED, REJECTED], description: "核验结论：VERIFIED 通过、REJECTED 拒绝；拒绝会阻断开放。" }
+        note: { type: [string, 'null'], maxLength: 2000, description: "回执补充说明或拒绝原因。" }
+    InvalidateReleaseRequest:
+      title: "撤回发布清单请求"
+      description: "撤回清单会使所有有效领取永久失效，并根据已核验回执登记待处置外部副本。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, reason]
+      properties:
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "读取到的清单乐观锁版本。" }
+        reason: { type: string, minLength: 1, maxLength: 1000, description: "撤回原因，写入审计和领取失效说明。" }
+    ResolveDispositionRequest:
+      title: "核实外部副本处置请求"
+      description: "发布负责人确认已核实外部副本停用、收回或替换，并提交证据说明。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, note]
+      properties:
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "读取到的外部副本处置乐观锁版本。" }
+        note: { type: string, minLength: 1, maxLength: 2000, description: "已核实停用、收回或替换的处置说明。" }
+    ConfirmUseRequest:
+      title: "确认使用请求"
+      description: "内容使用者确认已使用领取版本，可提交非必填使用说明；该动作与领取和下载分别留证。"
+      type: object
+      additionalProperties: false
+      properties:
+        note: { type: [string, 'null'], maxLength: 1000, description: "确认使用说明；为空时写入默认确认说明。" }
+    CreateFeedbackRequest:
+      title: "提交使用反馈请求"
+      description: "反馈必须绑定具体资产版本及使用场景，可选绑定发布清单或受控领取记录。"
+      type: object
+      additionalProperties: false
+      required: [assetId, versionId, scenario, content]
+      properties:
+        assetId: { type: string, format: uuid, description: "反馈所指资产稳定身份 ID。" }
+        versionId: { type: string, format: uuid, description: "反馈绑定的具体资产版本 ID。" }
+        releaseId: { type: [string, 'null'], format: uuid, description: "关联发布清单 ID；省略且关联领取时由领取记录带入。" }
+        claimId: { type: [string, 'null'], format: uuid, description: "关联受控领取记录 ID；使用者只能关联本人领取。" }
+        scenario: { type: string, minLength: 1, maxLength: 512, description: "实际使用场景说明。" }
+        content: { type: string, minLength: 1, maxLength: 4000, description: "反馈正文。" }
+    FeedbackTriageRequest:
+      title: "反馈分流请求"
+      description: "从未处理状态登记处理方向并写入反馈时间线。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, note]
+      properties:
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "读取到的反馈乐观锁版本。" }
+        note: { type: string, minLength: 1, maxLength: 4000, description: "分流意见或处理方向。" }
+    FeedbackActionRequest:
+      title: "反馈转行动请求"
+      description: "转修订行动、转下一轮草稿计划需求或不产生变更；下一轮需求需同时具备计划管理和计划编辑权限。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, actionType, summary]
+      properties:
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "读取到的反馈乐观锁版本。" }
+        actionType: { type: string, enum: [REVISION, NEXT_ROUND, NO_ACTION], description: "行动类型：REVISION 修订、NEXT_ROUND 下一轮需求、NO_ACTION 不产生变更。" }
+        summary: { type: string, minLength: 1, maxLength: 2000, description: "行动说明、目标或结论。" }
+        targetAssetId: { type: [string, 'null'], format: uuid, description: "修订行动的目标资产 ID；仅 REVISION 必填。" }
+        planId: { type: [string, 'null'], format: uuid, description: "下一轮需求所属草稿计划 ID；仅 NEXT_ROUND 必填。" }
+        requirementTitle: { type: [string, 'null'], maxLength: 512, description: "下一轮需求标题；仅 NEXT_ROUND 使用。" }
+        requirementType: { type: [string, 'null'], maxLength: 64, description: "下一轮需求资料类型编码；仅 NEXT_ROUND 使用。" }
+        quantity: { type: [integer, 'null'], minimum: 1, maximum: 100, description: "下一轮需求目标份数；省略时服务端采用 1。" }
+        deadlineAt: { type: [string, 'null'], format: date-time, description: "下一轮需求截止时间；仅 NEXT_ROUND 必填。" }
+    FeedbackResolutionRequest:
+      title: "关闭反馈请求"
+      description: "关闭必须提交结果、证据或已执行说明；历史仍可查看和重开。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, resolution]
+      properties:
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "读取到的反馈乐观锁版本。" }
+        resolution: { type: string, minLength: 1, maxLength: 4000, description: "关闭结果、证据或执行说明。" }
+    FeedbackReasonRequest:
+      title: "反馈不采纳或重开请求"
+      description: "不采纳必须说明理由；重开必须说明新的适用场景或处理依据。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, reason]
+      properties:
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "读取到的反馈乐观锁版本。" }
+        reason: { type: string, minLength: 1, maxLength: 4000, description: "不采纳理由或重开依据。" }
+    ReleaseRevision:
+      title: "发布清单修订"
+      description: "清单修订冻结的标题、完整用途范围、使用窗口和开放领取窗口。"
+      type: object
+      additionalProperties: false
+      required: [id, revisionNo, title, purpose, audience, channel, region, timezone, useFrom, useUntil, openFrom, openUntil, note]
+      properties:
+        id: { type: string, format: uuid, description: "清单修订 ID。" }
+        revisionNo: { type: integer, minimum: 1, description: "同一清单内递增修订号。" }
+        title: { type: string, description: "清单修订标题。" }
+        purpose: { type: string, enum: [INTERNAL, EXTERNAL, RESTRICTED], description: "冻结的允许用途。" }
+        audience: { type: string, description: "目标受众组稳定标识。" }
+        channel: { type: string, description: "发布或受控领取渠道标识。" }
+        region: { type: string, description: "内容使用地域标识。" }
+        timezone: { type: string, description: "展示时间使用的 IANA 时区名。" }
+        useFrom: { type: string, format: date-time, description: "许可覆盖与使用窗口开始时间。" }
+        useUntil: { type: string, format: date-time, description: "许可覆盖与使用窗口结束时间。" }
+        openFrom: { type: string, format: date-time, description: "开放领取开始时间。" }
+        openUntil: { type: string, format: date-time, description: "开放领取结束时间。" }
+        note: { type: string, description: "本次修订说明。" }
+    ReleaseItem:
+      title: "发布清单内容项"
+      description: "清单修订锁定的具体资产版本及标题快照。"
+      type: object
+      additionalProperties: false
+      required: [id, assetId, assetVersionId, title, typeCode]
+      properties:
+        id: { type: string, format: uuid, description: "清单内容项 ID。" }
+        assetId: { type: string, format: uuid, description: "资产稳定身份 ID。" }
+        assetVersionId: { type: string, format: uuid, description: "锁定的具体资产版本 ID。" }
+        title: { type: string, description: "锁定时内容标题快照。" }
+        typeCode: { type: string, description: "锁定时资料类型编码快照。" }
+    ChannelReceipt:
+      title: "人工渠道回执"
+      description: "记录目标身份、入口、版本、证据、核验人和核验结论的不可变回执。"
+      type: object
+      additionalProperties: false
+      required: [id, releaseRevisionId, releaseItemId, assetVersionId, targetIdentity, entryUrl, evidence, status, verifierId, verifiedAt, note, createdAt]
+      properties:
+        id: { type: string, format: uuid, description: "渠道回执 ID。" }
+        releaseRevisionId: { type: string, format: uuid, description: "被核验的清单修订 ID。" }
+        releaseItemId: { type: string, format: uuid, description: "被核验的清单内容项 ID。" }
+        assetVersionId: { type: string, format: uuid, description: "回执对应的具体版本 ID。" }
+        targetIdentity: { type: string, description: "渠道目标身份或位置标识。" }
+        entryUrl: { type: string, description: "渠道入口地址，不包含访问凭证。" }
+        evidence: { type: string, description: "人工核验证据说明或引用。" }
+        status: { type: string, enum: [VERIFIED, REJECTED], description: "核验结论：VERIFIED 通过、REJECTED 拒绝。" }
+        verifierId: { type: string, format: uuid, description: "核验人用户账户 ID。" }
+        verifiedAt: { type: string, format: date-time, description: "核验发生时间。" }
+        note: { type: string, description: "补充说明或拒绝原因。" }
+        createdAt: { type: string, format: date-time, description: "回执创建时间。" }
+    ExternalCopyDisposition:
+      title: "外部副本处置"
+      description: "撤回后按已核验渠道目标登记的外部副本及核实状态。"
+      type: object
+      additionalProperties: false
+      required: [id, releaseId, releaseItemId, assetVersionId, targetIdentity, entryUrl, status, note, lockVersion]
+      properties:
+        id: { type: string, format: uuid, description: "外部副本处置记录 ID。" }
+        releaseId: { type: string, format: uuid, description: "所属被撤回发布清单 ID。" }
+        releaseItemId: { type: string, format: uuid, description: "对应清单内容项 ID。" }
+        assetVersionId: { type: string, format: uuid, description: "被撤回的具体版本 ID。" }
+        targetIdentity: { type: string, description: "外部副本目标身份或位置。" }
+        entryUrl: { type: string, description: "外部副本入口快照。" }
+        status: { type: string, enum: [PENDING_DISPOSITION, VERIFIED], description: "状态：PENDING_DISPOSITION 待处置、VERIFIED 已核实。" }
+        note: { type: string, description: "待处置说明或已核实结果。" }
+        resolvedBy: { type: [string, 'null'], format: uuid, description: "核实人用户账户 ID；待处置时为空。" }
+        resolvedAt: { type: [string, 'null'], format: date-time, description: "核实时间；待处置时为空。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "处置记录乐观锁版本。" }
+    ReleaseDetail:
+      title: "发布清单详情"
+      description: "当前清单状态、当前修订、锁定版本、回执、外部副本和开放前阻断原因。"
+      type: object
+      additionalProperties: false
+      required: [id, workspaceId, planId, status, currentRevisionNo, lockVersion, revision, items, receipts, dispositions, openBlockers]
+      properties:
+        id: { type: string, format: uuid, description: "发布清单 ID。" }
+        workspaceId: { type: string, format: uuid, description: "所属工作空间 ID。" }
+        planId: { type: string, format: uuid, description: "来源计划 ID。" }
+        status: { type: string, enum: [DRAFT, LOCKED, OPEN, CLOSED, INVALIDATED], description: "清单状态：DRAFT 草稿、LOCKED 已锁定、OPEN 已开放、CLOSED 已关闭、INVALIDATED 已撤回失效。" }
+        currentRevisionNo: { type: integer, minimum: 1, description: "当前修订号。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "清单乐观锁版本。" }
+        revision: { $ref: '#/components/schemas/ReleaseRevision', description: "当前修订快照。" }
+        items: { type: array, description: "当前修订锁定的具体版本列表。", items: { $ref: '#/components/schemas/ReleaseItem' } }
+        receipts: { type: array, description: "当前修订的渠道回执，按时间倒序。", items: { $ref: '#/components/schemas/ChannelReceipt' } }
+        dispositions: { type: array, description: "当前清单已知外部副本处置记录。", items: { $ref: '#/components/schemas/ExternalCopyDisposition' } }
+        openBlockers: { type: array, description: "清单开放前的阻断原因；仅在已锁定状态计算。", items: { type: string, description: "一条可读的开放阻断原因。" } }
+    ClaimCatalog:
+      title: "开放领取目录项"
+      description: "仅包含当前成员受众组可领取的开放清单，不暴露渠道回执和内部证据。"
+      type: object
+      additionalProperties: false
+      required: [releaseId, status, title, audience, channel, timezone, openFrom, openUntil, items]
+      properties:
+        releaseId: { type: string, format: uuid, description: "开放发布清单 ID。" }
+        status: { type: string, enum: [OPEN], description: "清单状态，目录项固定为 OPEN。" }
+        title: { type: string, description: "清单标题。" }
+        audience: { type: string, description: "与当前成员受众组匹配的目标受众。" }
+        channel: { type: string, description: "受控领取渠道标识。" }
+        timezone: { type: string, description: "展示时间使用的 IANA 时区。" }
+        openFrom: { type: string, format: date-time, description: "开放领取开始时间。" }
+        openUntil: { type: string, format: date-time, description: "开放领取结束时间。" }
+        items: { type: array, description: "可领取的具体版本列表。", items: { $ref: '#/components/schemas/ReleaseItem' } }
+    ClaimFile:
+      title: "领取文件元数据"
+      description: "领取版本中的文件安全元数据，不暴露内部对象键或存储路径。"
+      type: object
+      additionalProperties: false
+      required: [fileId, originalName, sizeBytes, mimeType, sha256]
+      properties:
+        fileId: { type: string, format: uuid, description: "文件对象 ID。" }
+        originalName: { type: string, description: "规范化后的原始文件名。" }
+        sizeBytes: { type: integer, minimum: 1, description: "文件字节数。" }
+        mimeType: { type: string, description: "服务端保存的 MIME 类型。" }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$', description: "文件内容 SHA-256 摘要。" }
+    ClaimEvent:
+      title: "领取访问事件"
+      description: "领取、查看、下载和确认使用分别追加的访问证据。"
+      type: object
+      additionalProperties: false
+      required: [id, eventType, detail, occurredAt]
+      properties:
+        id: { type: string, format: uuid, description: "领取访问事件 ID。" }
+        eventType: { type: string, enum: [CLAIMED, VIEWED, DOWNLOADED, CONFIRMED_USE], description: "事件类型：CLAIMED 领取、VIEWED 查看、DOWNLOADED 下载、CONFIRMED_USE 确认使用。" }
+        fileId: { type: [string, 'null'], format: uuid, description: "下载事件对应的文件 ID；其他事件可为空。" }
+        detail: { type: string, description: "事件说明或确认使用备注。" }
+        occurredAt: { type: string, format: date-time, description: "事件发生时间。" }
+    ClaimView:
+      title: "受控领取详情"
+      description: "领取记录、锁定版本文件、当前访问可用性及独立访问事件。"
+      type: object
+      additionalProperties: false
+      required: [id, releaseId, releaseRevisionId, releaseItemId, assetId, assetVersionId, audience, consumerId, status, claimedAt, invalidationReason, lockVersion, releaseStatus, title, openFrom, openUntil, downloadable, blockedReason, files, events]
+      properties:
+        id: { type: string, format: uuid, description: "领取记录 ID。" }
+        releaseId: { type: string, format: uuid, description: "发布清单 ID。" }
+        releaseRevisionId: { type: string, format: uuid, description: "领取对应清单修订 ID。" }
+        releaseItemId: { type: string, format: uuid, description: "领取的清单内容项 ID。" }
+        assetId: { type: string, format: uuid, description: "领取内容所属资产 ID。" }
+        assetVersionId: { type: string, format: uuid, description: "领取锁定的具体版本 ID。" }
+        audience: { type: string, description: "领取时匹配的受众组快照。" }
+        consumerId: { type: string, format: uuid, description: "领取内容使用者用户账户 ID。" }
+        status: { type: string, enum: [ACTIVE, INVALIDATED], description: "领取状态：ACTIVE 有效、INVALIDATED 已失效。" }
+        claimedAt: { type: string, format: date-time, description: "领取时间。" }
+        invalidatedAt: { type: [string, 'null'], format: date-time, description: "失效时间；有效状态为空。" }
+        invalidationReason: { type: string, description: "失效原因；有效状态为空字符串。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "领取记录乐观锁版本。" }
+        releaseStatus: { type: string, enum: [DRAFT, LOCKED, OPEN, CLOSED, INVALIDATED], description: "当前发布清单状态。" }
+        title: { type: string, description: "领取内容标题。" }
+        openFrom: { type: string, format: date-time, description: "清单开放开始时间。" }
+        openUntil: { type: string, format: date-time, description: "清单开放结束时间。" }
+        downloadable: { type: boolean, description: "当前是否可访问文件；每次下载仍会重新校验。" }
+        blockedReason: { type: string, description: "当前不可访问原因；可访问时为空字符串。" }
+        files: { type: array, description: "领取版本文件元数据。", items: { $ref: '#/components/schemas/ClaimFile' } }
+        events: { type: array, description: "领取、查看、下载和确认使用事件。", items: { $ref: '#/components/schemas/ClaimEvent' } }
+    FeedbackView:
+      title: "使用反馈"
+      description: "绑定具体版本和可选清单、领取场景的反馈当前状态。"
+      type: object
+      additionalProperties: false
+      required: [id, workspaceId, assetId, assetVersionId, scenario, content, reporterId, status, resolution, createdAt, updatedAt, lockVersion]
+      properties:
+        id: { type: string, format: uuid, description: "反馈 ID。" }
+        workspaceId: { type: string, format: uuid, description: "所属工作空间 ID。" }
+        assetId: { type: string, format: uuid, description: "反馈所指资产 ID。" }
+        assetVersionId: { type: string, format: uuid, description: "反馈绑定的具体版本 ID。" }
+        releaseId: { type: [string, 'null'], format: uuid, description: "关联发布清单 ID。" }
+        claimId: { type: [string, 'null'], format: uuid, description: "关联领取记录 ID。" }
+        scenario: { type: string, description: "反馈使用场景。" }
+        content: { type: string, description: "反馈正文。" }
+        reporterId: { type: string, format: uuid, description: "反馈提交人用户账户 ID。" }
+        status: { type: string, enum: [OPEN, TRIAGED, ACTIONED, CLOSED, REJECTED], description: "状态：OPEN 待处理、TRIAGED 已分流、ACTIONED 已转行动、CLOSED 已关闭、REJECTED 不采纳。" }
+        resolution: { type: string, description: "当前分流说明、行动说明、关闭结果或不采纳理由。" }
+        createdAt: { type: string, format: date-time, description: "反馈创建时间。" }
+        updatedAt: { type: string, format: date-time, description: "反馈最近更新时间。" }
+        closedAt: { type: [string, 'null'], format: date-time, description: "最近关闭或不采纳时间；重开后为空。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "反馈乐观锁版本。" }
+    FeedbackAction:
+      title: "反馈后续行动"
+      description: "反馈转出的修订目标、下一轮计划需求或不产生变更结论。"
+      type: object
+      additionalProperties: false
+      required: [id, actionType, summary, createdBy, createdAt]
+      properties:
+        id: { type: string, format: uuid, description: "反馈行动 ID。" }
+        actionType: { type: string, enum: [REVISION, NEXT_ROUND, NO_ACTION], description: "行动类型。" }
+        summary: { type: string, description: "行动说明或结论。" }
+        targetAssetId: { type: [string, 'null'], format: uuid, description: "修订行动目标资产 ID。" }
+        planId: { type: [string, 'null'], format: uuid, description: "下一轮需求所属计划 ID。" }
+        requirementId: { type: [string, 'null'], format: uuid, description: "下一轮创建的需求稳定身份 ID。" }
+        createdBy: { type: string, format: uuid, description: "行动登记人用户账户 ID。" }
+        createdAt: { type: string, format: date-time, description: "行动登记时间。" }
+    FeedbackEvent:
+      title: "反馈时间线事件"
+      description: "反馈创建、分流、行动、关闭、不采纳和重开的追加事件。"
+      type: object
+      additionalProperties: false
+      required: [id, eventType, actorId, detail, createdAt]
+      properties:
+        id: { type: string, format: uuid, description: "反馈事件 ID。" }
+        eventType: { type: string, enum: [CREATED, TRIAGED, ACTIONED, CLOSED, REJECTED, REOPENED], description: "反馈时间线事件类型。" }
+        actorId: { type: string, format: uuid, description: "执行反馈动作的用户账户 ID。" }
+        detail: { type: string, description: "事件理由、结果或说明。" }
+        createdAt: { type: string, format: date-time, description: "事件发生时间。" }
+    FeedbackDetail:
+      title: "反馈详情"
+      description: "反馈当前状态、已转行动和完整处理时间线。"
+      type: object
+      additionalProperties: false
+      required: [feedback, actions, events]
+      properties:
+        feedback: { $ref: '#/components/schemas/FeedbackView', description: "反馈当前状态。" }
+        actions: { type: array, description: "反馈后续行动列表。", items: { $ref: '#/components/schemas/FeedbackAction' } }
+        events: { type: array, description: "反馈处理时间线。", items: { $ref: '#/components/schemas/FeedbackEvent' } }
+    FileManifestEntry:
+      title: "文件摘要清单项"
+      description: "基础导出中的文件 SHA-256 与安全状态摘要，不包含内部对象键。"
+      type: object
+      additionalProperties: false
+      required: [fileId, originalName, sizeBytes, mimeType, sha256, uploadStatus, securityStatus]
+      properties:
+        fileId: { type: string, format: uuid, description: "文件对象 ID。" }
+        originalName: { type: string, description: "规范化后的原始文件名。" }
+        sizeBytes: { type: integer, minimum: 1, description: "文件字节数。" }
+        mimeType: { type: string, description: "文件 MIME 类型。" }
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$', description: "文件内容 SHA-256 摘要。" }
+        uploadStatus: { type: string, description: "文件上传或入库状态代码。" }
+        securityStatus: { type: string, description: "文件安全扫描状态代码。" }
+    BusinessExport:
+      title: "基础业务导出摘要"
+      description: "按当前成员权限裁剪的业务数量摘要和最多 1000 项文件 SHA-256 清单。"
+      type: object
+      additionalProperties: false
+      required: [workspaceId, generatedAt, counts, fileManifest, fileManifestComplete]
+      properties:
+        workspaceId: { type: string, format: uuid, description: "被导出的工作空间 ID。" }
+        generatedAt: { type: string, format: date-time, description: "导出摘要生成时间。" }
+        counts:
+          type: object
+          description: "按当前权限保留的业务对象数量；键为对象类别，值为记录数量。"
+          additionalProperties: { type: integer, minimum: 0, description: "某一业务对象的记录数量。" }
+        fileManifest: { type: array, description: "文件摘要清单；无 FILE_READ 权限时为空。", items: { $ref: '#/components/schemas/FileManifestEntry' } }
+        fileManifestComplete: { type: boolean, description: "文件清单是否完整覆盖当前空间全部文件；超过 1000 项时为 false。" }
+    ReleasePage:
+      title: "发布清单分页"
+      description: "发布清单详情分页。"
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [items]
+          properties:
+            items: { type: array, description: "当前页发布清单。", items: { $ref: '#/components/schemas/ReleaseDetail' } }
+    DispositionPage:
+      title: "外部副本处置分页"
+      description: "发布清单外部副本处置记录分页。"
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [items]
+          properties:
+            items: { type: array, description: "当前页外部副本处置记录。", items: { $ref: '#/components/schemas/ExternalCopyDisposition' } }
+    ClaimCatalogPage:
+      title: "领取目录分页"
+      description: "当前成员受众组可领取的开放清单分页。"
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [items]
+          properties:
+            items: { type: array, description: "当前页开放领取目录项。", items: { $ref: '#/components/schemas/ClaimCatalog' } }
+    ClaimViewPage:
+      title: "领取记录分页"
+      description: "当前权限范围内的受控领取记录分页。"
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [items]
+          properties:
+            items: { type: array, description: "当前页领取记录。", items: { $ref: '#/components/schemas/ClaimView' } }
+    ClaimEventPage:
+      title: "领取访问事件分页"
+      description: "领取、查看、下载和确认使用事件分页。"
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [items]
+          properties:
+            items: { type: array, description: "当前页领取访问事件。", items: { $ref: '#/components/schemas/ClaimEvent' } }
+    FeedbackPage:
+      title: "反馈分页"
+      description: "当前权限范围内的使用反馈分页。"
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [items]
+          properties:
+            items: { type: array, description: "当前页使用反馈。", items: { $ref: '#/components/schemas/FeedbackView' } }
+    ApiResponseRelease:
+      title: "发布清单响应"
+      description: "统一响应信封，data 为发布清单详情。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ReleaseDetail', description: "接口返回的发布清单详情。" }
+    ApiResponseReleasePage:
+      title: "发布清单分页响应"
+      description: "统一响应信封，data 为发布清单分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ReleasePage', description: "接口返回的发布清单分页。" }
+    ApiResponseReceipt:
+      title: "渠道回执响应"
+      description: "统一响应信封，data 为人工渠道回执。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ChannelReceipt', description: "接口返回的渠道回执。" }
+    ApiResponseDisposition:
+      title: "外部副本处置响应"
+      description: "统一响应信封，data 为已核实外部副本处置记录。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ExternalCopyDisposition', description: "接口返回的外部副本处置记录。" }
+    ApiResponseDispositionPage:
+      title: "外部副本处置分页响应"
+      description: "统一响应信封，data 为外部副本处置分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/DispositionPage', description: "接口返回的外部副本处置分页。" }
+    ApiResponseClaim:
+      title: "受控领取响应"
+      description: "统一响应信封，data 为领取详情和当前可用性。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ClaimView', description: "接口返回的受控领取详情。" }
+    ApiResponseClaimCatalogPage:
+      title: "领取目录分页响应"
+      description: "统一响应信封，data 为受众匹配的开放领取目录。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ClaimCatalogPage', description: "接口返回的开放领取目录分页。" }
+    ApiResponseClaimPage:
+      title: "领取记录分页响应"
+      description: "统一响应信封，data 为当前权限范围内的领取记录。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ClaimViewPage', description: "接口返回的领取记录分页。" }
+    ApiResponseClaimEventPage:
+      title: "领取事件分页响应"
+      description: "统一响应信封，data 为领取访问事件分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ClaimEventPage', description: "接口返回的领取访问事件分页。" }
+    ApiResponseFeedbackPage:
+      title: "反馈分页响应"
+      description: "统一响应信封，data 为使用反馈分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/FeedbackPage', description: "接口返回的反馈分页。" }
+    ApiResponseFeedbackDetail:
+      title: "反馈详情响应"
+      description: "统一响应信封，data 为反馈、行动和时间线聚合。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/FeedbackDetail', description: "接口返回的反馈详情。" }
+    ApiResponseBusinessExport:
+      title: "基础业务导出响应"
+      description: "统一响应信封，data 为权限过滤后的数量摘要和文件清单。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/BusinessExport', description: "接口返回的基础业务导出摘要。" }

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { Member, MemberUpdate, WorkspaceRole } from '../types/api'
+import type { Member, MemberAudienceUpdate, MemberUpdate, WorkspaceRole } from '../types/api'
 
 const props = defineProps<{ members: Member[]; denied: boolean; busy: boolean }>()
 const emit = defineEmits<{
   (event: 'addMember', username: string, roles: WorkspaceRole[]): void
   (event: 'updateMember', userId: string, update: MemberUpdate): void
+  (event: 'updateMemberAudiences', userId: string, update: MemberAudienceUpdate): void
 }>()
 
 const roleOptions: { value: WorkspaceRole; label: string; impact: string }[] = [
@@ -22,12 +23,14 @@ const newRoles = ref<WorkspaceRole[]>(['CONSUMER'])
 const editing = ref<Member | null>(null)
 const editRoles = ref<WorkspaceRole[]>([])
 const editStatus = ref<Member['status']>('ACTIVE')
+const editAudiences = ref('')
 const selectedImpacts = computed(() => roleOptions.filter((role) => editRoles.value.includes(role.value)))
 
 function edit(member: Member) {
   editing.value = member
   editRoles.value = [...member.roles]
   editStatus.value = member.status
+  editAudiences.value = member.audienceGroups.join(', ')
 }
 
 watch(() => props.members, (members) => {
@@ -43,6 +46,14 @@ function save() {
   if (!editing.value || !editRoles.value.length) return
   emit('updateMember', editing.value.userId, {
     roles: [...editRoles.value], status: editStatus.value, lockVersion: editing.value.lockVersion,
+  })
+}
+
+function saveAudiences() {
+  if (!editing.value) return
+  emit('updateMemberAudiences', editing.value.userId, {
+    audienceGroups: editAudiences.value.split(',').map(value => value.trim()).filter(Boolean),
+    lockVersion: editing.value.lockVersion,
   })
 }
 </script>
@@ -68,16 +79,18 @@ function save() {
 
       <div class="panel table-panel">
         <table>
-          <thead><tr><th>成员</th><th>用户名</th><th>角色</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>成员</th><th>用户名</th><th>角色</th><th>受众组</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="member in props.members" :key="member.userId">
               <td>{{ member.displayName }}</td><td>{{ member.username }}</td>
-              <td>{{ member.roles.join('、') }}</td><td>{{ member.status === 'ACTIVE' ? '有效' : '已停用' }}</td>
+              <td>{{ member.roles.join('、') }}</td><td>{{ member.audienceGroups.join('、') || '未分配' }}</td>
+              <td>{{ member.status === 'ACTIVE' ? '有效' : '已停用' }}</td>
               <td><button class="secondary" type="button" :disabled="props.busy" @click="edit(member)">配置角色与状态</button></td>
             </tr>
-            <tr v-if="!props.members.length"><td colspan="5" class="empty">暂无成员</td></tr>
+            <tr v-if="!props.members.length"><td colspan="6" class="empty">暂无成员</td></tr>
           </tbody>
         </table>
+        <p class="muted member-audience-note">受众组仅在发布清单开放且开放窗口内生效；内容使用者未分配受众组时不能领取内容。</p>
       </div>
 
       <form v-if="editing" class="panel form-stack member-form" @submit.prevent="save">
@@ -92,6 +105,10 @@ function save() {
           </div>
         </fieldset>
         <label>成员状态<select v-model="editStatus" :disabled="props.busy"><option value="ACTIVE">有效</option><option value="DISABLED">停用</option></select></label>
+        <label>
+          内容受众组
+          <input v-model="editAudiences" :disabled="props.busy" placeholder="例如 consultants-east, university" />
+        </label>
         <div class="notice" aria-live="polite">
           <strong>变更影响</strong>
           <p v-if="editStatus === 'DISABLED'">停用后，下一次空间请求将被拒绝。</p>
@@ -100,6 +117,7 @@ function save() {
         </div>
         <div class="inline-form">
           <button class="primary" type="submit" :disabled="props.busy || !editRoles.length">保存配置</button>
+          <button class="secondary" type="button" :disabled="props.busy" @click="saveAudiences">仅保存受众组</button>
           <button class="secondary" type="button" :disabled="props.busy" @click="editing = null">关闭</button>
         </div>
       </form>

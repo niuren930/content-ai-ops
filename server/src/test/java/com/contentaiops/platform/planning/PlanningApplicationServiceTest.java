@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
+import com.contentaiops.platform.application.distribution.DistributionApplicationService;
 import com.contentaiops.platform.application.planning.PlanningApplicationService;
 import com.contentaiops.platform.application.port.out.planning.PlanningCandidateRepository;
 import com.contentaiops.platform.application.port.out.planning.PlanningRepository;
@@ -43,13 +44,22 @@ class PlanningApplicationServiceTest {
     @Mock
     AuditService audit;
 
+    @Mock
+    DistributionApplicationService distribution;
+
     PlanningApplicationService service;
     final RequestMetadata request = new RequestMetadata("request", "trace");
 
     @BeforeEach
     void setUp() {
         service = new PlanningApplicationService(
-                planning, candidates, workspaces, access, audit, Clock.fixed(NOW.toInstant(), ZoneOffset.UTC));
+                planning,
+                candidates,
+                workspaces,
+                access,
+                audit,
+                distribution,
+                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC));
     }
 
     private WorkspaceContext coverageContext() {
@@ -94,7 +104,8 @@ class PlanningApplicationServiceTest {
         verify(planning).createRun(run.capture(), lines.capture());
         assertEquals(2, run.getValue().runNumber());
         assertEquals(plan.revisionNo(), run.getValue().planRevisionNo());
-        assertEquals("CORE-COVERAGE-1", run.getValue().rulesVersion());
+        assertEquals("CORE-COVERAGE-2", run.getValue().rulesVersion());
+        assertEquals("READY", run.getValue().channelReadinessStatus());
         assertEquals(1, run.getValue().summary().missingQuantity());
         assertEquals(1, lines.getValue().get(0).missingQuantity());
         ArgumentCaptor<Gap> gap = ArgumentCaptor.forClass(Gap.class);

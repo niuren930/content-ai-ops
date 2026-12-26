@@ -15,9 +15,15 @@ import java.util.stream.Collectors;
  */
 public enum WorkspaceRole {
     /** 所有者：管理成员和审计元数据，内容权限须另外分配业务角色。 */
-    OWNER(WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, WorkspacePermission.WORKSPACE_VIEW_AUDIT),
+    OWNER(
+            WorkspacePermission.WORKSPACE_MANAGE_MEMBERS,
+            WorkspacePermission.WORKSPACE_VIEW_AUDIT,
+            WorkspacePermission.EXPORT_DATA),
     /** 管理员：管理成员和审计元数据，无默认正文访问权。 */
-    ADMIN(WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, WorkspacePermission.WORKSPACE_VIEW_AUDIT),
+    ADMIN(
+            WorkspacePermission.WORKSPACE_MANAGE_MEMBERS,
+            WorkspacePermission.WORKSPACE_VIEW_AUDIT,
+            WorkspacePermission.EXPORT_DATA),
     /** 运营人员，可读写资产与文件。 */
     OPERATOR(
             WorkspacePermission.ASSET_READ,
@@ -31,7 +37,14 @@ public enum WorkspaceRole {
             WorkspacePermission.GAP_MANAGE,
             WorkspacePermission.WORK_ORDER_READ,
             WorkspacePermission.WORK_ORDER_CREATE,
-            WorkspacePermission.WORK_ORDER_MANAGE),
+            WorkspacePermission.WORK_ORDER_MANAGE,
+            WorkspacePermission.RELEASE_READ,
+            WorkspacePermission.RELEASE_MANAGE,
+            WorkspacePermission.CLAIM_READ,
+            WorkspacePermission.FEEDBACK_CREATE,
+            WorkspacePermission.FEEDBACK_READ,
+            WorkspacePermission.FEEDBACK_MANAGE,
+            WorkspacePermission.EXPORT_DATA),
     /** 制作人员，可读写资产与文件。 */
     PRODUCER(
             WorkspacePermission.ASSET_READ,
@@ -53,16 +66,29 @@ public enum WorkspaceRole {
             WorkspacePermission.FILE_READ,
             WorkspacePermission.ASSET_PUBLISH,
             WorkspacePermission.ASSET_WITHDRAW,
-            WorkspacePermission.WORK_ORDER_READ),
+            WorkspacePermission.WORK_ORDER_READ,
+            WorkspacePermission.RELEASE_READ,
+            WorkspacePermission.RELEASE_CONTROL,
+            WorkspacePermission.CLAIM_READ,
+            WorkspacePermission.FEEDBACK_READ,
+            WorkspacePermission.EXPORT_DATA),
     /** 内容使用者；通过后续受控领取入口访问，不授予后台原文件读取权。 */
-    CONSUMER(),
+    CONSUMER(
+            WorkspacePermission.CLAIM_READ,
+            WorkspacePermission.CLAIM_USE,
+            WorkspacePermission.FEEDBACK_CREATE,
+            WorkspacePermission.FEEDBACK_READ),
     /** 只读成员，可读取资产与文件。 */
     VIEWER(
             WorkspacePermission.ASSET_READ,
             WorkspacePermission.FILE_READ,
             WorkspacePermission.PLAN_READ,
             WorkspacePermission.GAP_READ,
-            WorkspacePermission.WORK_ORDER_READ);
+            WorkspacePermission.WORK_ORDER_READ,
+            WorkspacePermission.RELEASE_READ,
+            WorkspacePermission.CLAIM_READ,
+            WorkspacePermission.FEEDBACK_READ,
+            WorkspacePermission.EXPORT_DATA);
 
     private final Set<WorkspacePermission> permissions;
 

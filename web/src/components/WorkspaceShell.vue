@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import type { Asset, AssetFile, AuditEvent, Member, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
+import type { Asset, AssetFile, AuditEvent, Member, MemberAudienceUpdate, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
 import AuditPanel from './AuditPanel.vue'
 import MembersPanel from './MembersPanel.vue'
@@ -9,6 +9,8 @@ import type { PlatformApi } from '../api/platform'
 import AssetVersionsPanel from './AssetVersionsPanel.vue'
 import PlanningPanel from './PlanningPanel.vue'
 import WorkOrdersPanel from './WorkOrdersPanel.vue'
+import DistributionPanel from './DistributionPanel.vue'
+import FeedbackPanel from './FeedbackPanel.vue'
 
 const props = defineProps<{
   api?: PlatformApi
@@ -43,6 +45,7 @@ const emit = defineEmits<{
   (event: 'createAsset', title: string): void
   (event: 'addMember', username: string, roles: WorkspaceRole[]): void
   (event: 'updateMember', userId: string, update: MemberUpdate): void
+  (event: 'updateMemberAudiences', userId: string, update: MemberAudienceUpdate): void
   (event: 'selectAsset', assetId: string): void
   (event: 'refreshAssetFiles'): void
   (event: 'uploadAssetFile', assetId: string, file: File): void
@@ -67,6 +70,10 @@ function forwardAddMember(username: string, roles: WorkspaceRole[]) {
 
 function forwardUpdateMember(userId: string, update: MemberUpdate) {
   emit('updateMember', userId, update)
+}
+
+function forwardUpdateMemberAudiences(userId: string, update: MemberAudienceUpdate) {
+  emit('updateMemberAudiences', userId, update)
 }
 
 function can(permission: WorkspacePermission) {
@@ -115,6 +122,12 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         </button>
         <button v-if="can('WORK_ORDER_READ')" type="button" :class="{ current: props.page === 'work-orders' }" @click="emit('setPage', 'work-orders')">
           制作与审核
+        </button>
+        <button v-if="can('RELEASE_READ') || can('CLAIM_READ')" type="button" :class="{ current: props.page === 'distribution' }" @click="emit('setPage', 'distribution')">
+          发布与领取
+        </button>
+        <button v-if="can('FEEDBACK_READ') || can('EXPORT_DATA')" type="button" :class="{ current: props.page === 'feedback' }" @click="emit('setPage', 'feedback')">
+          反馈与导出
         </button>
         <button v-if="can('WORKSPACE_MANAGE_MEMBERS')" type="button" :class="{ current: props.page === 'members' }" @click="emit('setPage', 'members')">
           成员与权限
@@ -187,6 +200,22 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :prefill="workOrderPrefill"
         @prefill-consumed="workOrderPrefill = null"
       />
+      <DistributionPanel
+        v-else-if="props.page === 'distribution' && (can('RELEASE_READ') || can('CLAIM_READ')) && props.api"
+        :key="`distribution/${props.selectedWorkspaceId}`"
+        :api="props.api"
+        :workspace-id="props.selectedWorkspaceId"
+        :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
+        :permissions="props.permissions"
+      />
+      <FeedbackPanel
+        v-else-if="props.page === 'feedback' && (can('FEEDBACK_READ') || can('EXPORT_DATA')) && props.api"
+        :key="`feedback/${props.selectedWorkspaceId}`"
+        :api="props.api"
+        :workspace-id="props.selectedWorkspaceId"
+        :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
+        :permissions="props.permissions"
+      />
       <MembersPanel
         v-else-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS')"
         :key="props.selectedWorkspaceId"
@@ -195,6 +224,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :busy="props.memberBusy"
         @add-member="forwardAddMember"
         @update-member="forwardUpdateMember"
+        @update-member-audiences="forwardUpdateMemberAudiences"
       />
       <AuditPanel v-else-if="props.page === 'audit' && can('WORKSPACE_VIEW_AUDIT')" :events="props.auditEvents" :denied="props.auditDenied" />
       <p v-else class="notice">当前角色无权打开此页面，请返回概览或重新选择工作空间。</p>

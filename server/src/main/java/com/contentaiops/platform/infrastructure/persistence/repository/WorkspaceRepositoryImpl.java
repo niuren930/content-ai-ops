@@ -176,6 +176,20 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
     }
 
+    @Override
+    public WorkspaceMembership updateAudiences(
+            UUID workspaceId, UUID userId, Set<String> audiences, long expectedVersion) {
+        if (membershipMapper.touchConfiguration(workspaceId, userId, expectedVersion) != 1) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
+        }
+        membershipMapper.deleteAudiences(workspaceId, userId);
+        for (String audience : audiences) {
+            membershipMapper.insertAudience(workspaceId, userId, audience);
+        }
+        return findMembership(workspaceId, userId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
+    }
+
     /** 将工作空间实体还原为领域对象。 */
     private Workspace toDomain(WorkspaceEntity entity) {
         return new Workspace(entity.getId(), entity.getName(), entity.getTimezone(), entity.getCreatedAt());
@@ -192,6 +206,9 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                         .map(WorkspaceRole::fromDatabase)
                         .collect(Collectors.toUnmodifiableSet()),
                 MembershipStatus.valueOf(entity.getStatus()),
+                entity.getAudienceGroups() == null || entity.getAudienceGroups().isBlank()
+                        ? Set.of()
+                        : Arrays.stream(entity.getAudienceGroups().split(",")).collect(Collectors.toUnmodifiableSet()),
                 entity.getLockVersion());
     }
 }

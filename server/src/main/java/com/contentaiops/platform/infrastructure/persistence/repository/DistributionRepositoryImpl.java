@@ -1,0 +1,445 @@
+package com.contentaiops.platform.infrastructure.persistence.repository;
+
+import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.port.out.distribution.DistributionRepository;
+import com.contentaiops.platform.domain.distribution.ChannelReceipt;
+import com.contentaiops.platform.domain.distribution.Claim;
+import com.contentaiops.platform.domain.distribution.ClaimAccessEvent;
+import com.contentaiops.platform.domain.distribution.ClaimEventType;
+import com.contentaiops.platform.domain.distribution.ClaimStatus;
+import com.contentaiops.platform.domain.distribution.ExternalCopyDisposition;
+import com.contentaiops.platform.domain.distribution.ExternalCopyStatus;
+import com.contentaiops.platform.domain.distribution.ReceiptStatus;
+import com.contentaiops.platform.domain.distribution.Release;
+import com.contentaiops.platform.domain.distribution.ReleaseItem;
+import com.contentaiops.platform.domain.distribution.ReleaseRevision;
+import com.contentaiops.platform.domain.distribution.ReleaseStatus;
+import com.contentaiops.platform.infrastructure.mapper.DistributionMapper;
+import com.contentaiops.platform.infrastructure.persistence.entity.DistributionRows;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.stereotype.Repository;
+
+/** D4 发布、回执、领取和外部副本处置持久化适配器。 */
+@Repository
+public class DistributionRepositoryImpl implements DistributionRepository {
+    private final DistributionMapper mapper;
+
+    public DistributionRepositoryImpl(DistributionMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    @Override
+    public Optional<Release> findRelease(UUID workspaceId, UUID releaseId) {
+        return Optional.ofNullable(mapper.findRelease(workspaceId, releaseId)).map(this::release);
+    }
+
+    @Override
+    public void lockRelease(UUID workspaceId, UUID releaseId) {
+        if (mapper.lockRelease(workspaceId, releaseId) == null) {
+            throw new ApplicationExceptions.NotFound("发布清单不存在");
+        }
+    }
+
+    @Override
+    public Optional<Release> findReleaseByRequest(UUID workspaceId, UUID actorId, UUID requestKey) {
+        return Optional.ofNullable(mapper.findReleaseByRequest(workspaceId, actorId, requestKey))
+                .map(this::release);
+    }
+
+    @Override
+    public List<Release> listReleases(UUID workspaceId, ReleaseStatus status, long offset, int limit) {
+        return mapper.listReleases(workspaceId, status == null ? null : status.name(), offset, limit).stream()
+                .map(this::release)
+                .toList();
+    }
+
+    @Override
+    public List<Release> listAvailableReleases(
+            UUID workspaceId, String audience, OffsetDateTime now, long offset, int limit) {
+        return mapper.listAvailableReleases(workspaceId, audience, now, offset, limit).stream()
+                .map(this::release)
+                .toList();
+    }
+
+    @Override
+    public List<Release> listReleasesByPlan(UUID workspaceId, UUID planId) {
+        return mapper.listReleasesByPlan(workspaceId, planId).stream()
+                .map(this::release)
+                .toList();
+    }
+
+    @Override
+    public List<Release> listReleasesContainingVersion(UUID workspaceId, UUID versionId) {
+        return mapper.listReleasesContainingVersion(workspaceId, versionId).stream()
+                .map(this::release)
+                .toList();
+    }
+
+    @Override
+    public void createRelease(Release release) {
+        mapper.insertRelease(releaseRow(release));
+    }
+
+    @Override
+    public Release updateRelease(Release release) {
+        if (mapper.updateRelease(releaseRow(release)) != 1) {
+            throw new ApplicationExceptions.Conflict("发布清单已被其他请求修改，请刷新后重试");
+        }
+        return release;
+    }
+
+    @Override
+    public Optional<ReleaseRevision> findRevision(UUID workspaceId, UUID releaseId, int revisionNo) {
+        return Optional.ofNullable(mapper.findRevision(workspaceId, releaseId, revisionNo))
+                .map(this::revision);
+    }
+
+    @Override
+    public void createRevision(ReleaseRevision revision) {
+        mapper.insertRevision(revisionRow(revision));
+    }
+
+    @Override
+    public void createItems(List<ReleaseItem> items) {
+        for (ReleaseItem item : items) {
+            mapper.insertItem(itemRow(item));
+        }
+    }
+
+    @Override
+    public Optional<ReleaseItem> findItem(UUID workspaceId, UUID releaseRevisionId, UUID releaseItemId) {
+        return Optional.ofNullable(mapper.findItem(workspaceId, releaseRevisionId, releaseItemId))
+                .map(this::item);
+    }
+
+    @Override
+    public List<ReleaseItem> listItems(UUID workspaceId, UUID releaseRevisionId) {
+        return mapper.listItems(workspaceId, releaseRevisionId).stream()
+                .map(this::item)
+                .toList();
+    }
+
+    @Override
+    public Optional<ChannelReceipt> findReceiptByRequest(UUID workspaceId, UUID verifierId, UUID requestKey) {
+        return Optional.ofNullable(mapper.findReceiptByRequest(workspaceId, verifierId, requestKey))
+                .map(this::receipt);
+    }
+
+    @Override
+    public void createReceipt(ChannelReceipt receipt) {
+        mapper.insertReceipt(receiptRow(receipt));
+    }
+
+    @Override
+    public List<ChannelReceipt> listReceipts(UUID workspaceId, UUID releaseId, UUID releaseRevisionId) {
+        return mapper.listReceipts(workspaceId, releaseId, releaseRevisionId).stream()
+                .map(this::receipt)
+                .toList();
+    }
+
+    @Override
+    public Optional<Claim> findClaim(UUID workspaceId, UUID claimId) {
+        return Optional.ofNullable(mapper.findClaim(workspaceId, claimId)).map(this::claim);
+    }
+
+    @Override
+    public Optional<Claim> findClaimByRequest(UUID workspaceId, UUID consumerId, UUID requestKey) {
+        return Optional.ofNullable(mapper.findClaimByRequest(workspaceId, consumerId, requestKey))
+                .map(this::claim);
+    }
+
+    @Override
+    public List<Claim> listClaims(UUID workspaceId, UUID consumerId, UUID releaseId, long offset, int limit) {
+        return mapper.listClaims(workspaceId, consumerId, releaseId, offset, limit).stream()
+                .map(this::claim)
+                .toList();
+    }
+
+    @Override
+    public void createClaim(Claim claim) {
+        mapper.insertClaim(claimRow(claim));
+    }
+
+    @Override
+    public Claim updateClaim(Claim claim) {
+        if (mapper.updateClaim(claimRow(claim)) != 1) {
+            throw new ApplicationExceptions.Conflict("领取记录已被其他请求修改，请刷新后重试");
+        }
+        return claim;
+    }
+
+    @Override
+    public void invalidateClaims(UUID workspaceId, UUID releaseId, String reason, OffsetDateTime now) {
+        mapper.invalidateClaims(workspaceId, releaseId, reason, now);
+    }
+
+    @Override
+    public void appendClaimEvent(ClaimAccessEvent event) {
+        DistributionRows.ClaimAccessEventRow row = new DistributionRows.ClaimAccessEventRow();
+        row.id = event.id();
+        row.workspaceId = event.workspaceId();
+        row.claimId = event.claimId();
+        row.actorId = event.actorId();
+        row.eventType = event.eventType().name();
+        row.fileId = event.fileId();
+        row.detail = event.detail();
+        row.occurredAt = event.occurredAt();
+        mapper.insertClaimEvent(row);
+    }
+
+    @Override
+    public List<ClaimAccessEvent> listClaimEvents(UUID workspaceId, UUID claimId, long offset, int limit) {
+        return mapper.listClaimEvents(workspaceId, claimId, offset, limit).stream()
+                .map(row -> new ClaimAccessEvent(
+                        row.id,
+                        row.workspaceId,
+                        row.claimId,
+                        row.actorId,
+                        ClaimEventType.valueOf(row.eventType),
+                        row.fileId,
+                        row.detail,
+                        row.occurredAt))
+                .toList();
+    }
+
+    @Override
+    public Optional<ExternalCopyDisposition> findDisposition(UUID workspaceId, UUID dispositionId) {
+        return Optional.ofNullable(mapper.findDisposition(workspaceId, dispositionId))
+                .map(this::disposition);
+    }
+
+    @Override
+    public void createDisposition(ExternalCopyDisposition disposition) {
+        mapper.insertDisposition(dispositionRow(disposition));
+    }
+
+    @Override
+    public List<ExternalCopyDisposition> listDispositions(UUID workspaceId, UUID releaseId, long offset, int limit) {
+        return mapper.listDispositions(workspaceId, releaseId, offset, limit).stream()
+                .map(this::disposition)
+                .toList();
+    }
+
+    @Override
+    public ExternalCopyDisposition updateDisposition(ExternalCopyDisposition disposition) {
+        if (mapper.updateDisposition(dispositionRow(disposition)) != 1) {
+            throw new ApplicationExceptions.Conflict("外部副本处置已被其他请求修改，请刷新后重试");
+        }
+        return disposition;
+    }
+
+    private Release release(DistributionRows.ReleaseRow row) {
+        return new Release(
+                row.id,
+                row.workspaceId,
+                row.planId,
+                ReleaseStatus.valueOf(row.status),
+                row.currentRevisionNo,
+                row.requestKey,
+                row.createdBy,
+                row.createdAt,
+                row.updatedBy,
+                row.updatedAt,
+                row.lockVersion);
+    }
+
+    private DistributionRows.ReleaseRow releaseRow(Release release) {
+        DistributionRows.ReleaseRow row = new DistributionRows.ReleaseRow();
+        row.id = release.id();
+        row.workspaceId = release.workspaceId();
+        row.planId = release.planId();
+        row.status = release.status().name();
+        row.currentRevisionNo = release.currentRevisionNo();
+        row.requestKey = release.requestKey();
+        row.createdBy = release.createdBy();
+        row.createdAt = release.createdAt();
+        row.updatedBy = release.updatedBy();
+        row.updatedAt = release.updatedAt();
+        row.lockVersion = release.lockVersion();
+        return row;
+    }
+
+    private ReleaseRevision revision(DistributionRows.ReleaseRevisionRow row) {
+        return new ReleaseRevision(
+                row.id,
+                row.workspaceId,
+                row.releaseId,
+                row.revisionNo,
+                row.title,
+                row.purpose,
+                row.audience,
+                row.channel,
+                row.region,
+                row.timezone,
+                row.useFrom,
+                row.useUntil,
+                row.openFrom,
+                row.openUntil,
+                row.note,
+                row.createdBy,
+                row.createdAt);
+    }
+
+    private DistributionRows.ReleaseRevisionRow revisionRow(ReleaseRevision revision) {
+        DistributionRows.ReleaseRevisionRow row = new DistributionRows.ReleaseRevisionRow();
+        row.id = revision.id();
+        row.workspaceId = revision.workspaceId();
+        row.releaseId = revision.releaseId();
+        row.revisionNo = revision.revisionNo();
+        row.title = revision.title();
+        row.purpose = revision.purpose();
+        row.audience = revision.audience();
+        row.channel = revision.channel();
+        row.region = revision.region();
+        row.timezone = revision.timezone();
+        row.useFrom = revision.useFrom();
+        row.useUntil = revision.useUntil();
+        row.openFrom = revision.openFrom();
+        row.openUntil = revision.openUntil();
+        row.note = revision.note();
+        row.createdBy = revision.createdBy();
+        row.createdAt = revision.createdAt();
+        return row;
+    }
+
+    private ReleaseItem item(DistributionRows.ReleaseItemRow row) {
+        return new ReleaseItem(
+                row.id,
+                row.workspaceId,
+                row.releaseRevisionId,
+                row.assetId,
+                row.assetVersionId,
+                row.title,
+                row.typeCode,
+                row.createdAt);
+    }
+
+    private DistributionRows.ReleaseItemRow itemRow(ReleaseItem item) {
+        DistributionRows.ReleaseItemRow row = new DistributionRows.ReleaseItemRow();
+        row.id = item.id();
+        row.workspaceId = item.workspaceId();
+        row.releaseRevisionId = item.releaseRevisionId();
+        row.assetId = item.assetId();
+        row.assetVersionId = item.assetVersionId();
+        row.title = item.title();
+        row.typeCode = item.typeCode();
+        row.createdAt = item.createdAt();
+        return row;
+    }
+
+    private ChannelReceipt receipt(DistributionRows.ChannelReceiptRow row) {
+        return new ChannelReceipt(
+                row.id,
+                row.workspaceId,
+                row.releaseId,
+                row.releaseRevisionId,
+                row.releaseItemId,
+                row.assetVersionId,
+                row.targetIdentity,
+                row.entryUrl,
+                row.evidence,
+                ReceiptStatus.valueOf(row.status),
+                row.verifierId,
+                row.verifiedAt,
+                row.note,
+                row.requestKey,
+                row.createdAt);
+    }
+
+    private DistributionRows.ChannelReceiptRow receiptRow(ChannelReceipt receipt) {
+        DistributionRows.ChannelReceiptRow row = new DistributionRows.ChannelReceiptRow();
+        row.id = receipt.id();
+        row.workspaceId = receipt.workspaceId();
+        row.releaseId = receipt.releaseId();
+        row.releaseRevisionId = receipt.releaseRevisionId();
+        row.releaseItemId = receipt.releaseItemId();
+        row.assetVersionId = receipt.assetVersionId();
+        row.targetIdentity = receipt.targetIdentity();
+        row.entryUrl = receipt.entryUrl();
+        row.evidence = receipt.evidence();
+        row.status = receipt.status().name();
+        row.verifierId = receipt.verifierId();
+        row.verifiedAt = receipt.verifiedAt();
+        row.note = receipt.note();
+        row.requestKey = receipt.requestKey();
+        row.createdAt = receipt.createdAt();
+        return row;
+    }
+
+    private Claim claim(DistributionRows.ClaimRow row) {
+        return new Claim(
+                row.id,
+                row.workspaceId,
+                row.releaseId,
+                row.releaseRevisionId,
+                row.releaseItemId,
+                row.assetVersionId,
+                row.audience,
+                row.consumerId,
+                ClaimStatus.valueOf(row.status),
+                row.requestKey,
+                row.claimedAt,
+                row.invalidatedAt,
+                row.invalidationReason,
+                row.lockVersion);
+    }
+
+    private DistributionRows.ClaimRow claimRow(Claim claim) {
+        DistributionRows.ClaimRow row = new DistributionRows.ClaimRow();
+        row.id = claim.id();
+        row.workspaceId = claim.workspaceId();
+        row.releaseId = claim.releaseId();
+        row.releaseRevisionId = claim.releaseRevisionId();
+        row.releaseItemId = claim.releaseItemId();
+        row.assetVersionId = claim.assetVersionId();
+        row.audience = claim.audience();
+        row.consumerId = claim.consumerId();
+        row.status = claim.status().name();
+        row.requestKey = claim.requestKey();
+        row.claimedAt = claim.claimedAt();
+        row.invalidatedAt = claim.invalidatedAt();
+        row.invalidationReason = claim.invalidationReason();
+        row.lockVersion = claim.lockVersion();
+        return row;
+    }
+
+    private ExternalCopyDisposition disposition(DistributionRows.ExternalCopyDispositionRow row) {
+        return new ExternalCopyDisposition(
+                row.id,
+                row.workspaceId,
+                row.releaseId,
+                row.releaseItemId,
+                row.assetVersionId,
+                row.targetIdentity,
+                row.entryUrl,
+                ExternalCopyStatus.valueOf(row.status),
+                row.note,
+                row.recordedBy,
+                row.recordedAt,
+                row.resolvedBy,
+                row.resolvedAt,
+                row.lockVersion);
+    }
+
+    private DistributionRows.ExternalCopyDispositionRow dispositionRow(ExternalCopyDisposition disposition) {
+        DistributionRows.ExternalCopyDispositionRow row = new DistributionRows.ExternalCopyDispositionRow();
+        row.id = disposition.id();
+        row.workspaceId = disposition.workspaceId();
+        row.releaseId = disposition.releaseId();
+        row.releaseItemId = disposition.releaseItemId();
+        row.assetVersionId = disposition.assetVersionId();
+        row.targetIdentity = disposition.targetIdentity();
+        row.entryUrl = disposition.entryUrl();
+        row.status = disposition.status().name();
+        row.note = disposition.note();
+        row.recordedBy = disposition.recordedBy();
+        row.recordedAt = disposition.recordedAt();
+        row.resolvedBy = disposition.resolvedBy();
+        row.resolvedAt = disposition.resolvedAt();
+        row.lockVersion = disposition.lockVersion();
+        return row;
+    }
+}

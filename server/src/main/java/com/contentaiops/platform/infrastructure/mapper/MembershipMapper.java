@@ -18,7 +18,10 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             """
             SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version,
                 (SELECT string_agg(r.role_code, ',' ORDER BY r.role_code) FROM membership_role r
-                 WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes, u.username, u.display_name
+                 WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
+                (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
+                 WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
+                u.username, u.display_name
             FROM membership m JOIN user_account u ON u.id = m.user_id
             WHERE m.workspace_id = #{workspaceId} AND m.status = 'ACTIVE' AND u.status = 'ACTIVE'
               AND EXISTS (SELECT 1 FROM membership_role r WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id AND r.role_code = 'REVIEWER')
@@ -33,6 +36,8 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version,
                    (SELECT string_agg(r.role_code, ',' ORDER BY r.role_code) FROM membership_role r
                     WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
+                   (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
+                    WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
                    u.username, u.display_name
             FROM membership m
             JOIN user_account u ON u.id = m.user_id
@@ -46,6 +51,8 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version,
                    (SELECT string_agg(r.role_code, ',' ORDER BY r.role_code) FROM membership_role r
                     WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
+                   (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
+                    WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
                    u.username, u.display_name
             FROM membership m
             JOIN user_account u ON u.id = m.user_id
@@ -62,6 +69,8 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version,
                    (SELECT string_agg(r.role_code, ',' ORDER BY r.role_code) FROM membership_role r
                     WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
+                   (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
+                    WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
                    u.username, u.display_name
             FROM membership m
             JOIN user_account u ON u.id = m.user_id
@@ -109,6 +118,24 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
 
     @Delete("DELETE FROM membership_role WHERE workspace_id = #{workspaceId} AND user_id = #{userId}")
     int deleteRoles(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId);
+
+    @Delete("DELETE FROM membership_audience WHERE workspace_id = #{workspaceId} AND user_id = #{userId}")
+    int deleteAudiences(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId);
+
+    @Insert("INSERT INTO membership_audience (workspace_id, user_id, audience) "
+            + "VALUES (#{workspaceId}, #{userId}, #{audience})")
+    int insertAudience(
+            @Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId, @Param("audience") String audience);
+
+    @Update(
+            """
+            UPDATE membership SET lock_version = lock_version + 1
+            WHERE workspace_id = #{workspaceId} AND user_id = #{userId} AND lock_version = #{expectedVersion}
+            """)
+    int touchConfiguration(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("userId") UUID userId,
+            @Param("expectedVersion") long expectedVersion);
 
     @Update(
             """

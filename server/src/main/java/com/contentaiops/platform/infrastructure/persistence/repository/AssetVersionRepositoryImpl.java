@@ -35,6 +35,12 @@ public class AssetVersionRepositoryImpl implements AssetVersionRepository {
         return Optional.ofNullable(mapper.find(workspaceId, assetId, versionId)).map(this::domain);
     }
 
+    @Override
+    public Optional<AssetVersion> findByWorkspaceAndId(UUID workspaceId, UUID versionId) {
+        return Optional.ofNullable(mapper.findByWorkspaceAndId(workspaceId, versionId))
+                .map(this::domain);
+    }
+
     public Optional<AssetVersion> findRequest(UUID workspaceId, UUID assetId, UUID actorId, UUID requestKey) {
         return Optional.ofNullable(mapper.findRequest(workspaceId, assetId, actorId, requestKey))
                 .map(this::domain);

@@ -503,7 +503,7 @@ onMounted(() => {
           <div class="coverage-heading">
             <div>
               <h2>覆盖批次与缺口</h2>
-              <p class="muted">渠道回执尚未接入，本批只计算内容覆盖；“可就绪”不等于渠道已就绪。</p>
+              <p class="muted">渠道就绪只统计当前锁定/开放清单中最新回执已核验的版本；未完成回执的合格内容单列为待上架。</p>
             </div>
             <button v-if="canRunCoverage && selectedPlan.status === 'ACTIVE'" class="primary" type="button" :disabled="busy || requirements.length === 0" @click="runCoverage">重新计算覆盖</button>
           </div>
@@ -516,11 +516,11 @@ onMounted(() => {
             </div>
             <div class="panel table-panel">
               <table>
-                <thead><tr><th>需求</th><th>目标 q</th><th>合格 a</th><th>内容就绪 r</th><th>缺件 q-a</th><th>排除原因</th><th>入选版本</th></tr></thead>
+                <thead><tr><th>需求</th><th>目标 q</th><th>合格 a</th><th>渠道就绪 r</th><th>待上架 a-r</th><th>缺件 q-a</th><th>排除原因</th><th>入选版本</th></tr></thead>
                 <tbody>
                   <tr v-for="line in coverage.lines" :key="line.id">
                     <td><strong>{{ line.title }}</strong><br /><span class="mono">{{ line.stableKey }} · {{ line.required ? '必需' : '可选' }}</span></td>
-                    <td>{{ line.requiredQuantity }}</td><td>{{ line.eligibleQuantity }}</td><td>{{ line.readyQuantity }}</td>
+                    <td>{{ line.requiredQuantity }}</td><td>{{ line.eligibleQuantity }}</td><td>{{ line.readyQuantity }}</td><td>{{ line.pendingListingQuantity }}</td>
                     <td><span class="status-tag" :class="{ danger: line.missingQuantity > 0, pending: !line.required }">{{ line.missingQuantity }}</span></td>
                     <td class="wrap-cell">
                       <span v-for="item in line.exclusions" :key="item.reason" class="reason-chip">{{ reasonLabels[item.reason] ?? item.reason }} × {{ item.count }}</span>
@@ -538,7 +538,7 @@ onMounted(() => {
                       <span v-if="line.selectedAssetIds.length === 0" class="muted">无</span>
                     </td>
                   </tr>
-                  <tr v-if="coverage.lines.length === 0"><td colspan="7" class="empty">{{ coverage.run.summary.emptyReason === 'NO_REQUIRED_ITEMS' ? '当前没有有效需求' : '本批无结果行' }}</td></tr>
+                  <tr v-if="coverage.lines.length === 0"><td colspan="8" class="empty">{{ coverage.run.summary.emptyReason === 'NO_REQUIRED_ITEMS' ? '当前没有有效需求' : '本批无结果行' }}</td></tr>
                 </tbody>
               </table>
             </div>

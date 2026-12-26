@@ -74,6 +74,25 @@ class CoverageCalculatorTest {
         assertFalse(result.summary().fullyCovered());
     }
 
+    @Test
+    void verifiedChannelReceiptMovesEligibleContentFromPendingToReady() {
+        PreparationPlan plan = plan();
+        RequirementSnapshot guide = requirement("guide", "guide", 2, true);
+        CoverageCandidate first =
+                candidate("guide-a", "guide", "guide-a", NOW.plusHours(1), true, LicenseStatus.VERIFIED);
+        CoverageCandidate second =
+                candidate("guide-b", "guide", "guide-b", NOW.plusHours(2), true, LicenseStatus.VERIFIED);
+
+        CoverageCalculation result =
+                CoverageCalculator.calculate(plan, List.of(guide), List.of(first, second), Set.of(first.versionId()));
+
+        CoverageLine line = line(result, "guide");
+        assertEquals(2, line.eligibleQuantity());
+        assertEquals(1, line.readyQuantity());
+        assertEquals(1, line.pendingListingQuantity());
+        assertFalse(result.summary().fullyCovered());
+    }
+
     private static boolean hasReason(CoverageLine line, CoverageReason reason) {
         return line.exclusions().stream().anyMatch(item -> item.reason() == reason);
     }

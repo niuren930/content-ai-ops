@@ -3,6 +3,7 @@ package com.contentaiops.platform.application.planning;
 import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
+import com.contentaiops.platform.application.distribution.DistributionApplicationService;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.pagination.*;
 import com.contentaiops.platform.application.port.out.planning.*;
@@ -21,13 +22,14 @@ import org.springframework.transaction.annotation.Transactional;
 /** 编排计划配置、需求修订、覆盖批次计算和持续缺口维护。 */
 @Service
 public class PlanningApplicationService {
-    private static final String RULES_VERSION = "CORE-COVERAGE-1";
+    private static final String RULES_VERSION = "CORE-COVERAGE-2";
 
     private final PlanningRepository planning;
     private final PlanningCandidateRepository candidates;
     private final WorkspaceRepository workspaces;
     private final WorkspaceAccessService access;
     private final AuditService audit;
+    private final DistributionApplicationService distribution;
     private final Clock clock;
 
     public PlanningApplicationService(
@@ -36,12 +38,14 @@ public class PlanningApplicationService {
             WorkspaceRepository workspaces,
             WorkspaceAccessService access,
             AuditService audit,
+            DistributionApplicationService distribution,
             Clock clock) {
         this.planning = planning;
         this.candidates = candidates;
         this.workspaces = workspaces;
         this.access = access;
         this.audit = audit;
+        this.distribution = distribution;
         this.clock = clock;
     }
 
@@ -325,7 +329,9 @@ public class PlanningApplicationService {
                 .filter(snapshot -> snapshot.requirement().status() == RequirementStatus.ACTIVE)
                 .toList();
         List<CoverageCandidate> candidateList = candidates.list(workspaceId);
-        CoverageCalculation calculation = CoverageCalculator.calculate(plan, allSnapshots, candidateList);
+        Set<UUID> readyVersionIds = distribution.readyVersionIds(workspaceId, plan);
+        CoverageCalculation calculation =
+                CoverageCalculator.calculate(plan, allSnapshots, candidateList, readyVersionIds);
         Map<String, Object> watermark = new LinkedHashMap<>();
         watermark.put("planRevisionNo", plan.revisionNo());
         watermark.put(
@@ -338,6 +344,7 @@ public class PlanningApplicationService {
                                 snapshot.revision().revisionNo()))
                         .toList());
         watermark.put("candidateCount", candidateList.size());
+        watermark.put("verifiedChannelVersionCount", readyVersionIds.size());
         watermark.put("rulesVersion", RULES_VERSION);
         CoverageRun run = CoverageRun.completed(
                 workspaceId,
@@ -347,6 +354,7 @@ public class PlanningApplicationService {
                 now,
                 watermark,
                 calculation.summary(),
+                "READY",
                 requestKey,
                 actorId);
         planning.createRun(run, calculation.lines());

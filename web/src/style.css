@@ -24,7 +24,7 @@ h3 { margin-bottom: 0; font-size: 16px; }
 .auth-tabs button.active { border-bottom-color: #1e5a8a; color: #1e5a8a; font-weight: 700; }
 .form-stack { display: grid; gap: 16px; }
 label { display: grid; gap: 7px; color: #374151; font-size: 14px; font-weight: 600; }
-input, select { width: 100%; border: 1px solid #cfd6de; border-radius: 7px; padding: 10px 11px; color: #1f2937; background: white; outline: none; }
+input, select, textarea { width: 100%; border: 1px solid #cfd6de; border-radius: 7px; padding: 10px 11px; color: #1f2937; background: white; outline: none; font: inherit; }
 input:focus, select:focus { border-color: #1e5a8a; box-shadow: 0 0 0 3px rgba(30, 90, 138, .12); }
 .primary { border: 0; border-radius: 7px; padding: 10px 15px; color: white; background: #1e5a8a; font-weight: 700; }
 .primary:hover { background: #174a72; }
@@ -151,7 +151,32 @@ th { color: #6b7280; background: #fafbfc; font-size: 12px; font-weight: 700; }
 .timeline-list li::before { content: ""; position: absolute; left: -5px; top: 4px; width: 8px; height: 8px; border-radius: 50%; background: #1e5a8a; }
 .timeline-list span { display: block; margin-top: 3px; color: #8a96a3; font-size: 12px; }
 .timeline-list p { margin: 7px 0 0; color: #52606d; }
+.subnav-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 18px; border-bottom: 1px solid #dfe4e8; }
+.subnav-tabs button { padding: 10px 14px; border: 0; border-bottom: 2px solid transparent; color: #6b7280; background: transparent; }
+.subnav-tabs button.active { border-bottom-color: #1e5a8a; color: #1e5a8a; font-weight: 700; }
+.release-form { display: grid; gap: 14px; margin-bottom: 18px; }
+.release-summary { margin-bottom: 16px; }
+.release-summary .plain-list { margin-top: 14px; }
+.release-card { display: grid; gap: 10px; }
+.release-card header { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.catalog-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 0; border-top: 1px solid #edf0f2; }
+.distribution-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.claim-detail { display: grid; gap: 16px; margin-top: 16px; }
+.claim-timeline { margin-top: 12px; }
+.confirm-use { align-items: stretch; margin: 4px 0; }
+.feedback-create { margin-bottom: 18px; }
+.feedback-layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(320px, .95fr); gap: 16px; align-items: start; }
+.feedback-filter { margin-bottom: 10px; }
+.feedback-detail { display: grid; gap: 14px; }
+.feedback-detail h3 { margin: 8px 0 0; }
+.feedback-action-form { display: grid; gap: 10px; padding: 14px; border: 1px solid #dfe4e8; border-radius: 8px; }
+.export-panel { display: grid; gap: 16px; margin-top: 18px; }
+.export-metrics { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin: 0; }
+.export-metrics article { padding: 12px; }
+.export-metrics strong { font-size: 22px; }
+.member-audience-note { margin: 0; padding: 12px 16px; font-size: 12px; }
 @media (max-width: 960px) { .planning-layout, .work-detail-grid { grid-template-columns: 1fr; } .plan-list { position: static; } .config-grid { grid-template-columns: 1fr; } .plan-summary__heading, .coverage-heading { align-items: start; flex-direction: column; } .wide-label { grid-column: auto; } }
+@media (max-width: 960px) { .feedback-layout, .distribution-grid { grid-template-columns: 1fr; } }
 @media (max-width: 800px) { .version-form-grid { grid-template-columns: 1fr; } .version-facts { grid-template-columns: 1fr; } }
 @media (max-width: 800px) { .app-shell { grid-template-columns: 1fr; } .sidebar { border-right: 0; border-bottom: 1px solid #dfe4e8; } .sidebar-footer { margin-top: 20px; } .content { padding: 22px 18px; } .page-heading { align-items: start; flex-direction: column; } .metric-grid { grid-template-columns: 1fr; } .inline-form { width: 100%; } .inline-form input { min-width: 0; flex: 1; } .file-panel__heading { align-items: start; flex-direction: column; } .file-upload { width: 100%; flex-wrap: wrap; } .file-picker { max-width: 100%; flex: 1; min-width: 0; } }
 

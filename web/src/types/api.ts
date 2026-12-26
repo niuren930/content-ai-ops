@@ -2,7 +2,7 @@
 export type AuthMode = 'login' | 'register'
 
 /** 主工作区当前展示的页面标识。 */
-export type PageKey = 'overview' | 'assets' | 'planning' | 'work-orders' | 'members' | 'audit'
+export type PageKey = 'overview' | 'assets' | 'planning' | 'work-orders' | 'distribution' | 'feedback' | 'members' | 'audit'
 
 /** 后端统一成功响应外层结构。 */
 export interface ApiResponse<T> {
@@ -93,7 +93,7 @@ export interface AssetFile {
 
 /** 工作空间成员信息。 */
 export type WorkspaceRole = 'OWNER' | 'ADMIN' | 'OPERATOR' | 'PRODUCER' | 'REVIEWER' | 'PUBLISHER' | 'CONSUMER' | 'VIEWER'
-export type WorkspacePermission = 'WORKSPACE_MANAGE_MEMBERS' | 'WORKSPACE_VIEW_AUDIT' | 'ASSET_READ' | 'ASSET_WRITE' | 'ASSET_REVIEW' | 'ASSET_PUBLISH' | 'ASSET_WITHDRAW' | 'FILE_READ' | 'FILE_WRITE' | 'PLAN_READ' | 'PLAN_MANAGE' | 'COVERAGE_RUN' | 'GAP_READ' | 'GAP_MANAGE' | 'WORK_ORDER_READ' | 'WORK_ORDER_CREATE' | 'WORK_ORDER_EXECUTE' | 'WORK_ORDER_MANAGE' | 'WORK_ORDER_REVIEW'
+export type WorkspacePermission = 'WORKSPACE_MANAGE_MEMBERS' | 'WORKSPACE_VIEW_AUDIT' | 'ASSET_READ' | 'ASSET_WRITE' | 'ASSET_REVIEW' | 'ASSET_PUBLISH' | 'ASSET_WITHDRAW' | 'FILE_READ' | 'FILE_WRITE' | 'PLAN_READ' | 'PLAN_MANAGE' | 'COVERAGE_RUN' | 'GAP_READ' | 'GAP_MANAGE' | 'WORK_ORDER_READ' | 'WORK_ORDER_CREATE' | 'WORK_ORDER_EXECUTE' | 'WORK_ORDER_MANAGE' | 'WORK_ORDER_REVIEW' | 'RELEASE_READ' | 'RELEASE_MANAGE' | 'RELEASE_CONTROL' | 'CLAIM_READ' | 'CLAIM_USE' | 'FEEDBACK_CREATE' | 'FEEDBACK_READ' | 'FEEDBACK_MANAGE' | 'EXPORT_DATA'
 
 export interface SourceLicense {
   sourceType: string
@@ -402,9 +402,202 @@ export interface Member {
   roleCode: WorkspaceRole
   roles: WorkspaceRole[]
   permissions: WorkspacePermission[]
+  /** 显式分配的内容受众组，只有匹配发布受众才能领取内容。 */
+  audienceGroups: string[]
   lockVersion: number
   /** ACTIVE：有效成员；DISABLED：已停用。 */
   status: 'ACTIVE' | 'DISABLED'
+}
+
+/** 使用成员配置锁版本显式替换受众组。 */
+export interface MemberAudienceUpdate {
+  audienceGroups: string[]
+  lockVersion: number
+}
+
+export type ReleaseStatus = 'DRAFT' | 'LOCKED' | 'OPEN' | 'CLOSED' | 'INVALIDATED'
+export type ReceiptStatus = 'VERIFIED' | 'REJECTED'
+export type ExternalCopyStatus = 'PENDING_DISPOSITION' | 'VERIFIED'
+
+export interface ReleaseItem {
+  id: string
+  assetId: string
+  assetVersionId: string
+  title: string
+  typeCode: string
+}
+
+export interface ReleaseRevision {
+  id: string
+  revisionNo: number
+  title: string
+  purpose: 'INTERNAL' | 'EXTERNAL' | 'RESTRICTED'
+  audience: string
+  channel: string
+  region: string
+  timezone: string
+  useFrom: string
+  useUntil: string
+  openFrom: string
+  openUntil: string
+  note: string
+}
+
+export interface ChannelReceipt {
+  id: string
+  releaseRevisionId: string
+  releaseItemId: string
+  assetVersionId: string
+  targetIdentity: string
+  entryUrl: string
+  evidence: string
+  status: ReceiptStatus
+  verifierId: string
+  verifiedAt: string
+  note: string
+  createdAt: string
+}
+
+export interface ExternalCopyDisposition {
+  id: string
+  releaseId: string
+  releaseItemId: string
+  assetVersionId: string
+  targetIdentity: string
+  entryUrl: string
+  status: ExternalCopyStatus
+  note: string
+  resolvedBy?: string | null
+  resolvedAt?: string | null
+  lockVersion: number
+}
+
+export interface ReleaseView {
+  id: string
+  workspaceId: string
+  planId: string
+  status: ReleaseStatus
+  currentRevisionNo: number
+  lockVersion: number
+  revision: ReleaseRevision
+  items: ReleaseItem[]
+  receipts: ChannelReceipt[]
+  dispositions: ExternalCopyDisposition[]
+  openBlockers: string[]
+}
+
+export interface CatalogView {
+  releaseId: string
+  status: ReleaseStatus
+  title: string
+  audience: string
+  channel: string
+  timezone: string
+  openFrom: string
+  openUntil: string
+  items: ReleaseItem[]
+}
+
+export interface ClaimFile {
+  fileId: string
+  originalName: string
+  sizeBytes: number
+  mimeType: string
+  sha256: string
+}
+
+export interface ClaimEvent {
+  id: string
+  eventType: 'CLAIMED' | 'VIEWED' | 'DOWNLOADED' | 'CONFIRMED_USE'
+  fileId?: string | null
+  detail: string
+  occurredAt: string
+}
+
+export interface ClaimView {
+  id: string
+  releaseId: string
+  releaseRevisionId: string
+  releaseItemId: string
+  assetId: string
+  assetVersionId: string
+  audience: string
+  consumerId: string
+  status: 'ACTIVE' | 'INVALIDATED'
+  claimedAt: string
+  invalidatedAt?: string | null
+  invalidationReason: string
+  lockVersion: number
+  releaseStatus: ReleaseStatus
+  title: string
+  openFrom: string
+  openUntil: string
+  downloadable: boolean
+  blockedReason: string
+  files: ClaimFile[]
+  events: ClaimEvent[]
+}
+
+export type FeedbackStatus = 'OPEN' | 'TRIAGED' | 'ACTIONED' | 'CLOSED' | 'REJECTED'
+export type FeedbackActionType = 'REVISION' | 'NEXT_ROUND' | 'NO_ACTION'
+
+export interface FeedbackView {
+  id: string
+  workspaceId: string
+  assetId: string
+  assetVersionId: string
+  releaseId?: string | null
+  claimId?: string | null
+  scenario: string
+  content: string
+  reporterId: string
+  status: FeedbackStatus
+  resolution: string
+  createdAt: string
+  updatedAt: string
+  closedAt?: string | null
+  lockVersion: number
+}
+
+export interface FeedbackAction {
+  id: string
+  actionType: FeedbackActionType
+  summary: string
+  targetAssetId?: string | null
+  planId?: string | null
+  requirementId?: string | null
+  createdBy: string
+  createdAt: string
+}
+
+export interface FeedbackEvent {
+  id: string
+  eventType: 'CREATED' | 'TRIAGED' | 'ACTIONED' | 'CLOSED' | 'REJECTED' | 'REOPENED'
+  actorId: string
+  detail: string
+  createdAt: string
+}
+
+export interface FeedbackDetail {
+  feedback: FeedbackView
+  actions: FeedbackAction[]
+  events: FeedbackEvent[]
+}
+
+export interface BusinessExport {
+  workspaceId: string
+  generatedAt: string
+  counts: Record<string, number>
+  fileManifest: {
+    fileId: string
+    originalName: string
+    sizeBytes: number
+    mimeType: string
+    sha256: string
+    uploadStatus: string
+    securityStatus: string
+  }[]
+  fileManifestComplete: boolean
 }
 
 export interface MemberUpdate {

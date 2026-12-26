@@ -65,5 +65,33 @@ public enum AuditAction {
     /** 审核制作稿件并记录逐项结论。 */
     DELIVERABLE_REVIEW,
     /** 将通过审核的稿件发布为正式资产版本。 */
-    WORK_ORDER_PUBLISH
+    WORK_ORDER_PUBLISH,
+    /** 创建发布清单及其不可变修订。 */
+    RELEASE_CREATE,
+    /** 追加发布清单修订。 */
+    RELEASE_UPDATE,
+    /** 锁定或开放发布清单。 */
+    RELEASE_LOCK,
+    /** 录入或核验渠道回执。 */
+    RECEIPT_RECORD,
+    /** 开放发布清单供目标受众领取。 */
+    RELEASE_OPEN,
+    /** 关闭发布清单。 */
+    RELEASE_CLOSE,
+    /** 撤回发布清单并使其领取失效。 */
+    RELEASE_INVALIDATE,
+    /** 创建受控领取记录。 */
+    CLAIM_CREATE,
+    /** 查看、下载或确认使用领取内容。 */
+    CLAIM_ACCESS,
+    /** 领取记录随撤回或清单失效而终止。 */
+    CLAIM_INVALIDATE,
+    /** 更新外部副本处置状态。 */
+    EXTERNAL_COPY_RESOLVE,
+    /** 提交使用反馈。 */
+    FEEDBACK_CREATE,
+    /** 分流、处理、关闭、不采纳或重开反馈。 */
+    FEEDBACK_MANAGE,
+    /** 生成当前权限范围内的业务导出摘要。 */
+    EXPORT_CREATE
 }

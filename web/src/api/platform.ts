@@ -28,6 +28,17 @@ import type {
   DeliverableReview,
   ReviewCheck,
   SourceLicense,
+  ReleaseView,
+  ReleaseStatus,
+  ReceiptStatus,
+  ExternalCopyDisposition,
+  CatalogView,
+  ClaimView,
+  ClaimEvent,
+  FeedbackView,
+  FeedbackStatus,
+  FeedbackDetail,
+  BusinessExport,
 } from '../types/api'
 import type { ApiClient } from './client'
 
@@ -94,6 +105,33 @@ export interface DeliverablePayload {
   sourceLicense: SourceLicense
   evidence: Record<string, string>
   notes: string
+}
+
+/** 发布清单锁定内容项。 */
+export interface ReleaseItemPayload {
+  assetId: string
+  versionId: string
+}
+
+/** 创建或追加发布清单修订。 */
+export interface ReleasePayload {
+  planId?: string
+  title: string
+  items: ReleaseItemPayload[]
+  openFrom: string
+  openUntil: string
+  timezone?: string
+  note: string
+}
+
+/** 人工渠道回执。 */
+export interface ReceiptPayload {
+  releaseItemId: string
+  targetIdentity: string
+  entryUrl: string
+  evidence: string
+  status: ReceiptStatus
+  note: string
 }
 
 /** 封装平台全部业务接口，统一维护路径与请求体结构。 */
@@ -233,6 +271,13 @@ export class PlatformApi {
     })
   }
 
+  updateMemberAudiences(workspaceId: string, userId: string, audienceGroups: string[], lockVersion: number) {
+    return this.client.request<Member>(`/workspaces/${workspaceId}/members/${userId}/audiences`, {
+      method: 'PUT',
+      body: JSON.stringify({ audienceGroups, lockVersion }),
+    })
+  }
+
   /** 分页查询指定工作空间内的审计事件。 */
   listAudit(workspaceId: string, page = 0, size = 50) {
     return this.client.request<PageResult<AuditEvent>>(
@@ -353,5 +398,162 @@ export class PlatformApi {
     return this.client.download(
       `/workspaces/${workspaceId}/work-orders/${workOrderId}/deliverables/${deliverableId}/files/${fileId}/content`,
     )
+  }
+
+  listReleases(workspaceId: string, status: ReleaseStatus | '' = '', page = 0, size = 50) {
+    const filter = status ? `&status=${status}` : ''
+    return this.client.request<PageResult<ReleaseView>>(
+      `/workspaces/${workspaceId}/releases?page=${page}&size=${size}${filter}`,
+    )
+  }
+
+  createRelease(workspaceId: string, requestKey: string, payload: ReleasePayload) {
+    return this.client.request<ReleaseView>(`/workspaces/${workspaceId}/releases`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': requestKey },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  getRelease(workspaceId: string, releaseId: string) {
+    return this.client.request<ReleaseView>(`/workspaces/${workspaceId}/releases/${releaseId}`)
+  }
+
+  reviseRelease(workspaceId: string, releaseId: string, lockVersion: number, payload: Omit<ReleasePayload, 'planId'>) {
+    return this.client.request<ReleaseView>(`/workspaces/${workspaceId}/releases/${releaseId}/revisions`, {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, lockVersion }),
+    })
+  }
+
+  releaseAction(workspaceId: string, releaseId: string, action: 'lock' | 'open' | 'close', lockVersion: number) {
+    return this.client.request<ReleaseView>(`/workspaces/${workspaceId}/releases/${releaseId}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({ lockVersion }),
+    })
+  }
+
+  invalidateRelease(workspaceId: string, releaseId: string, lockVersion: number, reason: string) {
+    return this.client.request<ReleaseView>(`/workspaces/${workspaceId}/releases/${releaseId}/invalidate`, {
+      method: 'POST',
+      body: JSON.stringify({ lockVersion, reason }),
+    })
+  }
+
+  recordReceipt(workspaceId: string, releaseId: string, requestKey: string, payload: ReceiptPayload) {
+    return this.client.request<ReleaseView['receipts'][number]>(
+      `/workspaces/${workspaceId}/releases/${releaseId}/receipts`,
+      {
+        method: 'POST',
+        headers: { 'Idempotency-Key': requestKey },
+        body: JSON.stringify(payload),
+      },
+    )
+  }
+
+  listDispositions(workspaceId: string, releaseId: string, page = 0, size = 50) {
+    return this.client.request<PageResult<ExternalCopyDisposition>>(
+      `/workspaces/${workspaceId}/releases/${releaseId}/dispositions?page=${page}&size=${size}`,
+    )
+  }
+
+  resolveDisposition(workspaceId: string, dispositionId: string, lockVersion: number, note: string) {
+    return this.client.request<ExternalCopyDisposition>(
+      `/workspaces/${workspaceId}/external-copies/${dispositionId}/resolve`,
+      { method: 'POST', body: JSON.stringify({ lockVersion, note }) },
+    )
+  }
+
+  listClaimCatalog(workspaceId: string, page = 0, size = 50) {
+    return this.client.request<PageResult<CatalogView>>(
+      `/workspaces/${workspaceId}/claim-catalog?page=${page}&size=${size}`,
+    )
+  }
+
+  createClaim(workspaceId: string, releaseId: string, itemId: string, requestKey: string) {
+    return this.client.request<ClaimView>(
+      `/workspaces/${workspaceId}/releases/${releaseId}/items/${itemId}/claims`,
+      { method: 'POST', headers: { 'Idempotency-Key': requestKey } },
+    )
+  }
+
+  listClaims(workspaceId: string, releaseId = '', page = 0, size = 50) {
+    const filter = releaseId ? `&releaseId=${releaseId}` : ''
+    return this.client.request<PageResult<ClaimView>>(
+      `/workspaces/${workspaceId}/claims?page=${page}&size=${size}${filter}`,
+    )
+  }
+
+  getClaim(workspaceId: string, claimId: string) {
+    return this.client.request<ClaimView>(`/workspaces/${workspaceId}/claims/${claimId}`)
+  }
+
+  recordClaimView(workspaceId: string, claimId: string) {
+    return this.client.request<ClaimView>(`/workspaces/${workspaceId}/claims/${claimId}/view`, {
+      method: 'POST',
+    })
+  }
+
+  confirmClaimUse(workspaceId: string, claimId: string, note: string) {
+    return this.client.request<ClaimView>(`/workspaces/${workspaceId}/claims/${claimId}/confirm-use`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    })
+  }
+
+  downloadClaimFile(workspaceId: string, claimId: string, fileId: string) {
+    return this.client.download(`/workspaces/${workspaceId}/claims/${claimId}/files/${fileId}/content`)
+  }
+
+  listClaimEvents(workspaceId: string, claimId: string, page = 0, size = 20) {
+    return this.client.request<PageResult<ClaimEvent>>(
+      `/workspaces/${workspaceId}/claims/${claimId}/events?page=${page}&size=${size}`,
+    )
+  }
+
+  listFeedback(workspaceId: string, status: FeedbackStatus | '' = '', page = 0, size = 50) {
+    const filter = status ? `&status=${status}` : ''
+    return this.client.request<PageResult<FeedbackView>>(
+      `/workspaces/${workspaceId}/feedback?page=${page}&size=${size}${filter}`,
+    )
+  }
+
+  createFeedback(
+    workspaceId: string,
+    requestKey: string,
+    payload: {
+      assetId: string
+      versionId: string
+      releaseId: string | null
+      claimId: string | null
+      scenario: string
+      content: string
+    },
+  ) {
+    return this.client.request<FeedbackDetail>(`/workspaces/${workspaceId}/feedback`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': requestKey },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  getFeedback(workspaceId: string, feedbackId: string) {
+    return this.client.request<FeedbackDetail>(`/workspaces/${workspaceId}/feedback/${feedbackId}`)
+  }
+
+  feedbackAction(
+    workspaceId: string,
+    feedbackId: string,
+    action: 'triage' | 'actions' | 'close' | 'reject' | 'reopen',
+    body: Record<string, unknown>,
+  ) {
+    return this.client.request<FeedbackDetail>(`/workspaces/${workspaceId}/feedback/${feedbackId}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+  }
+
+  businessExport(workspaceId: string) {
+    return this.client.request<BusinessExport>(`/workspaces/${workspaceId}/exports/business`)
   }
 }

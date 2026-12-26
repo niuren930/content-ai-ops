@@ -50,6 +50,30 @@ public record CoverageRun(
             CoverageSummary summary,
             UUID requestKey,
             UUID actorId) {
+        return completed(
+                workspaceId,
+                plan,
+                runNumber,
+                rulesVersion,
+                asOf,
+                inputWatermark,
+                summary,
+                "NOT_CONNECTED",
+                requestKey,
+                actorId);
+    }
+
+    public static CoverageRun completed(
+            UUID workspaceId,
+            PreparationPlan plan,
+            int runNumber,
+            String rulesVersion,
+            OffsetDateTime asOf,
+            Map<String, Object> inputWatermark,
+            CoverageSummary summary,
+            String channelReadinessStatus,
+            UUID requestKey,
+            UUID actorId) {
         return new CoverageRun(
                 UUID.randomUUID(),
                 workspaceId,
@@ -59,7 +83,7 @@ public record CoverageRun(
                 rulesVersion,
                 asOf,
                 inputWatermark,
-                "NOT_CONNECTED",
+                channelReadinessStatus,
                 summary,
                 plan,
                 requestKey,

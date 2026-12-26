@@ -58,5 +58,8 @@ public interface WorkspaceRepository {
     WorkspaceMembership updateMember(
             UUID workspaceId, UUID userId, Set<WorkspaceRole> roles, MembershipStatus status, long expectedVersion);
 
+    /** 原子替换成员显式受众组并递增成员配置版本。 */
+    WorkspaceMembership updateAudiences(UUID workspaceId, UUID userId, Set<String> audiences, long expectedVersion);
+
     List<WorkspaceMembership> findReviewers(UUID workspaceId, long offset, int limit);
 }

@@ -7,6 +7,7 @@ import com.contentaiops.platform.application.file.AssetFileApplicationService;
 import com.contentaiops.platform.application.file.DownloadedFile;
 import com.contentaiops.platform.application.pagination.*;
 import com.contentaiops.platform.application.port.out.asset.*;
+import com.contentaiops.platform.application.port.out.distribution.ContentInvalidationPort;
 import com.contentaiops.platform.application.port.out.file.*;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.workspace.*;
@@ -31,6 +32,7 @@ public class AssetVersionApplicationService {
     private final WorkspaceAccessService access;
     private final AuditService audit;
     private final AssetFileApplicationService fileAccess;
+    private final ContentInvalidationPort distributionInvalidation;
     private final Clock clock;
 
     public AssetVersionApplicationService(
@@ -42,6 +44,7 @@ public class AssetVersionApplicationService {
             WorkspaceAccessService access,
             AuditService audit,
             AssetFileApplicationService fileAccess,
+            ContentInvalidationPort distributionInvalidation,
             Clock clock) {
         this.versions = versions;
         this.assets = assets;
@@ -51,6 +54,7 @@ public class AssetVersionApplicationService {
         this.access = access;
         this.audit = audit;
         this.fileAccess = fileAccess;
+        this.distributionInvalidation = distributionInvalidation;
         this.clock = clock;
     }
 
@@ -214,6 +218,10 @@ public class AssetVersionApplicationService {
         decision(result, actorId, "LICENSE_" + status.name(), reason, Map.of());
         if (status == LicenseStatus.REVOKED || status == LicenseStatus.DENIED)
             versions.clearCurrent(workspaceId, assetId, versionId);
+        if (status == LicenseStatus.REVOKED || status == LicenseStatus.DENIED) {
+            distributionInvalidation.invalidateContent(
+                    workspaceId, versionId, "版本许可状态变更为 " + status.name(), actorId, request, OffsetDateTime.now(clock));
+        }
         return result;
     }
 
@@ -261,6 +269,8 @@ public class AssetVersionApplicationService {
                 request);
         versions.clearCurrent(workspaceId, assetId, versionId);
         decision(result, actorId, "WITHDRAWN", reason, Map.of());
+        distributionInvalidation.invalidateContent(
+                workspaceId, versionId, "内容版本已撤回：" + reason.trim(), actorId, request, OffsetDateTime.now(clock));
         return result;
     }
 

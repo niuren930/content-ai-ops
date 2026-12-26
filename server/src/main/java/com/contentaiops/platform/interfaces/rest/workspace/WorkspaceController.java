@@ -10,6 +10,7 @@ import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.AddMemberRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.AuditEventResponse;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.CreateWorkspaceRequest;
+import com.contentaiops.platform.interfaces.rest.workspace.dto.UpdateAudiencesRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.UpdateMemberRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.WorkspaceMemberResponse;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.WorkspaceResponse;
@@ -108,6 +109,20 @@ public class WorkspaceController {
                 userId,
                 request.roles(),
                 request.status(),
+                request.lockVersion(),
+                currentUser.requireId(),
+                RequestMetadataFactory.current())));
+    }
+
+    @PutMapping("/{workspaceId}/members/{userId}/audiences")
+    public ApiResponse<WorkspaceMemberResponse> updateAudiences(
+            @PathVariable UUID workspaceId,
+            @PathVariable UUID userId,
+            @Valid @RequestBody UpdateAudiencesRequest request) {
+        return ApiResponse.success(WorkspaceMemberResponse.from(workspaces.updateAudiences(
+                workspaceId,
+                userId,
+                request.audienceGroups(),
                 request.lockVersion(),
                 currentUser.requireId(),
                 RequestMetadataFactory.current())));

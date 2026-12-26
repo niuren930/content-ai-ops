@@ -75,4 +75,31 @@ class WorkspaceRoleTest {
         assertTrue(WorkspaceRole.VIEWER.allows(WorkspacePermission.PLAN_READ));
         assertFalse(WorkspaceRole.VIEWER.allows(WorkspacePermission.PLAN_MANAGE));
     }
+
+    @Test
+    void releaseClaimFeedbackAndExportDutiesStaySeparated() {
+        assertTrue(WorkspaceRole.OPERATOR.allows(WorkspacePermission.RELEASE_MANAGE));
+        assertFalse(WorkspaceRole.OPERATOR.allows(WorkspacePermission.RELEASE_CONTROL));
+        assertTrue(WorkspaceRole.PUBLISHER.allows(WorkspacePermission.RELEASE_CONTROL));
+        assertFalse(WorkspaceRole.PUBLISHER.allows(WorkspacePermission.FEEDBACK_MANAGE));
+        assertTrue(WorkspaceRole.CONSUMER.allows(WorkspacePermission.CLAIM_USE));
+        assertFalse(WorkspaceRole.CONSUMER.allows(WorkspacePermission.FILE_READ));
+        assertFalse(WorkspaceRole.ADMIN.allows(WorkspacePermission.RELEASE_READ));
+        assertTrue(WorkspaceRole.ADMIN.allows(WorkspacePermission.EXPORT_DATA));
+    }
+
+    @Test
+    void consumerMustBeExplicitlyAssignedToReleaseAudience() {
+        WorkspaceMembership membership = new WorkspaceMembership(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "consultant",
+                "顾问",
+                Set.of(WorkspaceRole.CONSUMER),
+                MembershipStatus.ACTIVE,
+                Set.of("consultants-east"),
+                0L);
+        assertTrue(membership.belongsToAudience("consultants-east"));
+        assertFalse(membership.belongsToAudience("internal"));
+    }
 }

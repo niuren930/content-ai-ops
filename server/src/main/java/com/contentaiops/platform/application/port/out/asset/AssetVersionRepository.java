@@ -13,6 +13,9 @@ public interface AssetVersionRepository {
 
     Optional<AssetVersion> find(UUID workspaceId, UUID assetId, UUID versionId);
 
+    /** 按工作空间和版本 ID 查询，供领取与发布清单在只知道版本 ID 时使用。 */
+    Optional<AssetVersion> findByWorkspaceAndId(UUID workspaceId, UUID versionId);
+
     Optional<AssetVersion> findRequest(UUID workspaceId, UUID assetId, UUID actorId, UUID requestKey);
 
     List<AssetVersion> list(UUID workspaceId, UUID assetId, UUID restrictedActorId, long offset, int limit);

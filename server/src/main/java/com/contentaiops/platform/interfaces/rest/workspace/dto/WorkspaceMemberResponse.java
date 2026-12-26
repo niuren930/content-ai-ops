@@ -16,6 +16,7 @@ public record WorkspaceMemberResponse(
         String status,
         List<String> roles,
         List<String> permissions,
+        List<String> audienceGroups,
         long lockVersion) {
     /** 将领域成员关系转换为 REST 响应 DTO。 */
     public static WorkspaceMemberResponse from(WorkspaceMembership membership) {
@@ -31,6 +32,7 @@ public record WorkspaceMemberResponse(
                         .filter(membership::allows)
                         .map(Enum::name)
                         .toList(),
+                membership.audienceGroups().stream().sorted().toList(),
                 membership.lockVersion());
     }
 }

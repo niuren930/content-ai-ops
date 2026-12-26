@@ -34,6 +34,9 @@ public interface AssetVersionMapper {
     AssetVersionRow find(
             @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("versionId") UUID versionId);
 
+    @Select("SELECT " + COLUMNS + " FROM asset_version WHERE workspace_id = #{workspaceId} AND id = #{versionId}")
+    AssetVersionRow findByWorkspaceAndId(@Param("workspaceId") UUID workspaceId, @Param("versionId") UUID versionId);
+
     @Select(
             "SELECT " + COLUMNS
                     + " FROM asset_version WHERE workspace_id = #{workspaceId} AND asset_id = #{assetId} AND created_by = #{actorId} AND request_key = #{requestKey}")

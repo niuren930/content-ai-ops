@@ -11,6 +11,7 @@ import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.file.AssetFileApplicationService;
 import com.contentaiops.platform.application.port.out.asset.*;
+import com.contentaiops.platform.application.port.out.distribution.ContentInvalidationPort;
 import com.contentaiops.platform.application.port.out.file.*;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.workspace.*;
@@ -51,6 +52,9 @@ class AssetVersionApplicationServiceTest {
     @Mock
     AssetFileApplicationService fileAccess;
 
+    @Mock
+    ContentInvalidationPort distributionInvalidation;
+
     AssetVersionApplicationService service;
     final RequestMetadata request = new RequestMetadata("request", "trace");
 
@@ -65,6 +69,7 @@ class AssetVersionApplicationServiceTest {
                 access,
                 audit,
                 fileAccess,
+                distributionInvalidation,
                 Clock.fixed(NOW.toInstant(), ZoneOffset.UTC));
     }
 
@@ -227,6 +232,7 @@ class AssetVersionApplicationServiceTest {
                 access,
                 audit,
                 fileAccess,
+                distributionInvalidation,
                 Clock.fixed(NOW.plusDays(30).toInstant(), ZoneOffset.UTC));
         when(versions.find(WORKSPACE, ASSET, published.id())).thenReturn(Optional.of(published));
         assertThrows(

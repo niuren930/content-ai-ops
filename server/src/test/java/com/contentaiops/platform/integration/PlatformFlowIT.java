@@ -1018,6 +1018,12 @@ class PlatformFlowIT {
                         .andReturn(),
                 "fileId");
         processing.runBatch(100);
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/exports/business", workspaceId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.counts.contentFiles").value(0))
+                .andExpect(jsonPath("$.data.fileManifest.length()").value(0))
+                .andExpect(jsonPath("$.data.fileManifestComplete").value(true));
         var sourceLicense = new com.contentaiops.platform.domain.asset.SourceLicense(
                 "SELF_AUTHORED",
                 "Synthetic source",
@@ -1118,6 +1124,182 @@ class PlatformFlowIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.gaps[0].reservedQuantity").value(0))
                 .andExpect(jsonPath("$.data.gaps[0].fulfilledQuantity").value(1));
+
+        String consumer = registerAndLogin("distribution-consumer");
+        JsonNode consumerMembership = addMember(owner, workspaceId, consumer, List.of("CONSUMER"));
+        String consumerId = consumerMembership.path("userId").asText();
+        updateMemberAudiences(owner, workspaceId, consumerId, List.of("consultants"), 0)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.audienceGroups[0]").value("consultants"));
+        String releasesRoot = "/api/v1/workspaces/" + workspaceId + "/releases";
+        MvcResult releaseCreated = mockMvc.perform(post(releasesRoot)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "planId",
+                                planId,
+                                "title",
+                                "期中案例受控发布",
+                                "items",
+                                List.of(Map.of("assetId", stagingAssetId, "versionId", publishedVersionId)),
+                                "openFrom",
+                                now.minusMinutes(1),
+                                "openUntil",
+                                now.plusDays(7),
+                                "timezone",
+                                "UTC",
+                                "note",
+                                "发布已审核案例"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode release = objectMapper
+                .readTree(releaseCreated.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data");
+        String releaseId = release.path("id").asText();
+        String releaseItemId = release.path("items").get(0).path("id").asText();
+        mockMvc.perform(post(releasesRoot + "/" + releaseId + "/lock")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 0))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("LOCKED"));
+        mockMvc.perform(post(releasesRoot + "/" + releaseId + "/receipts")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "releaseItemId", releaseItemId,
+                                "targetIdentity", "consultants-entry",
+                                "entryUrl", "https://channel.example/consultants",
+                                "evidence", "渠道页面核验截图",
+                                "status", "VERIFIED",
+                                "note", "人工核验通过"))))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post(releasesRoot + "/" + releaseId + "/open")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 1))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("OPEN"));
+        mockMvc.perform(post(plansRoot + "/" + planId + "/coverage/recalculate")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.run.summary.readyQuantity").value(1))
+                .andExpect(jsonPath("$.data.run.summary.pendingListingQuantity").value(0))
+                .andExpect(jsonPath("$.data.run.summary.fullyCovered").value(true));
+        MvcResult claimed = mockMvc.perform(post(
+                                "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/items/{itemId}/claims",
+                                workspaceId,
+                                releaseId,
+                                releaseItemId)
+                        .header("satoken", consumer)
+                        .header("Idempotency-Key", UUID.randomUUID()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.downloadable").value(true))
+                .andReturn();
+        String claimId = dataValue(claimed, "id");
+        mockMvc.perform(get(
+                                "/api/v1/workspaces/{workspaceId}/claims/{claimId}/files/{fileId}/content",
+                                workspaceId,
+                                claimId,
+                                fileId)
+                        .header("satoken", consumer))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/claims/{claimId}/view", workspaceId, claimId)
+                        .header("satoken", consumer))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/claims/{claimId}/confirm-use", workspaceId, claimId)
+                        .header("satoken", consumer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("note", "已用于顾问培训"))))
+                .andExpect(status().isOk());
+        MvcResult feedback = mockMvc.perform(post("/api/v1/workspaces/" + workspaceId + "/feedback")
+                        .header("satoken", consumer)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "assetId", stagingAssetId,
+                                "versionId", publishedVersionId,
+                                "releaseId", releaseId,
+                                "claimId", claimId,
+                                "scenario", "顾问培训使用",
+                                "content", "下一轮需要补充英文版"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String feedbackId = objectMapper
+                .readTree(feedback.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data")
+                .path("feedback")
+                .path("id")
+                .asText();
+        var ownerId = currentMembership(owner, workspaceId).path("userId").asText();
+        MvcResult nextPlan = mockMvc.perform(post(plansRoot)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "title", "下一轮补充计划",
+                                "purpose", "EXTERNAL",
+                                "audience", "consultants",
+                                "channel", "LOCAL",
+                                "region", "CN",
+                                "timezone", "UTC",
+                                "useFrom", now.plusDays(20),
+                                "useUntil", now.plusDays(30),
+                                "preparationDeadline", now.plusDays(15),
+                                "ownerId", ownerId))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String nextPlanId = dataValue(nextPlan, "id");
+        mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/feedback/{feedbackId}/actions", workspaceId, feedbackId)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                0,
+                                "actionType",
+                                "NEXT_ROUND",
+                                "summary",
+                                "下一轮补充英文版",
+                                "planId",
+                                nextPlanId,
+                                "requirementTitle",
+                                "英文案例",
+                                "requirementType",
+                                "case",
+                                "quantity",
+                                1,
+                                "deadlineAt",
+                                now.plusDays(18)))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.feedback.status").value("ACTIONED"))
+                .andExpect(jsonPath("$.data.actions[0].requirementId").isNotEmpty());
+        mockMvc.perform(post(releasesRoot + "/" + releaseId + "/invalidate")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 2, "reason", "内容发现需补充授权"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("INVALIDATED"))
+                .andExpect(jsonPath("$.data.dispositions[0].status").value("PENDING_DISPOSITION"));
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/claims/{claimId}", workspaceId, claimId)
+                        .header("satoken", consumer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("INVALIDATED"))
+                .andExpect(jsonPath("$.data.downloadable").value(false));
+        mockMvc.perform(get(
+                                "/api/v1/workspaces/{workspaceId}/claims/{claimId}/files/{fileId}/content",
+                                workspaceId,
+                                claimId,
+                                fileId)
+                        .header("satoken", consumer))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/exports/business", workspaceId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.counts.releases").value(1))
+                .andExpect(jsonPath("$.data.fileManifest[0].sha256").isNotEmpty());
     }
 
     private JsonNode currentMembership(String token, String workspaceId) throws Exception {
@@ -1155,6 +1337,16 @@ class PlatformFlowIT {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(
                         Map.of("roles", roles, "status", status, "lockVersion", lockVersion))));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions updateMemberAudiences(
+            String token, String workspaceId, String userId, List<String> audienceGroups, long lockVersion)
+            throws Exception {
+        return mockMvc.perform(put("/api/v1/workspaces/{workspaceId}/members/{userId}/audiences", workspaceId, userId)
+                .header("satoken", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(
+                        Map.of("audienceGroups", audienceGroups, "lockVersion", lockVersion))));
     }
 
     private String registerAndLogin(String prefix) throws Exception {

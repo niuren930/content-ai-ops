@@ -26,6 +26,9 @@ public class MembershipEntity {
 
     @TableField(exist = false)
     private String roleCodes;
+    /** 非表字段，由成员查询聚合并匹配受众组。 */
+    @TableField(exist = false)
+    private String audienceGroups;
     /** 成员状态，ACTIVE 表示有效成员。 */
     private String status;
     /** 创建时间。 */
@@ -101,6 +104,14 @@ public class MembershipEntity {
 
     public void setRoleCodes(String roleCodes) {
         this.roleCodes = roleCodes;
+    }
+
+    public String getAudienceGroups() {
+        return audienceGroups;
+    }
+
+    public void setAudienceGroups(String audienceGroups) {
+        this.audienceGroups = audienceGroups;
     }
 
     /** 获取成员状态代码。 */
