@@ -27,7 +27,7 @@ jobs:
       # 拉取当前提交的代码。
       - uses: actions/checkout@v4
       # 安装 JDK 并缓存 Maven 下载的依赖。
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           # 使用 Eclipse Temurin JDK。
           distribution: temurin
@@ -102,7 +102,7 @@ jobs:
       # 拉取待扫描的依赖定义。
       - uses: actions/checkout@v4
       # 安装与后端一致的 JDK 并启用 Maven 缓存。
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           # 使用 Eclipse Temurin JDK。
           distribution: temurin
