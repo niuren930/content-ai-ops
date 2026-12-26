@@ -34,4 +34,10 @@ public interface UploadJobRepository {
 
     /** 查询同空间重复候选文件已经关联的资产摘要。 */
     List<DuplicateAsset> findLinkedAssets(UUID workspaceId, UUID fileObjectId);
+
+    /** 查询指定批次内的上传任务，按创建时间升序；createdBy 非空时仅返回该用户上传的任务。 */
+    List<UploadJob> listByBatch(UUID workspaceId, UUID batchId, UUID createdBy);
+
+    /** 按创建时间倒序分页查询上传批次；createdBy 非空时仅返回该用户创建的批次。 */
+    List<UploadBatch> listBatches(UUID workspaceId, UUID createdBy, long offset, int limit);
 }

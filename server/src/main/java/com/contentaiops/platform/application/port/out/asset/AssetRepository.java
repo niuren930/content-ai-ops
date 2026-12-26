@@ -39,4 +39,10 @@ public interface AssetRepository {
     boolean isWorkOrderStaging(UUID workspaceId, UUID assetId);
 
     List<Asset> findVisible(UUID workspaceId, UUID actorId, long offset, int limit);
+
+    /** 查询同摘要文件已关联的未撤回未暂存资产；ownerId 非空时仅返回该用户创建的资产。 */
+    List<Asset> findCandidatesByFile(UUID workspaceId, UUID fileObjectId, UUID ownerId);
+
+    /** 查询同名且未撤回未暂存的资产；ownerId 非空时仅返回该用户创建的资产。 */
+    List<Asset> findCandidatesByTitle(UUID workspaceId, String title, UUID ownerId);
 }

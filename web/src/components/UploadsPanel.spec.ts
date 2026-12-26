@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import type { PlatformApi } from '../api/platform'
-import type { Asset, UploadJob, WorkspacePermission } from '../types/api'
+import type { Asset, ImportJobDetail, ImportRow, UploadJob, WorkspacePermission } from '../types/api'
 import UploadsPanel from './UploadsPanel.vue'
 
 const page = <T>(items: T[]) => ({ items, page: 0, size: 50, hasMore: false })
@@ -47,6 +47,13 @@ function api(overrides: Partial<Record<keyof PlatformApi, unknown>>) {
     confirmUploadJob: vi.fn(),
     cancelUploadJob: vi.fn(),
     getUploadJob: vi.fn(),
+    listUploadBatches: vi.fn(async () =>
+      page([{ id: 'batch-1', createdBy: 'user-1', createdAt: '2026-01-01T00:00:00Z' }]),
+    ),
+    createImportJob: vi.fn(),
+    listImportJobs: vi.fn(async () => page([])),
+    getImportJob: vi.fn(),
+    confirmImportJob: vi.fn(),
     ...overrides,
   } as unknown as PlatformApi
 }
@@ -157,7 +164,7 @@ describe('UploadsPanel', () => {
     })
     const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
     await flushPromises()
-    const input = wrapper.get('input[type="file"]')
+    const input = wrapper.get('input.file-picker')
     const files = [new File(['a'], 'first.txt'), new File(['b'], 'second.txt')]
     Object.defineProperty(input.element, 'files', { value: files, configurable: true })
     await input.trigger('change')
@@ -198,7 +205,7 @@ describe('UploadsPanel', () => {
     const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
     await flushPromises()
 
-    const input = wrapper.get('input[type="file"]')
+    const input = wrapper.get('input.file-picker')
     const files = [new File(['a'], 'first.txt', { type: 'text/plain' }), new File(['b'], 'second.txt', { type: 'text/plain' })]
     Object.defineProperty(input.element, 'files', { value: files, configurable: true })
     await input.trigger('change')
@@ -213,4 +220,246 @@ describe('UploadsPanel', () => {
     expect(wrapper.text()).toContain('second.txt')
     expect(wrapper.text()).toContain('网络中断')
   })
+
+  it('previews CSV mapping and confirms chosen actions with per-row decisions', async () => {
+    const preview = importDetail('PREVIEW')
+    const confirmed = importDetail('CONFIRMED')
+    const createImportJob = vi.fn(async () => preview)
+    const confirmImportJob = vi.fn(async () => confirmed)
+    const client = api({ createImportJob, confirmImportJob })
+    const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+
+    const csvInput = wrapper.get('input.csv-file-input')
+    const csv = new File(['external_key,title\nIMP-001,新资产'], 'import.csv', { type: 'text/csv' })
+    Object.defineProperty(csvInput.element, 'files', { value: [csv], configurable: true })
+    await csvInput.trigger('change')
+    await wrapper.get('input[aria-label="映射字段 title"]').setValue('标题')
+    await wrapper.findAll('button').find((button) => button.text() === '解析 CSV 预览')!.trigger('click')
+    await flushPromises()
+
+    expect(createImportJob).toHaveBeenCalledWith('workspace-1', 'batch-1', csv, { title: '标题' })
+    expect(wrapper.text()).toContain('建议新建资产')
+    expect(wrapper.text()).toContain('建议关联重复')
+    expect(wrapper.text()).toContain('已有草稿资产')
+    expect(wrapper.text()).toContain('未匹配到本批次文件')
+    expect(wrapper.text()).toContain('失败行不写入')
+    expect(wrapper.text()).toContain('已发布资产')
+    const targetOptions = wrapper.get('select[aria-label="第 3 行目标资产"]').text()
+    expect(targetOptions).toContain('已有草稿资产')
+    expect(targetOptions).not.toContain('已发布资产')
+
+    await wrapper.findAll('button').find((button) => button.text() === '确认导入')!.trigger('click')
+    await flushPromises()
+
+    expect(confirmImportJob).toHaveBeenCalledWith('workspace-1', 'import-1', {
+      decisions: [
+        { rowNo: 2, action: 'CREATE_ASSET' },
+        { rowNo: 3, action: 'LINK_EXISTING', assetId: 'asset-1' },
+      ],
+    })
+    expect(wrapper.text()).toContain('已新建')
+    expect(wrapper.text()).toContain('已关联')
+    expect(wrapper.text()).toContain('导入完成')
+    expect(wrapper.emitted('changed')).toHaveLength(1)
+  })
+
+  it('shows pending evidence reasons and keeps failed rows non-writable', async () => {
+    const pendingRow: ImportRow = {
+      ...baseImportRow,
+      suggestedResult: 'PENDING_EVIDENCE',
+      suggestedAction: 'CREATE_ASSET',
+      missingEvidence: ['source_label', 'license_ref'],
+    }
+    const preview: ImportJobDetail = {
+      ...importDetail('PREVIEW'),
+      totalRows: 2,
+      rows: [pendingRow, failedImportRow],
+    }
+    const confirmed: ImportJobDetail = {
+      ...preview,
+      status: 'CONFIRMED',
+      pendingEvidenceCount: 1,
+      failedCount: 1,
+      confirmedBy: 'user-1',
+      confirmedAt: '2026-01-01T00:10:00Z',
+      lockVersion: 1,
+      rows: [
+        {
+          ...pendingRow,
+          chosenAction: 'CREATE_ASSET',
+          resultStatus: 'PENDING_EVIDENCE',
+          resultCode: 'PENDING_EVIDENCE',
+          resultMessage: '已创建草稿资产与草稿版本，待补来源或许可证据',
+          resultAssetId: 'asset-5',
+        },
+        {
+          ...failedImportRow,
+          resultStatus: 'FAILED',
+          resultCode: 'FILE_NOT_FOUND',
+          resultMessage: '未匹配到本批次文件',
+        },
+      ],
+    }
+    const createImportJob = vi.fn(async () => preview)
+    const confirmImportJob = vi.fn(async () => confirmed)
+    const client = api({ createImportJob, confirmImportJob })
+    const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+
+    const csvInput = wrapper.get('input.csv-file-input')
+    Object.defineProperty(csvInput.element, 'files', {
+      value: [new File(['title'], 'import.csv', { type: 'text/csv' })],
+      configurable: true,
+    })
+    await csvInput.trigger('change')
+    await wrapper.findAll('button').find((button) => button.text() === '解析 CSV 预览')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('待补证据')
+    expect(wrapper.text()).toContain('缺少证据：source_label、license_ref')
+    expect(wrapper.text()).toContain('失败行不写入')
+    await wrapper.findAll('button').find((button) => button.text() === '确认导入')!.trigger('click')
+    await flushPromises()
+
+    expect(confirmImportJob).toHaveBeenCalledWith('workspace-1', 'import-1', {
+      decisions: [{ rowNo: 2, action: 'CREATE_ASSET' }],
+    })
+    expect(wrapper.text()).toContain('已创建草稿资产与草稿版本，待补来源或许可证据')
+  })
 })
+
+const baseImportRow: ImportRow = {
+  id: 'row-2',
+  rowNo: 2,
+  externalKey: 'IMP-001',
+  rawData: { title: '新资产' },
+  title: '新资产',
+  typeCode: 'guide',
+  fileKey: 'new.txt',
+  scenarioCode: 'internal',
+  tags: ['topic.a'],
+  sourceLabel: '自制',
+  licenseRef: 'LIC-001',
+  validFrom: '2027-04-01',
+  validTo: '2027-04-30',
+  validFromAt: null,
+  validUntilAt: null,
+  fileMatched: true,
+  uploadJobId: 'job-1',
+  fileId: 'file-1',
+  matchedFileName: 'new.txt',
+  duplicateCandidates: [],
+  missingFields: [],
+  missingEvidence: [],
+  validationCode: '',
+  validationMessage: '',
+  suggestedAction: 'CREATE_ASSET',
+  suggestedResult: 'CREATE_ASSET',
+  suggestedAssetId: null,
+  plannedWrites: ['ASSET', 'ASSET_VERSION', 'FILE_LINK'],
+  chosenAction: null,
+  targetAssetId: null,
+  previousVersionId: null,
+  resultStatus: 'PENDING',
+  resultCode: '',
+  resultMessage: '',
+  resultAssetId: null,
+  resultVersionId: null,
+  resultFileId: null,
+  createdAt: '2026-01-01T00:00:00Z',
+  updatedAt: '2026-01-01T00:00:00Z',
+}
+
+const linkImportRow: ImportRow = {
+  ...baseImportRow,
+  id: 'row-3',
+  rowNo: 3,
+  externalKey: 'IMP-002',
+  title: '重复关联',
+  fileKey: 'dup.txt',
+  matchedFileName: 'dup.txt',
+  duplicateCandidates: [
+    { assetId: 'asset-1', title: '已有草稿资产', status: 'DRAFT', reason: 'DUPLICATE_CONTENT' },
+    { assetId: 'asset-published', title: '已发布资产', status: 'PUBLISHED', reason: 'DUPLICATE_CONTENT' },
+  ],
+  suggestedAction: 'LINK_EXISTING',
+  suggestedResult: 'LINK_EXISTING',
+  suggestedAssetId: 'asset-1',
+  plannedWrites: ['FILE_LINK'],
+}
+
+const failedImportRow: ImportRow = {
+  ...baseImportRow,
+  id: 'row-4',
+  rowNo: 4,
+  externalKey: 'IMP-003',
+  title: '缺失文件',
+  fileKey: 'ghost.txt',
+  matchedFileName: '',
+  fileMatched: false,
+  uploadJobId: null,
+  fileId: null,
+  validationCode: 'FILE_NOT_FOUND',
+  validationMessage: '未匹配到本批次文件',
+  suggestedAction: null,
+  suggestedResult: 'FAILED',
+  suggestedAssetId: null,
+  plannedWrites: [],
+}
+
+function importDetail(status: ImportJobDetail['status']): ImportJobDetail {
+  const confirmed = status === 'CONFIRMED'
+  return {
+    id: 'import-1',
+    batchId: 'batch-1',
+    status,
+    originalName: 'import.csv',
+    sourceSizeBytes: 100,
+    sourceSha256: 'a'.repeat(64),
+    headers: ['external_key', 'title', 'type_code', 'file_key', 'scenario_code', 'tags', 'source_label', 'license_ref', 'valid_from', 'valid_to'],
+    mapping: { title: 'title' },
+    totalRows: 3,
+    createdCount: confirmed ? 1 : 0,
+    appendedCount: 0,
+    linkedCount: confirmed ? 1 : 0,
+    skippedCount: 0,
+    pendingEvidenceCount: 0,
+    failedCount: confirmed ? 1 : 0,
+    createdBy: 'user-1',
+    createdAt: '2026-01-01T00:00:00Z',
+    confirmedBy: confirmed ? 'user-1' : null,
+    confirmedAt: confirmed ? '2026-01-01T00:10:00Z' : null,
+    updatedAt: confirmed ? '2026-01-01T00:10:00Z' : '2026-01-01T00:00:00Z',
+    lockVersion: confirmed ? 1 : 0,
+    rows: confirmed
+      ? [
+          {
+            ...baseImportRow,
+            chosenAction: 'CREATE_ASSET',
+            resultStatus: 'CREATED',
+            resultCode: 'CREATED',
+            resultMessage: '已创建草稿资产与草稿版本',
+            resultAssetId: 'asset-9',
+            resultVersionId: 'version-9',
+            resultFileId: 'file-1',
+          },
+          {
+            ...linkImportRow,
+            chosenAction: 'LINK_EXISTING',
+            resultStatus: 'LINKED',
+            resultCode: 'LINKED',
+            resultMessage: '已关联到已有草稿资产',
+            resultAssetId: 'asset-1',
+            resultFileId: 'file-1',
+          },
+          {
+            ...failedImportRow,
+            resultStatus: 'FAILED',
+            resultCode: 'FILE_NOT_FOUND',
+            resultMessage: '未匹配到本批次文件',
+          },
+        ]
+      : [baseImportRow, linkImportRow, failedImportRow],
+  }
+}

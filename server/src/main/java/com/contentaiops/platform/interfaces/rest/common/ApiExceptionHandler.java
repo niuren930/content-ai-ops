@@ -8,6 +8,7 @@ import com.contentaiops.platform.domain.asset.AssetStateException;
 import com.contentaiops.platform.domain.distribution.ReleaseStateException;
 import com.contentaiops.platform.domain.feedback.FeedbackStateException;
 import com.contentaiops.platform.domain.file.InvalidFileException;
+import com.contentaiops.platform.domain.importing.ImportJobStateException;
 import com.contentaiops.platform.domain.planning.PlanningStateException;
 import com.contentaiops.platform.domain.upload.UploadJobStateException;
 import com.contentaiops.platform.domain.workorder.WorkOrderStateException;
@@ -92,7 +93,8 @@ public class ApiExceptionHandler {
         WorkOrderStateException.class,
         ReleaseStateException.class,
         FeedbackStateException.class,
-        UploadJobStateException.class
+        UploadJobStateException.class,
+        ImportJobStateException.class
     })
     public ResponseEntity<ApiError> handlePlanningStateConflict(
             RuntimeException exception, HttpServletRequest request) {

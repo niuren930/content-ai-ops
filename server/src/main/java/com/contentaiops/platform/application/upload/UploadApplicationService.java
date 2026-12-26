@@ -455,6 +455,16 @@ public class UploadApplicationService {
         return detail(job);
     }
 
+    /** 分页查询当前用户可见的上传批次，按创建时间倒序。 */
+    @Transactional(readOnly = true)
+    public PageResult<UploadBatch> listBatches(
+            UUID workspaceId, PageRequest page, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        UUID createdBy = ContentScope.restrictedActor(context);
+        return PageResult.fromFetched(
+                uploadJobs.listBatches(context.workspaceId(), createdBy, page.offset(), page.fetchSize()), page);
+    }
+
     /** 分页查询当前用户可见的上传任务，支持状态与批次筛选。 */
     @Transactional(readOnly = true)
     public PageResult<UploadJobDetail> list(

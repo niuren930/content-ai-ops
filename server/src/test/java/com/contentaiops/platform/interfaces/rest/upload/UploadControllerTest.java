@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -124,6 +125,23 @@ class UploadControllerTest {
                         isNull(),
                         eq(ACTOR_ID),
                         any());
+    }
+
+    @Test
+    void listsBatchesForQueueAndCsvImportSelection() throws Exception {
+        var batch = com.contentaiops.platform.domain.upload.UploadBatch.create(WORKSPACE_ID, ACTOR_ID, NOW);
+        when(service.listBatches(
+                        eq(WORKSPACE_ID),
+                        eq(new com.contentaiops.platform.application.pagination.PageRequest(0, 20)),
+                        eq(ACTOR_ID),
+                        any()))
+                .thenReturn(com.contentaiops.platform.application.pagination.PageResult.fromFetched(
+                        List.of(batch), new com.contentaiops.platform.application.pagination.PageRequest(0, 20)));
+
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-batches", WORKSPACE_ID))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(batch.id().toString()))
+                .andExpect(jsonPath("$.data.hasMore").value(false));
     }
 
     @Test

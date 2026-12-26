@@ -91,6 +91,22 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
                 .toList();
     }
 
+    /** 查询指定批次内的上传任务。 */
+    @Override
+    public List<UploadJob> listByBatch(UUID workspaceId, UUID batchId, UUID createdBy) {
+        return mapper.listJobsByBatch(workspaceId, batchId, createdBy).stream()
+                .map(this::toDomain)
+                .toList();
+    }
+
+    /** 分页查询工作空间内的上传批次。 */
+    @Override
+    public List<UploadBatch> listBatches(UUID workspaceId, UUID createdBy, long offset, int limit) {
+        return mapper.listBatches(workspaceId, createdBy, offset, limit).stream()
+                .map(row -> new UploadBatch(row.id, row.workspaceId, row.createdBy, row.createdAt))
+                .toList();
+    }
+
     /** 将领域任务转换为持久化行，空枚举值用空字符串表示未设置。 */
     private UploadJobRow toRow(UploadJob job) {
         UploadJobRow row = new UploadJobRow();

@@ -52,6 +52,22 @@ public class AssetRepositoryImpl implements AssetRepository {
                 .toList();
     }
 
+    /** 查询同摘要文件已关联的可写候选资产。 */
+    @Override
+    public List<Asset> findCandidatesByFile(UUID workspaceId, UUID fileObjectId, UUID ownerId) {
+        return mapper.findCandidatesByFile(workspaceId, fileObjectId, ownerId).stream()
+                .map(this::toDomain)
+                .toList();
+    }
+
+    /** 查询同名的可写候选资产。 */
+    @Override
+    public List<Asset> findCandidatesByTitle(UUID workspaceId, String title, UUID ownerId) {
+        return mapper.findCandidatesByTitle(workspaceId, title, ownerId).stream()
+                .map(this::toDomain)
+                .toList();
+    }
+
     /** 创建资产持久化适配器并注入 MyBatis-Plus Mapper。 */
     public AssetRepositoryImpl(AssetMapper mapper) {
         this.mapper = mapper;

@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import type { PlatformApi } from '../api/platform'
-import type { Asset, UploadJob, UploadJobStatus, WorkspacePermission } from '../types/api'
+import type { ImportRowDecisionPayload, PlatformApi } from '../api/platform'
+import type {
+  Asset,
+  ImportAction,
+  ImportJobDetail,
+  ImportRow,
+  ImportRowResult,
+  ImportSuggestion,
+  UploadBatch,
+  UploadJob,
+  UploadJobStatus,
+  WorkspacePermission,
+} from '../types/api'
 
 const props = defineProps<{
   api: PlatformApi
@@ -15,6 +26,7 @@ const emit = defineEmits<{
 }>()
 
 const jobs = ref<UploadJob[]>([])
+const batches = ref<UploadBatch[]>([])
 const loading = ref(false)
 const busy = ref(false)
 const hasMore = ref(false)
@@ -26,12 +38,34 @@ const selectedFiles = ref<File[]>([])
 const titleDrafts = reactive<Record<string, string>>({})
 const linkAssetDrafts = reactive<Record<string, string>>({})
 const fileInput = ref<HTMLInputElement | null>(null)
+const csvFile = ref<File | null>(null)
+const csvBatchId = ref('')
+const importMapping = reactive<Record<string, string>>({
+  external_key: '',
+  title: '',
+  type_code: '',
+  file_key: '',
+  scenario_code: '',
+  tags: '',
+  source_label: '',
+  license_ref: '',
+  valid_from: '',
+  valid_to: '',
+})
+const currentImport = ref<ImportJobDetail | null>(null)
+const importActionDrafts = reactive<Record<number, ImportAction | ''>>({})
+const importAssetDrafts = reactive<Record<number, string>>({})
+const importBusy = ref(false)
+const importError = ref('')
+const importNotice = ref('')
 let jobsRequestSequence = 0
+let batchesRequestSequence = 0
 let live = true
 
 onBeforeUnmount(() => {
   live = false
   jobsRequestSequence += 1
+  batchesRequestSequence += 1
 })
 
 const canWrite = computed(() => props.permissions.includes('FILE_WRITE'))
@@ -54,6 +88,57 @@ const statusFilterOptions: { value: UploadJobStatus | ''; label: string }[] = [
   { value: 'QUARANTINED', label: '已隔离' },
   { value: 'CANCELLED', label: '已取消' },
 ]
+
+const mappingFields: { key: string; label: string; required?: boolean }[] = [
+  { key: 'external_key', label: '外部行键' },
+  { key: 'title', label: '标题', required: true },
+  { key: 'type_code', label: '类型编码', required: true },
+  { key: 'file_key', label: '文件键', required: true },
+  { key: 'scenario_code', label: '场景编码' },
+  { key: 'tags', label: '标签（分号/逗号分隔）' },
+  { key: 'source_label', label: '来源标签' },
+  { key: 'license_ref', label: '许可引用' },
+  { key: 'valid_from', label: '开始日期（yyyy-MM-dd）' },
+  { key: 'valid_to', label: '结束日期（yyyy-MM-dd）' },
+]
+
+const actionOptions: ImportAction[] = ['CREATE_ASSET', 'APPEND_VERSION', 'LINK_EXISTING', 'SKIP']
+
+const importActionLabels: Record<ImportAction, string> = {
+  CREATE_ASSET: '新建资产',
+  APPEND_VERSION: '追加版本',
+  LINK_EXISTING: '关联已有资产',
+  SKIP: '跳过',
+}
+
+const importSuggestionLabels: Record<ImportSuggestion, string> = {
+  CREATE_ASSET: '建议新建资产',
+  APPEND_VERSION: '建议追加版本',
+  LINK_EXISTING: '建议关联重复',
+  PENDING_EVIDENCE: '待补证据',
+  FAILED: '失败',
+}
+
+const importResultLabels: Record<ImportRowResult, string> = {
+  PENDING: '待确认',
+  CREATED: '已新建',
+  APPENDED: '已追加',
+  LINKED: '已关联',
+  SKIPPED: '已跳过',
+  PENDING_EVIDENCE: '待补证据',
+  FAILED: '失败',
+}
+
+const candidateReasonLabels: Record<string, string> = {
+  DUPLICATE_CONTENT: '同摘要重复',
+  SAME_TITLE: '同名异文',
+}
+
+const writeLabels: Record<string, string> = {
+  ASSET: '资产',
+  ASSET_VERSION: '资产版本',
+  FILE_LINK: '文件关联',
+}
 
 function messageOf(cause: unknown) {
   return cause instanceof Error ? cause.message : '操作失败，请稍后重试'
@@ -112,9 +197,32 @@ async function loadJobs() {
   }
 }
 
+/** 加载当前工作空间的上传批次，用于 CSV 导入选择目标批次；忽略过期响应。 */
+async function loadBatches() {
+  const requestId = ++batchesRequestSequence
+  const workspaceId = props.workspaceId
+  try {
+    const result = await props.api.listUploadBatches(workspaceId, 0, 50)
+    if (!live || requestId !== batchesRequestSequence || props.workspaceId !== workspaceId) return
+    batches.value = result.items
+    if (!csvBatchId.value || !result.items.some((batch) => batch.id === csvBatchId.value)) {
+      csvBatchId.value = result.items[0]?.id ?? ''
+    }
+  } catch (cause) {
+    if (!live || requestId !== batchesRequestSequence || props.workspaceId !== workspaceId) return
+    importError.value = messageOf(cause)
+  }
+}
+
 /** 记录文件选择器中的待上传文件。 */
 function onFileChange(event: Event) {
   selectedFiles.value = Array.from((event.target as HTMLInputElement).files ?? [])
+}
+
+/** 记录要解析的 CSV 导入文件。 */
+function onCsvFileChange(event: Event) {
+  const files = Array.from((event.target as HTMLInputElement).files ?? [])
+  csvFile.value = files.length ? files[0] : null
 }
 
 /** 接收拖拽到上传区域的文件。 */
@@ -209,6 +317,8 @@ async function startUpload() {
   try {
     const batch = await props.api.createUploadBatch(workspaceId)
     if (!live || props.workspaceId !== workspaceId) return
+    batches.value = [batch, ...batches.value.filter((item) => item.id !== batch.id)]
+    csvBatchId.value = batch.id
     for (let index = 0; index < files.length; index++) {
       if (!live || props.workspaceId !== workspaceId) return
       const file = files[index]
@@ -240,7 +350,115 @@ async function startUpload() {
   }
 }
 
-onMounted(loadJobs)
+/** 汇总用户填写的字段映射，空白项交给服务端自动识别。 */
+function buildMapping() {
+  const mapping: Record<string, string> = {}
+  for (const field of mappingFields) {
+    const value = (importMapping[field.key] ?? '').trim()
+    if (value) mapping[field.key] = value
+  }
+  return mapping
+}
+
+/** 应用导入任务详情并重置逐行动作与目标资产草稿，避免旧行残留。 */
+function applyImportDetail(detail: ImportJobDetail) {
+  currentImport.value = detail
+  for (const key of Object.keys(importActionDrafts)) delete importActionDrafts[Number(key)]
+  for (const key of Object.keys(importAssetDrafts)) delete importAssetDrafts[Number(key)]
+  for (const row of detail.rows) {
+    importActionDrafts[row.rowNo] = row.suggestedAction ?? ''
+    importAssetDrafts[row.rowNo] = row.suggestedAssetId ?? ''
+  }
+}
+
+/** 读取选中的 CSV 文件与目标批次，生成逐行预览。 */
+async function previewImport() {
+  if (importBusy.value) return
+  if (!csvBatchId.value) {
+    importError.value = '请先选择目标上传批次'
+    return
+  }
+  if (!csvFile.value) {
+    importError.value = '请选择要导入的 CSV 文件'
+    return
+  }
+  const workspaceId = props.workspaceId
+  const file = csvFile.value
+  importBusy.value = true
+  importError.value = ''
+  importNotice.value = ''
+  try {
+    const detail = await props.api.createImportJob(workspaceId, csvBatchId.value, file, buildMapping())
+    if (!live || props.workspaceId !== workspaceId) return
+    applyImportDetail(detail)
+    importNotice.value = `已生成预览：共 ${detail.totalRows} 行，请核对逐行建议后确认导入`
+  } catch (cause) {
+    if (!live || props.workspaceId !== workspaceId) return
+    importError.value = messageOf(cause)
+  } finally {
+    if (live && props.workspaceId === workspaceId) importBusy.value = false
+  }
+}
+
+/** 列出某行可选的草稿资产：优先展示重复候选，再补充当前可写的草稿资产。 */
+function importTargetOptions(row: ImportRow) {
+  const options = new Map<string, string>()
+  for (const candidate of row.duplicateCandidates) {
+    if (candidate.status !== 'DRAFT') continue
+    options.set(candidate.assetId, `${candidate.title}（${candidateReasonLabels[candidate.reason] ?? candidate.reason} · ${candidate.status}）`)
+  }
+  for (const asset of draftAssets.value) {
+    if (!options.has(asset.id)) options.set(asset.id, `${asset.title}（草稿）`)
+  }
+  if (row.suggestedAssetId && !options.has(row.suggestedAssetId)) {
+    options.set(row.suggestedAssetId, '预览建议目标资产')
+  }
+  return Array.from(options, ([id, label]) => ({ id, label }))
+}
+
+/** 确认导入任务：按逐行选择或预览建议写入草稿资产/版本或关联文件，并展示对账汇总。 */
+async function confirmImport() {
+  if (importBusy.value || !currentImport.value || currentImport.value.status !== 'PREVIEW') return
+  const job = currentImport.value
+  const decisions: ImportRowDecisionPayload[] = []
+  for (const row of job.rows) {
+    if (row.suggestedResult === 'FAILED') continue
+    const action = (importActionDrafts[row.rowNo] || row.suggestedAction) as ImportAction | null
+    if (!action) continue
+    if (action === 'LINK_EXISTING' || action === 'APPEND_VERSION') {
+      const assetId = importAssetDrafts[row.rowNo]
+      if (!assetId) {
+        importError.value = `第 ${row.rowNo} 行需要选择目标草稿资产`
+        return
+      }
+      decisions.push({ rowNo: row.rowNo, action, assetId })
+    } else {
+      decisions.push({ rowNo: row.rowNo, action })
+    }
+  }
+  const workspaceId = props.workspaceId
+  importBusy.value = true
+  importError.value = ''
+  importNotice.value = ''
+  try {
+    const detail = await props.api.confirmImportJob(workspaceId, job.id, { decisions })
+    if (!live || props.workspaceId !== workspaceId) return
+    applyImportDetail(detail)
+    importNotice.value = `导入完成：共 ${detail.totalRows} 行，新建 ${detail.createdCount}、追加 ${detail.appendedCount}、关联 ${detail.linkedCount}、跳过 ${detail.skippedCount}、待补证据 ${detail.pendingEvidenceCount}、失败 ${detail.failedCount}`
+    emit('changed')
+    await Promise.all([loadJobs(), loadBatches()])
+  } catch (cause) {
+    if (!live || props.workspaceId !== workspaceId) return
+    importError.value = messageOf(cause)
+  } finally {
+    if (live && props.workspaceId === workspaceId) importBusy.value = false
+  }
+}
+
+onMounted(() => {
+  loadJobs()
+  loadBatches()
+})
 </script>
 
 <template>
@@ -248,13 +466,14 @@ onMounted(loadJobs)
     <div class="page-heading">
       <div>
         <h1>上传与导入</h1>
-        <p class="muted">文件先独立上传并执行服务端预检，再确认新建资产、关联资产或跳过；上传成功不代表已审核或可发布。</p>
+        <p class="muted">文件先独立上传并执行服务端预检，再确认新建资产、关联资产或跳过；CSV 批量导入先生成逐行预览再确认；上传成功不代表已审核或可发布。</p>
       </div>
       <div class="inline-form">
         <select v-model="statusFilter" aria-label="按状态筛选上传任务" @change="loadJobs">
           <option v-for="option in statusFilterOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
         <button class="secondary" type="button" :disabled="loading" @click="loadJobs">刷新队列</button>
+        <button class="secondary" type="button" :disabled="loading" @click="loadBatches">刷新批次</button>
       </div>
     </div>
 
@@ -358,5 +577,177 @@ onMounted(loadJobs)
         <span class="muted">仅显示最近 50 条，可使用状态筛选缩小范围。</span>
       </div>
     </div>
+
+    <div v-if="canWrite" class="panel">
+      <h2>CSV 批量导入</h2>
+      <p class="muted">
+        上传 UTF-8 CSV 并选择目标上传批次；file_key 只匹配该批次内已上传的文件，不能传路径或外部地址。预览不会写入资产或版本，确认后才创建草稿资产、追加版本或关联文件。未填写字段映射时按模板列名或中文别名自动识别。
+      </p>
+      <div class="inline-form">
+        <input
+          class="csv-file-input"
+          type="file"
+          accept=".csv,text/csv"
+          aria-label="选择 CSV 导入文件"
+          @change="onCsvFileChange"
+        />
+        <select v-model="csvBatchId" aria-label="选择目标上传批次">
+          <option value="" disabled>选择上传批次</option>
+          <option v-for="batch in batches" :key="batch.id" :value="batch.id">
+            批次 {{ batch.id.slice(0, 8) }} · {{ batch.createdAt.slice(0, 19).replace('T', ' ') }}
+          </option>
+        </select>
+        <button class="primary" type="button" :disabled="importBusy || !csvFile || !csvBatchId" @click="previewImport">
+          {{ importBusy ? '解析中…' : '解析 CSV 预览' }}
+        </button>
+      </div>
+      <p v-if="csvFile" class="muted">已选择 CSV：{{ csvFile.name }}</p>
+      <details class="mapping-details">
+        <summary>字段映射（可选，留空自动识别）</summary>
+        <div class="mapping-grid">
+          <label v-for="field in mappingFields" :key="field.key">
+            <span>{{ field.label }}<template v-if="field.required"> *</template></span>
+            <input v-model="importMapping[field.key]" :placeholder="field.key" :aria-label="`映射字段 ${field.key}`" />
+          </label>
+        </div>
+      </details>
+      <p v-if="importError" class="notice">{{ importError }}</p>
+      <p v-if="importNotice" class="notice">{{ importNotice }}</p>
+
+      <template v-if="currentImport">
+        <div class="page-heading">
+          <div>
+            <h3>导入任务 {{ currentImport.originalName }}（{{ currentImport.status === 'PREVIEW' ? '待确认' : '已确认' }}）</h3>
+            <p class="muted">
+              共 {{ currentImport.totalRows }} 行：新建 {{ currentImport.createdCount }}、追加 {{ currentImport.appendedCount }}、关联 {{ currentImport.linkedCount }}、跳过 {{ currentImport.skippedCount }}、待补证据 {{ currentImport.pendingEvidenceCount }}、失败 {{ currentImport.failedCount }}；各项之和等于输入行数。
+            </p>
+          </div>
+          <button
+            v-if="currentImport.status === 'PREVIEW'"
+            class="primary"
+            type="button"
+            :disabled="importBusy"
+            @click="confirmImport"
+          >
+            {{ importBusy ? '确认中…' : '确认导入' }}
+          </button>
+        </div>
+        <div class="table-panel">
+          <table>
+            <thead>
+              <tr>
+                <th>行号</th><th>标题 / 外部键</th><th>类型 / 文件</th><th>建议 / 结果</th><th>缺失与说明</th><th>重复候选</th><th>写入动作</th><th>写入对象 / 结果</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in currentImport.rows" :key="row.id">
+                <td>{{ row.rowNo }}</td>
+                <td>
+                  <div>{{ row.title || '—' }}</div>
+                  <div class="muted">{{ row.externalKey || '—' }}</div>
+                </td>
+                <td>
+                  <div class="mono">{{ row.typeCode || '—' }}</div>
+                  <div class="muted">{{ row.fileKey || '—' }}</div>
+                  <div v-if="row.matchedFileName" class="muted">匹配：{{ row.matchedFileName }}</div>
+                </td>
+                <td>
+                  <span
+                    v-if="row.resultStatus === 'PENDING'"
+                    class="status-tag"
+                    :class="row.suggestedResult === 'FAILED' ? 'danger' : ''"
+                  >
+                    {{ importSuggestionLabels[row.suggestedResult] }}
+                  </span>
+                  <span v-else class="status-tag" :class="row.resultStatus === 'FAILED' ? 'danger' : ''">
+                    {{ importResultLabels[row.resultStatus] }}
+                  </span>
+                </td>
+                <td>
+                  <div v-if="row.missingFields.length">缺少必填：{{ row.missingFields.join('、') }}</div>
+                  <div v-if="row.missingEvidence.length">缺少证据：{{ row.missingEvidence.join('、') }}</div>
+                  <div v-if="row.resultStatus === 'PENDING' && row.validationMessage">{{ row.validationMessage }}</div>
+                  <div v-if="row.resultStatus !== 'PENDING' && row.resultMessage">{{ row.resultMessage }}</div>
+                  <span
+                    v-if="
+                      !row.missingFields.length &&
+                      !row.missingEvidence.length &&
+                      (row.resultStatus === 'PENDING' ? !row.validationMessage : !row.resultMessage)
+                    "
+                    class="muted"
+                  >
+                    —
+                  </span>
+                </td>
+                <td>
+                  <template v-if="row.duplicateCandidates.length">
+                    <div v-for="candidate in row.duplicateCandidates" :key="candidate.assetId + candidate.reason">
+                      {{ candidate.title }}（{{ candidateReasonLabels[candidate.reason] ?? candidate.reason }} · {{ candidate.status }}）
+                    </div>
+                  </template>
+                  <span v-else class="muted">—</span>
+                </td>
+                <td>
+                  <template v-if="currentImport.status === 'PREVIEW'">
+                    <template v-if="row.suggestedResult !== 'FAILED'">
+                      <select v-model="importActionDrafts[row.rowNo]" :aria-label="`第 ${row.rowNo} 行导入动作`">
+                        <option v-for="action in actionOptions" :key="action" :value="action">
+                          {{ importActionLabels[action] }}
+                        </option>
+                      </select>
+                      <select
+                        v-if="importActionDrafts[row.rowNo] === 'LINK_EXISTING' || importActionDrafts[row.rowNo] === 'APPEND_VERSION'"
+                        v-model="importAssetDrafts[row.rowNo]"
+                        :aria-label="`第 ${row.rowNo} 行目标资产`"
+                      >
+                        <option value="" disabled>选择目标草稿资产</option>
+                        <option v-for="option in importTargetOptions(row)" :key="option.id" :value="option.id">
+                          {{ option.label }}
+                        </option>
+                      </select>
+                    </template>
+                    <span v-else class="muted">失败行不写入</span>
+                  </template>
+                  <span v-else>{{ row.chosenAction ? importActionLabels[row.chosenAction] : '—' }}</span>
+                </td>
+                <td>
+                  <div v-if="row.plannedWrites.length">
+                    {{ row.plannedWrites.map((write) => writeLabels[write] ?? write).join('、') }}
+                  </div>
+                  <div v-if="row.resultAssetId" class="muted">资产 {{ row.resultAssetId.slice(0, 8) }}</div>
+                  <div v-if="row.resultVersionId" class="muted">版本 {{ row.resultVersionId.slice(0, 8) }}</div>
+                  <span
+                    v-if="!row.plannedWrites.length && !row.resultAssetId && !row.resultVersionId"
+                    class="muted"
+                  >
+                    —
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </div>
   </section>
 </template>
+
+<style scoped>
+.mapping-details {
+  margin: 12px 0;
+}
+
+.mapping-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.mapping-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.9rem;
+}
+</style>

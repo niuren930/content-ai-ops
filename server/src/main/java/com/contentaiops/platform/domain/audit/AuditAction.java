@@ -52,6 +52,10 @@ public enum AuditAction {
     UPLOAD_JOB_CONFIRM,
     /** 取消未确认的上传任务。 */
     UPLOAD_JOB_CANCEL,
+    /** 创建 CSV 批量导入任务并生成逐行预览。 */
+    IMPORT_JOB_CREATE,
+    /** 确认 CSV 批量导入任务并写入逐行结果。 */
+    IMPORT_JOB_CONFIRM,
     /** 完成文件恶意内容扫描。 */
     FILE_SECURITY_SCAN,
     /** 创建内容准备计划。 */

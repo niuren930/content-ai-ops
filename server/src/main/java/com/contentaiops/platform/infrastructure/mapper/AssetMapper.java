@@ -58,6 +58,53 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 按文件对象查询同摘要未撤回未暂存资产，最多返回 10 条。 */
+    @Select(
+            """
+            <script>
+            SELECT DISTINCT a.id, a.workspace_id, a.title, a.status, a.current_version_id, a.created_at,
+                   a.created_by, a.updated_at, a.updated_by, a.lock_version
+            FROM asset a
+            JOIN asset_file af ON af.workspace_id = a.workspace_id AND af.asset_id = a.id
+            WHERE a.workspace_id = #{workspaceId}
+              AND af.file_object_id = #{fileObjectId}
+              AND a.status &lt;&gt; 'WITHDRAWN'
+              AND
+            """
+                    + HIDE_STAGING
+                    + """
+              <if test="ownerId != null">AND a.created_by = CAST(#{ownerId} AS text)</if>
+            ORDER BY a.created_at DESC, a.id DESC
+            LIMIT 10
+            </script>
+            """)
+    List<AssetEntity> findCandidatesByFile(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("fileObjectId") UUID fileObjectId,
+            @Param("ownerId") UUID ownerId);
+
+    /** 按标题查询同名未撤回未暂存资产，最多返回 10 条。 */
+    @Select(
+            """
+            <script>
+            SELECT a.id, a.workspace_id, a.title, a.status, a.current_version_id, a.created_at, a.created_by,
+                   a.updated_at, a.updated_by, a.lock_version
+            FROM asset a
+            WHERE a.workspace_id = #{workspaceId}
+              AND a.title = #{title}
+              AND a.status &lt;&gt; 'WITHDRAWN'
+              AND
+            """
+                    + HIDE_STAGING
+                    + """
+              <if test="ownerId != null">AND a.created_by = CAST(#{ownerId} AS text)</if>
+            ORDER BY a.created_at DESC, a.id DESC
+            LIMIT 10
+            </script>
+            """)
+    List<AssetEntity> findCandidatesByTitle(
+            @Param("workspaceId") UUID workspaceId, @Param("title") String title, @Param("ownerId") UUID ownerId);
+
     /** 按工作空间分页查询资产，使用创建时间和 ID 保证结果顺序稳定。 */
     @Select(
             """

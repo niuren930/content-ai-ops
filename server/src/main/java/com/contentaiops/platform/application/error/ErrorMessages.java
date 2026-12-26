@@ -183,6 +183,24 @@ public final class ErrorMessages {
     /** 追加版本引用文件与当前上传文件不一致提示。 */
     public static final String UPLOAD_VERSION_FILES_MISMATCH = "追加版本的版本文件必须且只能引用当前上传文件";
 
+    /** 导入任务不存在提示。 */
+    public static final String IMPORT_JOB_NOT_FOUND = "导入任务不存在";
+
+    /** 创建导入任务未指定上传批次提示。 */
+    public static final String IMPORT_BATCH_REQUIRED = "创建导入任务必须指定上传批次";
+
+    /** 导入请求缺少 CSV 文件提示。 */
+    public static final String IMPORT_FILE_REQUIRED = "请选择要导入的 CSV 文件";
+
+    /** 导入文件扩展名非 CSV 提示。 */
+    public static final String IMPORT_CSV_ONLY = "导入文件扩展名必须为 .csv";
+
+    /** 导入任务状态冲突提示。 */
+    public static final String IMPORT_JOB_UPDATE_CONFLICT = "导入任务已被其他请求处理，请刷新后重试";
+
+    /** 导入任务重复确认选择不一致提示。 */
+    public static final String IMPORT_CONFIRM_CONFLICT = "导入任务已按其他选择确认，不能重复处理";
+
     /** 用户名重复提示。 */
     public static final String USERNAME_ALREADY_EXISTS = "用户名已存在";
 

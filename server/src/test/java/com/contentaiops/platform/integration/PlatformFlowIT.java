@@ -1457,6 +1457,254 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.data.items[0].status").value("IMPORTED"));
     }
 
+    @Test
+    void csvImportPreviewsRowsConfirmsReconcilesAndIsIdempotent() throws Exception {
+        String owner = registerAndLogin("csv-import-owner");
+        String workspaceId = createWorkspace(owner, "CSV import workflow");
+        String batchId = dataValue(
+                mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/upload-batches", workspaceId)
+                                .header("satoken", owner))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        byte[] manualContent = "复习手册第一版正文".getBytes(StandardCharsets.UTF_8);
+        MvcResult manualUpload = uploadJob(owner, workspaceId, batchId, "manual.txt", "text/plain", manualContent)
+                .andExpect(status().isCreated())
+                .andReturn();
+        String manualJobId = dataValue(manualUpload, "id");
+        processing.runBatch(100);
+        MvcResult manualConfirmed = mockMvc.perform(
+                        post("/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/confirm", workspaceId, manualJobId)
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(
+                                        Map.of("action", "CREATE_ASSET", "title", "已有手册"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String existingAssetId = dataValue(manualConfirmed, "resultAssetId");
+        String duplicateJobId = dataValue(
+                uploadJob(owner, workspaceId, batchId, "dup.txt", "text/plain", manualContent)
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        String newJobId = dataValue(
+                uploadJob(
+                                owner,
+                                workspaceId,
+                                batchId,
+                                "new.txt",
+                                "text/plain",
+                                "新文件正文".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        String appendJobId = dataValue(
+                uploadJob(
+                                owner,
+                                workspaceId,
+                                batchId,
+                                "variant.txt",
+                                "text/plain",
+                                "复习手册第二版正文".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        String pendingJobId = dataValue(
+                uploadJob(
+                                owner,
+                                workspaceId,
+                                batchId,
+                                "draft.txt",
+                                "text/plain",
+                                "待补证据草稿正文".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        String skipJobId = dataValue(
+                uploadJob(
+                                owner,
+                                workspaceId,
+                                batchId,
+                                "skip.txt",
+                                "text/plain",
+                                "跳过文件正文".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        processing.runBatch(100);
+
+        String pendingRow =
+                String.join(",", "IMP-PENDING", "待补证据草稿", "guide", "draft.txt", "internal", "", "", "", "", "");
+        String csv = String.join(
+                "\n",
+                "external_key,title,type_code,file_key,scenario_code,tags,source_label,license_ref,valid_from,valid_to",
+                "IMP-CREATE,CSV新资产,guide,new.txt,internal,\"topic.a;topic.b\",自制,LIC-001,2027-04-01,2027-04-30",
+                "IMP-LINK,重复内容,guide,dup.txt,internal,topic.c,自制,LIC-001,2027-04-01,2027-04-30",
+                "IMP-APPEND,已有手册,guide,variant.txt,internal,topic.c,自制,LIC-001,2027-04-01,2027-04-30",
+                pendingRow,
+                "IMP-SKIP,跳过文件,guide,skip.txt,internal,topic.c,自制,LIC-001,2027-04-01,2027-04-30",
+                "IMP-404,缺失文件,guide,ghost.txt,internal,topic.c,自制,LIC-001,2027-04-01,2027-04-30");
+        MockMultipartFile csvFile =
+                new MockMultipartFile("file", "import.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8));
+        MvcResult previewResult = mockMvc.perform(multipart("/api/v1/workspaces/{workspaceId}/import-jobs", workspaceId)
+                        .file(csvFile)
+                        .param("batchId", batchId)
+                        .header("satoken", owner))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.status").value("PREVIEW"))
+                .andExpect(jsonPath("$.data.totalRows").value(6))
+                .andExpect(jsonPath("$.data.rows.length()").value(6))
+                .andReturn();
+        JsonNode previewData = objectMapper
+                .readTree(previewResult.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data");
+        String importJobId = previewData.path("id").asText();
+        JsonNode previewRows = previewData.path("rows");
+        assertThat(importRow(previewRows, 2).path("suggestedResult").asText()).isEqualTo("CREATE_ASSET");
+        assertThat(importRow(previewRows, 2).path("fileMatched").asBoolean()).isTrue();
+        assertThat(importRow(previewRows, 2).path("plannedWrites").toString()).contains("ASSET", "ASSET_VERSION");
+        assertThat(importRow(previewRows, 3).path("suggestedResult").asText()).isEqualTo("LINK_EXISTING");
+        assertThat(importRow(previewRows, 3).path("suggestedAssetId").asText()).isEqualTo(existingAssetId);
+        assertThat(importRow(previewRows, 4).path("suggestedResult").asText()).isEqualTo("APPEND_VERSION");
+        assertThat(importRow(previewRows, 4).path("suggestedAssetId").asText()).isEqualTo(existingAssetId);
+        assertThat(importRow(previewRows, 5).path("suggestedResult").asText()).isEqualTo("PENDING_EVIDENCE");
+        assertThat(importRow(previewRows, 5).path("missingEvidence").toString())
+                .contains("source_label", "license_ref", "valid_from", "valid_to");
+        assertThat(importRow(previewRows, 6).path("suggestedResult").asText()).isEqualTo("CREATE_ASSET");
+        assertThat(importRow(previewRows, 7).path("suggestedResult").asText()).isEqualTo("FAILED");
+        assertThat(importRow(previewRows, 7).path("validationCode").asText()).isEqualTo("FILE_NOT_FOUND");
+        assertThat(importRow(previewRows, 7).path("rowNo").asInt()).isEqualTo(7);
+
+        String confirmBody =
+                objectMapper.writeValueAsString(Map.of("decisions", List.of(Map.of("rowNo", 6, "action", "SKIP"))));
+        String confirmUrl = "/api/v1/workspaces/" + workspaceId + "/import-jobs/" + importJobId + "/confirm";
+        MvcResult confirmed = mockMvc.perform(post(confirmUrl)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(confirmBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.data.createdCount").value(1))
+                .andExpect(jsonPath("$.data.appendedCount").value(1))
+                .andExpect(jsonPath("$.data.linkedCount").value(1))
+                .andExpect(jsonPath("$.data.skippedCount").value(1))
+                .andExpect(jsonPath("$.data.pendingEvidenceCount").value(1))
+                .andExpect(jsonPath("$.data.failedCount").value(1))
+                .andReturn();
+        JsonNode confirmedData = objectMapper
+                .readTree(confirmed.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data");
+        JsonNode confirmedRows = confirmedData.path("rows");
+        assertThat(importRow(confirmedRows, 2).path("resultStatus").asText()).isEqualTo("CREATED");
+        String createdAssetId =
+                importRow(confirmedRows, 2).path("resultAssetId").asText();
+        assertThat(createdAssetId).isNotBlank();
+        assertThat(importRow(confirmedRows, 2).path("resultVersionId").asText()).isNotBlank();
+        assertThat(importRow(confirmedRows, 3).path("resultStatus").asText()).isEqualTo("LINKED");
+        assertThat(importRow(confirmedRows, 3).path("resultAssetId").asText()).isEqualTo(existingAssetId);
+        assertThat(importRow(confirmedRows, 4).path("resultStatus").asText()).isEqualTo("APPENDED");
+        assertThat(importRow(confirmedRows, 4).path("resultAssetId").asText()).isEqualTo(existingAssetId);
+        assertThat(importRow(confirmedRows, 4).path("resultVersionId").asText()).isNotBlank();
+        assertThat(importRow(confirmedRows, 5).path("resultStatus").asText()).isEqualTo("PENDING_EVIDENCE");
+        assertThat(importRow(confirmedRows, 5).path("resultAssetId").asText()).isNotBlank();
+        assertThat(importRow(confirmedRows, 6).path("resultStatus").asText()).isEqualTo("SKIPPED");
+        assertThat(importRow(confirmedRows, 7).path("resultStatus").asText()).isEqualTo("FAILED");
+        assertThat(importRow(confirmedRows, 7).path("resultCode").asText()).isEqualTo("FILE_NOT_FOUND");
+
+        assertThat(uploadJobStatus(workspaceId, manualJobId)).isEqualTo("IMPORTED");
+        assertThat(uploadJobStatus(workspaceId, duplicateJobId)).isEqualTo("IMPORTED");
+        assertThat(uploadJobStatus(workspaceId, newJobId)).isEqualTo("IMPORTED");
+        assertThat(uploadJobStatus(workspaceId, appendJobId)).isEqualTo("IMPORTED");
+        assertThat(uploadJobStatus(workspaceId, pendingJobId)).isEqualTo("IMPORTED");
+        assertThat(uploadJobStatus(workspaceId, skipJobId)).isEqualTo("CANCELLED");
+        assertThat(countRows("asset", workspaceId)).isEqualTo(3);
+        assertThat(countRows("asset_version", workspaceId)).isEqualTo(3);
+
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions", workspaceId, existingAssetId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].content.title").value("已有手册"))
+                .andExpect(jsonPath("$.data.items[0].content.typeCode").value("guide"))
+                .andExpect(jsonPath("$.data.items[0].content.tags[0]").value("topic.c"))
+                .andExpect(jsonPath("$.data.items[0].content.sourceLicense.sourceName")
+                        .value("自制"))
+                .andExpect(jsonPath("$.data.items[0].content.sourceLicense.reference")
+                        .value("LIC-001"))
+                .andExpect(jsonPath("$.data.items[0].status").value("DRAFT"));
+        MvcResult createdVersions = mockMvc.perform(
+                        get("/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions", workspaceId, createdAssetId)
+                                .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].status").value("DRAFT"))
+                .andReturn();
+        String createdTags = objectMapper
+                .readTree(createdVersions.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data")
+                .path("items")
+                .get(0)
+                .path("content")
+                .path("tags")
+                .toString();
+        assertThat(createdTags).contains("topic.a", "topic.b");
+
+        MvcResult repeated = mockMvc.perform(post(confirmUrl)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(confirmBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.createdCount").value(1))
+                .andExpect(jsonPath("$.data.failedCount").value(1))
+                .andReturn();
+        JsonNode repeatedRows = objectMapper
+                .readTree(repeated.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data")
+                .path("rows");
+        assertThat(importRow(repeatedRows, 2).path("resultAssetId").asText()).isEqualTo(createdAssetId);
+        assertThat(countRows("asset", workspaceId)).isEqualTo(3);
+        assertThat(countRows("asset_version", workspaceId)).isEqualTo(3);
+        mockMvc.perform(post(confirmUrl)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("decisions", List.of(Map.of("rowNo", 6, "action", "CREATE_ASSET"))))))
+                .andExpect(status().isConflict());
+
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/import-jobs", workspaceId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(importJobId))
+                .andExpect(jsonPath("$.data.items[0].status").value("CONFIRMED"));
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-batches", workspaceId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(batchId));
+    }
+
+    private JsonNode importRow(JsonNode rows, int rowNo) {
+        for (JsonNode row : rows) {
+            if (row.path("rowNo").asInt() == rowNo) {
+                return row;
+            }
+        }
+        throw new AssertionError("导入结果缺少行号 " + rowNo);
+    }
+
+    private String uploadJobStatus(String workspaceId, String jobId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT status FROM upload_job WHERE workspace_id = ? AND id = ?",
+                String.class,
+                UUID.fromString(workspaceId),
+                UUID.fromString(jobId));
+    }
+
+    private int countRows(String table, String workspaceId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM " + table + " WHERE workspace_id = ?",
+                Integer.class,
+                UUID.fromString(workspaceId));
+        return count == null ? 0 : count;
+    }
+
     private JsonNode currentMembership(String token, String workspaceId) throws Exception {
         MvcResult result = mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/members/me", workspaceId)
                         .header("satoken", token))

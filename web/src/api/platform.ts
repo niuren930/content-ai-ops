@@ -43,6 +43,10 @@ import type {
   UploadJobStatus,
   UploadBatch,
   UploadConfirmAction,
+  ImportJobSummary,
+  ImportJobDetail,
+  ImportJobStatus,
+  ImportAction,
 } from '../types/api'
 import type { ApiClient } from './client'
 
@@ -135,6 +139,14 @@ export interface UploadJobConfirmPayload {
   title?: string
   previousVersionId?: string
   content?: VersionContent
+}
+
+/** 导入单行确认选择：未提交的行按预览建议执行。 */
+export interface ImportRowDecisionPayload {
+  rowNo: number
+  action: ImportAction
+  assetId?: string
+  previousVersionId?: string
 }
 
 /** 人工渠道回执。 */
@@ -617,6 +629,54 @@ export class PlatformApi {
   cancelUploadJob(workspaceId: string, jobId: string) {
     return this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${jobId}/cancel`, {
       method: 'POST',
+    })
+  }
+
+  /** 分页查询上传批次，用于上传队列筛选和 CSV 导入选择目标批次。 */
+  listUploadBatches(workspaceId: string, page = 0, size = 20) {
+    return this.client.request<PageResult<UploadBatch>>(
+      `/workspaces/${workspaceId}/upload-batches?page=${page}&size=${size}`,
+    )
+  }
+
+  /** 上传 UTF-8 CSV 并生成逐行导入预览；可选字段映射为目标字段到 CSV 列名的对象。 */
+  createImportJob(workspaceId: string, batchId: string, file: File, mapping?: Record<string, string>) {
+    const form = new FormData()
+    form.append('file', file)
+    let query = `?batchId=${encodeURIComponent(batchId)}`
+    if (mapping && Object.keys(mapping).length > 0) {
+      query += `&mapping=${encodeURIComponent(JSON.stringify(mapping))}`
+    }
+    return this.client.request<ImportJobDetail>(`/workspaces/${workspaceId}/import-jobs${query}`, {
+      method: 'POST',
+      body: form,
+    })
+  }
+
+  /** 分页查询导入任务摘要，支持批次与状态筛选。 */
+  listImportJobs(
+    workspaceId: string,
+    filters: { batchId?: string; status?: ImportJobStatus | ''; page?: number; size?: number } = {},
+  ) {
+    const page = filters.page ?? 0
+    const size = filters.size ?? 20
+    const batch = filters.batchId ? `&batchId=${encodeURIComponent(filters.batchId)}` : ''
+    const status = filters.status ? `&status=${filters.status}` : ''
+    return this.client.request<PageResult<ImportJobSummary>>(
+      `/workspaces/${workspaceId}/import-jobs?page=${page}&size=${size}${batch}${status}`,
+    )
+  }
+
+  /** 查询导入任务详情与逐行预览/结果。 */
+  getImportJob(workspaceId: string, importJobId: string) {
+    return this.client.request<ImportJobDetail>(`/workspaces/${workspaceId}/import-jobs/${importJobId}`)
+  }
+
+  /** 确认导入任务：未提交逐行选择时按预览建议执行，同一选择重复确认保持幂等。 */
+  confirmImportJob(workspaceId: string, importJobId: string, payload?: { decisions?: ImportRowDecisionPayload[] }) {
+    return this.client.request<ImportJobDetail>(`/workspaces/${workspaceId}/import-jobs/${importJobId}/confirm`, {
+      method: 'POST',
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
     })
   }
 }

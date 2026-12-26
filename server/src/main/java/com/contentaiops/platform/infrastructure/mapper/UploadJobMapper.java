@@ -126,6 +126,42 @@ public interface UploadJobMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 查询指定批次内的上传任务，按创建时间升序排列。 */
+    @Select(
+            """
+            <script>
+            SELECT
+            """
+                    + JOB_COLUMNS
+                    + """
+            FROM upload_job
+            WHERE workspace_id = #{workspaceId}
+              AND batch_id = #{batchId}
+              <if test="createdBy != null">AND created_by = #{createdBy}</if>
+            ORDER BY created_at ASC, id ASC
+            </script>
+            """)
+    List<UploadJobRow> listJobsByBatch(
+            @Param("workspaceId") UUID workspaceId, @Param("batchId") UUID batchId, @Param("createdBy") UUID createdBy);
+
+    /** 按创建时间倒序分页查询上传批次。 */
+    @Select(
+            """
+            <script>
+            SELECT id, workspace_id, created_by, created_at
+            FROM upload_batch
+            WHERE workspace_id = #{workspaceId}
+              <if test="createdBy != null">AND created_by = #{createdBy}</if>
+            ORDER BY created_at DESC, id DESC
+            LIMIT #{limit} OFFSET #{offset}
+            </script>
+            """)
+    List<UploadBatchRow> listBatches(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("createdBy") UUID createdBy,
+            @Param("offset") long offset,
+            @Param("limit") int limit);
+
     /** 查询重复候选文件已关联的未撤回资产摘要。 */
     @Select(
             """

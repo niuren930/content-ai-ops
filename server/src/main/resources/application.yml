@@ -46,6 +46,10 @@ content-ai-ops:
     allowed-extensions: ${CONTENT_AI_OPS_UPLOAD_ALLOWED_EXTENSIONS:pdf,docx,xlsx,pptx,txt,md,csv,png,jpg,jpeg,mp4,mp3}
     # 单个工作空间已存文件总大小配额，支持 MB/GB 单位，默认 10GB；超限任务进入 FAILED 并返回限制值。
     workspace-quota: ${CONTENT_AI_OPS_UPLOAD_WORKSPACE_QUOTA:10GB}
+  # CSV 批量导入策略：仅接受 UTF-8 CSV，file_key 只匹配指定上传批次内的文件。
+  import:
+    # 单次导入允许的最大数据行数（不含表头与空白行），超过时拒绝整份 CSV，取值范围为正整数，默认 1000。
+    max-rows: ${CONTENT_AI_OPS_IMPORT_MAX_ROWS:1000}
   processing:
     # 是否启动进程内 Outbox 中继和文件处理调度器，默认 true；关闭后任务保留待处理。
     scheduling-enabled: ${CONTENT_AI_OPS_PROCESSING_ENABLED:true}

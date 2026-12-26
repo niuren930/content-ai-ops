@@ -1,6 +1,7 @@
 package com.contentaiops.platform.infrastructure.config;
 
 import com.contentaiops.platform.application.file.FileUploadPolicy;
+import com.contentaiops.platform.application.importing.ImportPolicy;
 import com.contentaiops.platform.application.port.out.file.FileStorage;
 import com.contentaiops.platform.application.upload.UploadPolicy;
 import com.contentaiops.platform.infrastructure.storage.LocalFileStorage;
@@ -34,6 +35,12 @@ public class FileStorageConfiguration {
                 .filter(value -> !value.isEmpty())
                 .collect(Collectors.toSet());
         return new UploadPolicy(extensions, workspaceQuota.toBytes());
+    }
+
+    /** 创建 CSV 导入策略，最大数据行数来自运行配置。 */
+    @Bean
+    public ImportPolicy importPolicy(@Value("${content-ai-ops.import.max-rows:1000}") int maxRows) {
+        return new ImportPolicy(maxRows);
     }
 
     /** 创建本地文件系统存储，根目录来自运行配置。 */

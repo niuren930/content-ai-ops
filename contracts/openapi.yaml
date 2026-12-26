@@ -1933,6 +1933,26 @@ paths:
   /api/v1/workspaces/{workspaceId}/upload-batches:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "分页查询上传批次"
+      description: "需要 FILE_WRITE 权限。按创建时间倒序返回当前用户可见的上传批次，用于上传队列筛选和 CSV 批量导入选择目标批次；受派范围成员只能看到本人创建的批次。批次本身不包含文件，也不代表资产或版本。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: listUploadBatches
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "上传批次分页结果"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseUploadBatchPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
     post:
       summary: "创建上传批次"
       description: "需要 FILE_WRITE 权限。创建一个空上传批次，用于把多个连续上传的文件归入同一队列分组；批次本身不包含文件，也不会创建资产或版本。"
@@ -2094,6 +2114,133 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/import-jobs:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "分页查询导入任务"
+      description: "需要 FILE_WRITE 权限。按创建时间倒序返回 CSV 导入任务摘要，支持按上传批次与状态筛选；受派范围成员只能看到本人创建的导入任务。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: listImportJobs
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: batchId
+          in: query
+          required: false
+          description: "按关联上传批次标识筛选（UUID），不传时返回全部批次。"
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          required: false
+          description: "按导入任务状态筛选，不传时返回全部状态。"
+          schema: { $ref: '#/components/schemas/ImportJobStatus' }
+      responses:
+        '200':
+          description: "导入任务分页结果"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseImportJobPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: "上传 UTF-8 CSV 并生成导入预览"
+      description: "需要 FILE_WRITE 权限。使用 multipart/form-data 的 file 字段提交 UTF-8 CSV，必须通过 batchId 指定上传批次；file_key 只能匹配该批次内已上传且待确认或已登记的文件名，不能传本地路径或外部地址。服务端重新计算 CSV 大小与 SHA-256，按规范列名或中文别名自动识别表头，也可通过 mapping 指定目标字段到 CSV 列名的 JSON 映射；逐行校验必填字段、类型编码、日期、重复行键、文件匹配与重复候选，并生成新建资产、追加版本、关联重复、待补证据或失败建议。预览不写入资产或版本，返回 201 并保留逐行结果供确认。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: createImportJob
+      parameters:
+        - name: batchId
+          in: query
+          required: true
+          description: "目标上传批次标识（UUID）；CSV 中的 file_key 只匹配该批次内的文件，受派范围成员不能使用他人创建的批次。"
+          schema: { type: string, format: uuid }
+        - name: mapping
+          in: query
+          required: false
+          description: "可选字段映射 JSON 对象，键为规范目标字段（external_key、title、type_code、file_key、scenario_code、tags、source_label、license_ref、valid_from、valid_to），值为 CSV 实际表头列名；省略时按规范列名与中文别名自动识别。"
+          schema: { type: string }
+      requestBody:
+        description: "CSV 导入表单，file 为 UTF-8 编码的 .csv 文件。"
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              description: "CSV 导入表单，file 为待解析的 UTF-8 CSV 文件。"
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file:
+                  description: "UTF-8 编码的 .csv 文件；受单文件大小上限与导入行数上限约束，扩展名必须为 .csv。"
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: "已创建导入任务并生成逐行预览"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseImportJobDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/import-jobs/{importJobId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/ImportJobPathId'
+    get:
+      summary: "查询导入任务详情"
+      description: "需要 FILE_WRITE 权限。返回导入任务摘要与按原始物理行号升序排列的逐行记录，包含匹配文件、缺失字段与证据、重复候选、建议结果、计划写入对象以及确认后的结果对象；受派范围成员只能读取本人创建的导入任务。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: getImportJob
+      responses:
+        '200':
+          description: "导入任务详情与逐行结果"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseImportJobDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/import-jobs/{importJobId}/confirm:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/ImportJobPathId'
+    post:
+      summary: "确认 CSV 导入任务"
+      description: "需要 FILE_WRITE 权限；存在新建资产、关联资产或追加版本的行动作时还需 ASSET_WRITE 权限与对象范围。未提交逐行选择的行按预览建议执行：CREATE_ASSET 新建草稿资产并创建仅含当前文件的草稿版本，APPEND_VERSION 向目标草稿资产追加草稿版本，LINK_EXISTING 将文件关联到目标草稿资产，SKIP 跳过并取消待确认上传任务。缺少来源或许可证据的行仍可写入草稿但结果记为 PENDING_EVIDENCE，不得对外发布；源文件缺失、校验失败或目标资产不可用的行单独记录 FAILED，不阻断其他行。确认后逐行结果与汇总对账，新建、追加、关联、跳过、待补证据和失败数之和等于输入行数；同一选择重复确认返回首次结果，选择不一致或已被其他选择确认时返回 409。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: confirmImportJob
+      requestBody:
+        description: "可选逐行确认选择；省略请求体或 decisions 时所有行按预览建议执行。"
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ImportJobConfirmRequest' }
+      responses:
+        '200':
+          description: "导入任务已确认；同一选择重复确认返回首次逐行结果"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseImportJobDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
     SaToken:
@@ -2159,6 +2306,12 @@ components:
     UploadJobPathId:
       description: "上传任务标识（UUID），须属于路径指定的工作空间且在当前用户的可见范围内。"
       name: jobId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ImportJobPathId:
+      description: "CSV 导入任务标识（UUID），须属于路径指定的工作空间且在当前用户的可见范围内。"
+      name: importJobId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -4327,6 +4480,19 @@ components:
         id: { type: string, format: uuid, description: "上传批次标识（UUID）。" }
         createdBy: { type: string, format: uuid, description: "创建批次的用户标识（UUID）。" }
         createdAt: { type: string, format: date-time, description: "批次创建时间，采用带时区的 ISO 8601 格式。" }
+    UploadBatchPage:
+      title: "上传批次分页"
+      description: "上传批次分页结果，按创建时间倒序排列。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items:
+          description: "当前页的上传批次列表。"
+          type: array
+          items: { $ref: '#/components/schemas/UploadBatch' }
+        page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+        size: { type: integer, minimum: 1, maximum: 100, description: "请求的每页条数，范围 1 至 100。" }
+        hasMore: { type: boolean, description: "是否仍有下一页，可据此继续分页。" }
     UploadDuplicateAsset:
       title: "重复候选资产"
       description: "同空间同摘要重复候选文件已关联的资产摘要，仅用于提示用户选择关联或追加版本，不自动合并或删除文件。"
@@ -4401,6 +4567,15 @@ components:
           required: [data]
           properties:
             data: { $ref: '#/components/schemas/UploadBatch', description: "接口返回的上传批次。" }
+    ApiResponseUploadBatchPage:
+      title: "上传批次分页响应"
+      description: "统一响应信封，data 为上传批次分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/UploadBatchPage', description: "接口返回的上传批次分页。" }
     ApiResponseUploadJob:
       title: "上传任务响应"
       description: "统一响应信封，data 为上传任务详情。"
@@ -4419,3 +4594,193 @@ components:
           required: [data]
           properties:
             data: { $ref: '#/components/schemas/UploadJobPage', description: "接口返回的上传任务分页。" }
+    ImportJobStatus:
+      title: "导入任务状态"
+      description: "CSV 导入任务状态枚举：PREVIEW 预览待确认、CONFIRMED 已确认并锁定逐行结果与对账汇总。"
+      type: string
+      enum: [PREVIEW, CONFIRMED]
+    ImportAction:
+      title: "导入行写入动作"
+      description: "导入行可选择的写入动作：CREATE_ASSET 新建草稿资产、APPEND_VERSION 向目标草稿资产追加版本、LINK_EXISTING 关联已有草稿资产、SKIP 跳过不写入。"
+      type: string
+      enum: [CREATE_ASSET, APPEND_VERSION, LINK_EXISTING, SKIP]
+    ImportSuggestion:
+      title: "导入行预览建议结果"
+      description: "导入行预览建议结果：CREATE_ASSET 新建资产、APPEND_VERSION 追加版本、LINK_EXISTING 关联重复、PENDING_EVIDENCE 已匹配文件但来源或许可证据不完整、FAILED 校验或匹配失败。"
+      type: string
+      enum: [CREATE_ASSET, APPEND_VERSION, LINK_EXISTING, PENDING_EVIDENCE, FAILED]
+    ImportRowResult:
+      title: "导入行确认结果状态"
+      description: "导入行确认结果状态：PENDING 未确认、CREATED 已新建草稿资产、APPENDED 已追加草稿版本、LINKED 已关联资产、SKIPPED 已跳过、PENDING_EVIDENCE 已写入草稿但待补证据、FAILED 失败；各状态数量之和等于输入行数。"
+      type: string
+      enum: [PENDING, CREATED, APPENDED, LINKED, SKIPPED, PENDING_EVIDENCE, FAILED]
+    ImportDuplicateCandidate:
+      title: "导入重复候选资产"
+      description: "导入预览中的重复候选资产：按同摘要或同名异文提示人工对比，不自动合并或覆盖。"
+      type: object
+      required: [assetId, title, status, reason]
+      properties:
+        assetId: { type: string, format: uuid, description: "候选资产标识（UUID）。" }
+        title: { type: string, description: "候选资产标题。" }
+        status: { type: string, enum: [DRAFT, PUBLISHED, WITHDRAWN], description: "候选资产状态：DRAFT 草稿、PUBLISHED 已发布、WITHDRAWN 已撤回；查询结果不包含已撤回资产。" }
+        reason: { type: string, enum: [DUPLICATE_CONTENT, SAME_TITLE], description: "候选原因：DUPLICATE_CONTENT 文件摘要相同且已关联该资产、SAME_TITLE 标题相同但文件摘要不同。" }
+    ImportJobSummary:
+      title: "导入任务摘要"
+      description: "CSV 导入任务摘要：包含源文件摘要、表头与字段映射、状态、确认对账计数和确认人信息；预览状态下确认计数全为 0。"
+      type: object
+      required: [id, batchId, status, originalName, sourceSizeBytes, sourceSha256, headers, mapping, totalRows, createdCount, appendedCount, linkedCount, skippedCount, pendingEvidenceCount, failedCount, createdBy, createdAt, updatedAt, lockVersion]
+      properties:
+        id: { type: string, format: uuid, description: "导入任务标识（UUID）。" }
+        batchId: { type: string, format: uuid, description: "关联的上传批次标识（UUID），CSV 的 file_key 只能匹配该批次内的文件。" }
+        status: { $ref: '#/components/schemas/ImportJobStatus', description: "当前导入任务状态。" }
+        originalName: { type: string, maxLength: 512, description: "上传的 CSV 原始文件名（去除路径与控制字符）。" }
+        sourceSizeBytes: { type: integer, format: int64, minimum: 1, description: "CSV 源文件字节数。" }
+        sourceSha256: { type: string, pattern: '^[0-9a-f]{64}$', description: "CSV 源文件 SHA-256 摘要（64 位小写十六进制）。" }
+        headers:
+          description: "CSV 原始表头列名数组。"
+          type: array
+          items: { type: string, description: "CSV 表头列名。" }
+        mapping:
+          description: "目标字段到 CSV 列名的映射对象，键为规范目标字段名、值为实际表头列名。"
+          type: object
+          additionalProperties: { type: string, description: "映射到的 CSV 表头列名。" }
+        totalRows: { type: integer, minimum: 1, description: "CSV 数据行总数（不含表头与空白行）。" }
+        createdCount: { type: integer, minimum: 0, description: "确认结果：新建草稿资产与草稿版本的行数。" }
+        appendedCount: { type: integer, minimum: 0, description: "确认结果：向已有草稿资产追加草稿版本的行数。" }
+        linkedCount: { type: integer, minimum: 0, description: "确认结果：关联已有草稿资产的行数（含重复内容关联）。" }
+        skippedCount: { type: integer, minimum: 0, description: "确认结果：用户选择跳过的行数。" }
+        pendingEvidenceCount: { type: integer, minimum: 0, description: "确认结果：已写入草稿但缺少来源或许可证据的行数。" }
+        failedCount: { type: integer, minimum: 0, description: "确认结果：校验或执行失败的行数。" }
+        createdBy: { type: string, format: uuid, description: "创建导入任务并执行预览的用户标识（UUID）。" }
+        createdAt: { type: string, format: date-time, description: "导入任务创建时间，采用带时区的 ISO 8601 格式。" }
+        confirmedBy: { type: [string, 'null'], format: uuid, description: "确认导入的用户标识（UUID）；未确认时为空。" }
+        confirmedAt: { type: [string, 'null'], format: date-time, description: "确认时间，采用带时区的 ISO 8601 格式；未确认时为空。" }
+        updatedAt: { type: string, format: date-time, description: "导入任务最近更新时间，采用带时区的 ISO 8601 格式。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "乐观锁版本号，用于并发确认控制。" }
+    ImportRow:
+      title: "导入行"
+      description: "CSV 导入行：保留原始物理行号、原始列值、解析后的字段、匹配文件、缺失项、重复候选、预览建议、计划写入对象与确认结果对象。"
+      type: object
+      required: [id, rowNo, externalKey, rawData, title, typeCode, fileKey, scenarioCode, tags, sourceLabel, licenseRef, validFrom, validTo, fileMatched, matchedFileName, duplicateCandidates, missingFields, missingEvidence, validationCode, validationMessage, suggestedResult, plannedWrites, resultStatus, resultCode, resultMessage, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid, description: "导入行标识（UUID）。" }
+        rowNo: { type: integer, minimum: 1, description: "CSV 原始物理行号（从 1 开始，表头通常为第 1 行，带引号换行按实际物理行计算）。" }
+        externalKey: { type: string, description: "外部业务行键（external_key），可为空字符串。" }
+        rawData:
+          description: "原始行数据对象，键为 CSV 原始表头列名、值为对应单元格文本。"
+          type: object
+          additionalProperties: { type: string, description: "该行对应 CSV 单元格的原始文本。" }
+        title: { type: string, description: "解析后的资产或版本标题；缺失时为空字符串。" }
+        typeCode: { type: string, description: "解析后的资料类型编码；缺失时为空字符串。" }
+        fileKey: { type: string, description: "解析后的文件键，仅匹配本次上传批次内的文件名；缺失时为空字符串。" }
+        scenarioCode: { type: string, description: "解析后的使用场景编码，可为空字符串。" }
+        tags:
+          description: "解析后的标签数组，按分号、竖线或逗号分隔并去重。"
+          type: array
+          items: { type: string, description: "单个标签文本。" }
+        sourceLabel: { type: string, description: "来源标签文本（source_label），写入版本来源许可声明的来源名称。" }
+        licenseRef: { type: string, description: "许可引用编号或出处（license_ref），写入版本来源许可声明的引用字段。" }
+        validFrom: { type: string, description: "CSV 中原始有效期开始日期文本（yyyy-MM-dd）。" }
+        validTo: { type: string, description: "CSV 中原始有效期结束日期文本（yyyy-MM-dd）。" }
+        validFromAt: { type: [string, 'null'], format: date-time, description: "按工作空间时区解析后的许可生效时间（UTC），无效或未填写时为空。" }
+        validUntilAt: { type: [string, 'null'], format: date-time, description: "按工作空间时区解析后的许可结束上限（UTC）；结束日包含当天，取次日零点，无效或未填写时为空。" }
+        fileMatched: { type: boolean, description: "是否同时匹配到本批次的上传任务与文件对象。" }
+        uploadJobId: { type: [string, 'null'], format: uuid, description: "匹配到的上传任务标识（UUID）；未匹配时为空。" }
+        fileId: { type: [string, 'null'], format: uuid, description: "匹配到的文件对象标识（UUID）；未匹配时为空。" }
+        matchedFileName: { type: string, description: "匹配到的上传任务规范化文件名快照；未匹配时为空字符串。" }
+        duplicateCandidates:
+          description: "重复候选资产列表：同摘要重复排在前面，其次为同名异文。"
+          type: array
+          items: { $ref: '#/components/schemas/ImportDuplicateCandidate' }
+        missingFields:
+          description: "缺少的必填字段名列表，如 title、type_code、file_key。"
+          type: array
+          items: { type: string, description: "缺失的规范字段名。" }
+        missingEvidence:
+          description: "缺少的来源或许可证据字段名列表，如 source_label、license_ref、valid_from、valid_to。"
+          type: array
+          items: { type: string, description: "缺失的证据字段名。" }
+        validationCode: { type: string, description: "预览校验失败原因代码，如 MISSING_FIELD、INVALID_FIELD、INVALID_DATE、INVALID_FILE_KEY、DUPLICATE_EXTERNAL_KEY、DUPLICATE_FILE_KEY、FILE_NOT_FOUND、AMBIGUOUS_FILE_KEY、FILE_QUARANTINED、FILE_BLOCKED；通过时为空字符串。" }
+        validationMessage: { type: string, description: "预览校验失败的中文说明；通过时为空字符串。" }
+        suggestedAction: { type: [string, 'null'], enum: [CREATE_ASSET, APPEND_VERSION, LINK_EXISTING, SKIP], description: "预览建议的写入动作；校验失败时为空。" }
+        suggestedResult: { $ref: '#/components/schemas/ImportSuggestion', description: "预览建议结果，含待补证据或失败。" }
+        suggestedAssetId: { type: [string, 'null'], format: uuid, description: "预览建议的目标草稿资产标识（UUID）；同摘要或同名草稿候选存在时非空。" }
+        plannedWrites:
+          description: "确认后计划写入或已经写入的对象类型列表：ASSET 资产、ASSET_VERSION 资产版本、FILE_LINK 文件关联；失败、跳过或无写入时为空数组。"
+          type: array
+          items: { type: string, enum: [ASSET, ASSET_VERSION, FILE_LINK], description: "计划写入的对象类型编码。" }
+        chosenAction: { type: [string, 'null'], enum: [CREATE_ASSET, APPEND_VERSION, LINK_EXISTING, SKIP], description: "确认时实际采用的动作；未确认或预览校验失败且未指定动作时为空。" }
+        targetAssetId: { type: [string, 'null'], format: uuid, description: "确认时采用的目标资产标识（UUID），用于重复确认一致性校验。" }
+        previousVersionId: { type: [string, 'null'], format: uuid, description: "确认追加版本时指定的前序版本标识（UUID）；未指定时为空。" }
+        resultStatus: { $ref: '#/components/schemas/ImportRowResult', description: "当前确认结果状态；预览阶段为 PENDING。" }
+        resultCode: { type: string, description: "确认结果代码，如 CREATED、APPENDED、LINKED、SKIPPED、PENDING_EVIDENCE 或失败原因代码（FILE_NOT_FOUND、FILE_NOT_READY、FILE_BLOCKED、FILE_SCAN_FAILED、ASSET_REQUIRED、ASSET_NOT_FOUND、ASSET_NOT_DRAFT、PREVIOUS_VERSION_NOT_FOUND、ATTACHMENT_FORBIDDEN、ROW_INVALID）；未确认时为空字符串。" }
+        resultMessage: { type: string, description: "面向用户的确认结果说明或失败原因；未确认时为空字符串。" }
+        resultAssetId: { type: [string, 'null'], format: uuid, description: "确认后创建或关联的资产标识（UUID）；未写入或失败时为空。" }
+        resultVersionId: { type: [string, 'null'], format: uuid, description: "确认后创建的草稿版本标识（UUID）；未创建版本或失败时为空。" }
+        resultFileId: { type: [string, 'null'], format: uuid, description: "确认登记引用的文件对象标识（UUID）；未写入或失败时为空。" }
+        createdAt: { type: string, format: date-time, description: "导入行创建时间，采用带时区的 ISO 8601 格式。" }
+        updatedAt: { type: string, format: date-time, description: "导入行最近更新时间，采用带时区的 ISO 8601 格式。" }
+    ImportJobDetail:
+      title: "导入任务详情"
+      description: "CSV 导入任务详情：任务摘要与按原始行号升序排列的逐行预览/确认结果。"
+      allOf:
+        - $ref: '#/components/schemas/ImportJobSummary'
+        - type: object
+          required: [rows]
+          properties:
+            rows:
+              description: "按原始行号升序排列的导入行列表。"
+              type: array
+              items: { $ref: '#/components/schemas/ImportRow' }
+    ImportJobPage:
+      title: "导入任务分页"
+      description: "CSV 导入任务分页结果，按创建时间倒序排列。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items:
+          description: "当前页的导入任务摘要列表。"
+          type: array
+          items: { $ref: '#/components/schemas/ImportJobSummary' }
+        page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+        size: { type: integer, minimum: 1, maximum: 100, description: "请求的每页条数，范围 1 至 100。" }
+        hasMore: { type: boolean, description: "是否仍有下一页，可据此继续分页。" }
+    ImportRowDecision:
+      title: "导入行确认选择"
+      description: "单行确认选择：指定采用的动作及关联或追加版本的目标资产；未提交选择的行沿用预览建议。"
+      type: object
+      additionalProperties: false
+      required: [rowNo, action]
+      properties:
+        rowNo: { type: integer, minimum: 1, description: "CSV 原始物理行号，必须存在于该导入任务。" }
+        action: { $ref: '#/components/schemas/ImportAction', description: "该行采用的写入动作或跳过。" }
+        assetId: { type: [string, 'null'], format: uuid, description: "LINK_EXISTING 或 APPEND_VERSION 时的目标草稿资产标识（UUID）；省略时使用预览建议目标。" }
+        previousVersionId: { type: [string, 'null'], format: uuid, description: "APPEND_VERSION 时的前序版本标识（UUID），首稿可省略；其他动作不得填写。" }
+    ImportJobConfirmRequest:
+      title: "确认导入任务请求"
+      description: "确认 CSV 导入任务的可选逐行选择；省略请求体或 decisions 时所有行按预览建议动作执行，同一选择重复确认保持幂等。"
+      type: object
+      additionalProperties: false
+      properties:
+        decisions:
+          description: "逐行确认选择数组；为空时按预览建议执行，同一行不能重复提交且行号必须存在。"
+          type: array
+          items: { $ref: '#/components/schemas/ImportRowDecision' }
+    ApiResponseImportJobPage:
+      title: "导入任务分页响应"
+      description: "统一响应信封，data 为导入任务分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ImportJobPage', description: "接口返回的导入任务分页。" }
+    ApiResponseImportJobDetail:
+      title: "导入任务详情响应"
+      description: "统一响应信封，data 为导入任务详情与逐行结果。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ImportJobDetail', description: "接口返回的导入任务详情。" }

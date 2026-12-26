@@ -652,6 +652,106 @@ export interface UploadJob {
   lockVersion: number
 }
 
+/** 导入任务状态：PREVIEW 预览待确认、CONFIRMED 已确认并锁定结果。 */
+export type ImportJobStatus = 'PREVIEW' | 'CONFIRMED'
+
+/** 导入行可选择的写入动作。 */
+export type ImportAction = 'CREATE_ASSET' | 'APPEND_VERSION' | 'LINK_EXISTING' | 'SKIP'
+
+/** 导入行预览建议结果。 */
+export type ImportSuggestion = 'CREATE_ASSET' | 'APPEND_VERSION' | 'LINK_EXISTING' | 'PENDING_EVIDENCE' | 'FAILED'
+
+/** 导入行确认结果状态；各状态数量之和等于输入行数。 */
+export type ImportRowResult =
+  | 'PENDING'
+  | 'CREATED'
+  | 'APPENDED'
+  | 'LINKED'
+  | 'SKIPPED'
+  | 'PENDING_EVIDENCE'
+  | 'FAILED'
+
+/** 导入预览中的重复候选资产。 */
+export interface ImportDuplicateCandidate {
+  assetId: string
+  title: string
+  status: Asset['status']
+  reason: 'DUPLICATE_CONTENT' | 'SAME_TITLE'
+}
+
+/** CSV 导入任务摘要。 */
+export interface ImportJobSummary {
+  id: string
+  batchId: string
+  status: ImportJobStatus
+  originalName: string
+  sourceSizeBytes: number
+  sourceSha256: string
+  headers: string[]
+  mapping: Record<string, string>
+  totalRows: number
+  createdCount: number
+  appendedCount: number
+  linkedCount: number
+  skippedCount: number
+  pendingEvidenceCount: number
+  failedCount: number
+  createdBy: string
+  createdAt: string
+  confirmedBy?: string | null
+  confirmedAt?: string | null
+  updatedAt: string
+  lockVersion: number
+}
+
+/** 单行导入记录：原始数据、文件匹配、缺失项、建议与确认结果。 */
+export interface ImportRow {
+  id: string
+  rowNo: number
+  externalKey: string
+  rawData: Record<string, string>
+  title: string
+  typeCode: string
+  fileKey: string
+  scenarioCode: string
+  tags: string[]
+  sourceLabel: string
+  licenseRef: string
+  validFrom: string
+  validTo: string
+  validFromAt?: string | null
+  validUntilAt?: string | null
+  fileMatched: boolean
+  uploadJobId?: string | null
+  fileId?: string | null
+  matchedFileName: string
+  duplicateCandidates: ImportDuplicateCandidate[]
+  missingFields: string[]
+  missingEvidence: string[]
+  validationCode: string
+  validationMessage: string
+  suggestedAction?: ImportAction | null
+  suggestedResult: ImportSuggestion
+  suggestedAssetId?: string | null
+  plannedWrites: string[]
+  chosenAction?: ImportAction | null
+  targetAssetId?: string | null
+  previousVersionId?: string | null
+  resultStatus: ImportRowResult
+  resultCode: string
+  resultMessage: string
+  resultAssetId?: string | null
+  resultVersionId?: string | null
+  resultFileId?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/** CSV 导入任务详情：任务摘要与逐行结果。 */
+export interface ImportJobDetail extends ImportJobSummary {
+  rows: ImportRow[]
+}
+
 /** 审计事件记录。 */
 export interface AuditEvent {
   id: string

@@ -55,6 +55,20 @@ public class UploadController {
                 uploads.createBatch(workspaceId, currentUser.requireId(), RequestMetadataFactory.current())));
     }
 
+    /** 分页查询上传批次，用于上传队列筛选和 CSV 导入选择目标批次。 */
+    @GetMapping("/upload-batches")
+    public ApiResponse<PageResponse<UploadBatchResponse>> listBatches(
+            @PathVariable UUID workspaceId,
+            @RequestParam(defaultValue = "0") @Min(value = 0, message = ErrorMessages.PAGE_CANNOT_BE_NEGATIVE) int page,
+            @RequestParam(defaultValue = "20")
+                    @Min(value = 1, message = ErrorMessages.SIZE_TOO_SMALL)
+                    @Max(value = 100, message = ErrorMessages.SIZE_TOO_LARGE)
+                    int size) {
+        var result = uploads.listBatches(
+                workspaceId, new PageRequest(page, size), currentUser.requireId(), RequestMetadataFactory.current());
+        return ApiResponse.success(PageResponse.from(result, UploadBatchResponse::from));
+    }
+
     /** 上传单个文件并返回带预检结果的上传任务；预检失败也以 201 返回失败任务。 */
     @PostMapping(path = "/upload-jobs", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
