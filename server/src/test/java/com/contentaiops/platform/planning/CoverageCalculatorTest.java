@@ -1,0 +1,190 @@
+package com.contentaiops.platform.planning;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.contentaiops.platform.domain.asset.*;
+import com.contentaiops.platform.domain.planning.*;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+
+class CoverageCalculatorTest {
+    private static final UUID WORKSPACE = UUID.randomUUID();
+    private static final UUID ACTOR = UUID.randomUUID();
+    private static final OffsetDateTime NOW = OffsetDateTime.of(2026, 12, 1, 8, 0, 0, 0, ZoneOffset.UTC);
+    private static final OffsetDateTime USE_FROM = NOW.plusDays(10);
+    private static final OffsetDateTime USE_UNTIL = NOW.plusDays(20);
+
+    @Test
+    void capsEligibleCountDeduplicatesContentAndExplainsExclusions() {
+        PreparationPlan plan = plan();
+        RequirementSnapshot guide = requirement("guide", "guide", 2, true);
+        RequirementSnapshot optional = requirement("poster", "poster", 1, false);
+        String sharedDigest = "same-content";
+        List<CoverageCandidate> candidates = List.of(
+                candidate("guide-a", "guide", sharedDigest, NOW.plusHours(1), true, LicenseStatus.VERIFIED),
+                candidate("guide-b", "guide", "guide-b-digest", NOW.plusHours(2), true, LicenseStatus.VERIFIED),
+                candidate("guide-copy", "guide", sharedDigest, NOW.plusHours(3), true, LicenseStatus.VERIFIED),
+                candidate("poster-a", "poster", "poster-digest", NOW.plusHours(4), true, LicenseStatus.VERIFIED));
+
+        CoverageCalculation result = CoverageCalculator.calculate(plan, List.of(guide, optional), candidates);
+
+        CoverageLine guideLine = line(result, "guide");
+        assertEquals(2, guideLine.eligibleQuantity());
+        assertEquals(2, guideLine.readyQuantity());
+        assertEquals(0, guideLine.missingQuantity());
+        assertTrue(guideLine.exclusions().stream().anyMatch(item -> item.reason() == CoverageReason.DUPLICATE_CONTENT));
+        CoverageLine posterLine = line(result, "poster");
+        assertEquals(1, posterLine.eligibleQuantity());
+        assertEquals(1, result.summary().requiredRequirementCount());
+        assertEquals(2, result.summary().requiredQuantity());
+        assertEquals(0, result.summary().missingQuantity());
+        assertTrue(result.summary().fullyCovered());
+    }
+
+    @Test
+    void excludesWrongScopeExpiredLicenseAndNonCurrentVersion() {
+        PreparationPlan plan = plan();
+        RequirementSnapshot guide = requirement("guide", "guide", 1, true);
+        SourceLicense wrongAudience = license("someone-else", USE_FROM.minusDays(1), USE_UNTIL.plusDays(1));
+        SourceLicense expired = license("consultants", USE_FROM.minusDays(1), USE_UNTIL.minusDays(1));
+        CoverageCandidate wrongLicense = candidate(
+                "wrong-license", "guide", "wrong-license-digest", NOW.plusHours(1), true, LicenseStatus.VERIFIED);
+        wrongLicense = withLicense(wrongLicense, wrongAudience);
+        CoverageCandidate expiredCandidate =
+                candidate("expired", "guide", "expired-digest", NOW.plusHours(2), true, LicenseStatus.VERIFIED);
+        expiredCandidate = withLicense(expiredCandidate, expired);
+        CoverageCandidate nonCurrent = candidate(
+                "non-current", "guide", "non-current-digest", NOW.plusHours(3), false, LicenseStatus.VERIFIED);
+
+        CoverageCalculation result =
+                CoverageCalculator.calculate(plan, List.of(guide), List.of(wrongLicense, expiredCandidate, nonCurrent));
+
+        CoverageLine line = line(result, "guide");
+        assertEquals(0, line.eligibleQuantity());
+        assertEquals(1, line.missingQuantity());
+        assertEquals(
+                3, line.exclusions().stream().mapToInt(CoverageExclusion::count).sum());
+        assertTrue(hasReason(line, CoverageReason.LICENSE_SCOPE_MISMATCH));
+        assertTrue(hasReason(line, CoverageReason.LICENSE_PERIOD_MISMATCH));
+        assertTrue(hasReason(line, CoverageReason.VERSION_NOT_CURRENT));
+        assertFalse(result.summary().fullyCovered());
+    }
+
+    private static boolean hasReason(CoverageLine line, CoverageReason reason) {
+        return line.exclusions().stream().anyMatch(item -> item.reason() == reason);
+    }
+
+    private static CoverageLine line(CoverageCalculation calculation, String stableKey) {
+        return calculation.lines().stream()
+                .filter(line -> line.stableKey().equals(stableKey))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private static PreparationPlan plan() {
+        return PreparationPlan.create(
+                WORKSPACE,
+                "期中复习资料准备",
+                "EXTERNAL",
+                "consultants",
+                "LOCAL",
+                "CN",
+                "Asia/Shanghai",
+                USE_FROM,
+                USE_UNTIL,
+                USE_FROM.minusDays(7),
+                ACTOR,
+                UUID.randomUUID(),
+                ACTOR,
+                NOW);
+    }
+
+    private static RequirementSnapshot requirement(String key, String type, int quantity, boolean required) {
+        PlanRequirement requirement = PlanRequirement.create(WORKSPACE, UUID.randomUUID(), key, ACTOR, NOW);
+        RequirementRevision revision = RequirementRevision.create(
+                WORKSPACE,
+                requirement.id(),
+                1,
+                key + " 标题",
+                type,
+                quantity,
+                required,
+                USE_FROM.minusDays(1),
+                List.of("CONTENT_CORRECT", "FORMAT_READABLE"),
+                "首次创建",
+                ACTOR,
+                NOW);
+        return new RequirementSnapshot(requirement, revision);
+    }
+
+    private static CoverageCandidate candidate(
+            String assetName,
+            String type,
+            String digest,
+            OffsetDateTime created,
+            boolean current,
+            LicenseStatus licenseStatus) {
+        VersionContent content = new VersionContent(
+                assetName,
+                type,
+                Set.of(),
+                List.of(UUID.randomUUID()),
+                license("consultants", USE_FROM.minusDays(1), USE_UNTIL.plusDays(1)),
+                List.of("CONTENT_CORRECT", "FORMAT_READABLE"));
+        return new CoverageCandidate(
+                UUID.nameUUIDFromBytes(assetName.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                assetName,
+                AssetStatus.DRAFT,
+                UUID.randomUUID(),
+                current,
+                VersionStatus.PUBLISHED,
+                licenseStatus,
+                content,
+                digest,
+                true,
+                created);
+    }
+
+    private static CoverageCandidate withLicense(CoverageCandidate candidate, SourceLicense license) {
+        VersionContent content = new VersionContent(
+                candidate.content().title(),
+                candidate.content().typeCode(),
+                candidate.content().tags(),
+                candidate.content().fileIds(),
+                license,
+                candidate.content().acceptanceItems());
+        return new CoverageCandidate(
+                candidate.assetId(),
+                candidate.assetTitle(),
+                candidate.assetStatus(),
+                candidate.versionId(),
+                candidate.currentVersion(),
+                candidate.versionStatus(),
+                candidate.licenseStatus(),
+                content,
+                candidate.logicalDigest(),
+                candidate.filesSafe(),
+                candidate.versionCreatedAt());
+    }
+
+    private static SourceLicense license(String audience, OffsetDateTime from, OffsetDateTime until) {
+        return new SourceLicense(
+                "self",
+                "教研组",
+                "运营团队",
+                "自制",
+                NOW,
+                "REF-1",
+                "授权书",
+                Set.of("EXTERNAL"),
+                Set.of(audience),
+                Set.of("LOCAL"),
+                Set.of("CN"),
+                from,
+                until);
+    }
+}

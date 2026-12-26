@@ -2,7 +2,7 @@
 export type AuthMode = 'login' | 'register'
 
 /** 主工作区当前展示的页面标识。 */
-export type PageKey = 'overview' | 'assets' | 'members' | 'audit'
+export type PageKey = 'overview' | 'assets' | 'planning' | 'work-orders' | 'members' | 'audit'
 
 /** 后端统一成功响应外层结构。 */
 export interface ApiResponse<T> {
@@ -93,7 +93,7 @@ export interface AssetFile {
 
 /** 工作空间成员信息。 */
 export type WorkspaceRole = 'OWNER' | 'ADMIN' | 'OPERATOR' | 'PRODUCER' | 'REVIEWER' | 'PUBLISHER' | 'CONSUMER' | 'VIEWER'
-export type WorkspacePermission = 'WORKSPACE_MANAGE_MEMBERS' | 'WORKSPACE_VIEW_AUDIT' | 'ASSET_READ' | 'ASSET_WRITE' | 'ASSET_REVIEW' | 'ASSET_PUBLISH' | 'ASSET_WITHDRAW' | 'FILE_READ' | 'FILE_WRITE'
+export type WorkspacePermission = 'WORKSPACE_MANAGE_MEMBERS' | 'WORKSPACE_VIEW_AUDIT' | 'ASSET_READ' | 'ASSET_WRITE' | 'ASSET_REVIEW' | 'ASSET_PUBLISH' | 'ASSET_WITHDRAW' | 'FILE_READ' | 'FILE_WRITE' | 'PLAN_READ' | 'PLAN_MANAGE' | 'COVERAGE_RUN' | 'GAP_READ' | 'GAP_MANAGE' | 'WORK_ORDER_READ' | 'WORK_ORDER_CREATE' | 'WORK_ORDER_EXECUTE' | 'WORK_ORDER_MANAGE' | 'WORK_ORDER_REVIEW'
 
 export interface SourceLicense {
   sourceType: string
@@ -156,6 +156,242 @@ export interface VersionDecision {
 }
 
 export interface ReviewerOption { id: string; displayName: string }
+
+export type PlanStatus = 'DRAFT' | 'ACTIVE' | 'ENDED' | 'CANCELLED'
+export type RequirementStatus = 'ACTIVE' | 'INACTIVE'
+export type CoverageReason = 'TYPE_MISMATCH' | 'ASSET_WITHDRAWN' | 'VERSION_NOT_PUBLISHED' | 'VERSION_NOT_CURRENT' | 'LICENSE_NOT_VERIFIED' | 'LICENSE_SCOPE_MISMATCH' | 'LICENSE_PERIOD_MISMATCH' | 'FILE_NOT_READY' | 'DUPLICATE_CONTENT' | 'CAPACITY_EXCEEDED'
+
+export interface Plan {
+  id: string
+  workspaceId: string
+  title: string
+  purpose: 'INTERNAL' | 'EXTERNAL' | 'RESTRICTED'
+  audience: string
+  channel: string
+  region: string
+  timezone: string
+  useFrom: string
+  useUntil: string
+  preparationDeadline: string
+  ownerId: string
+  status: PlanStatus
+  revisionNo: number
+  createdBy: string
+  createdAt: string
+  updatedBy: string
+  updatedAt: string
+  lockVersion: number
+}
+
+export interface RequirementSnapshot {
+  requirementId: string
+  workspaceId: string
+  planId: string
+  stableKey: string
+  status: RequirementStatus
+  revisionId: string
+  revisionNo: number
+  title: string
+  typeCode: string
+  quantity: number
+  required: boolean
+  deadlineAt: string
+  acceptanceItems: string[]
+  changeReason: string
+  revisionCreatedBy: string
+  revisionCreatedAt: string
+  updatedAt: string
+  lockVersion: number
+}
+
+export interface CoverageSummary {
+  requirementCount: number
+  requiredRequirementCount: number
+  requiredQuantity: number
+  eligibleQuantity: number
+  readyQuantity: number
+  missingQuantity: number
+  pendingListingQuantity: number
+  fullyCovered: boolean
+  emptyReason?: string | null
+}
+
+export interface CoverageExclusion {
+  reason: CoverageReason
+  count: number
+}
+
+export interface CoverageRun {
+  id: string
+  workspaceId: string
+  planId: string
+  planRevisionNo: number
+  runNumber: number
+  rulesVersion: string
+  asOf: string
+  inputWatermark: Record<string, unknown>
+  channelReadinessStatus: 'NOT_CONNECTED' | 'READY'
+  summary: CoverageSummary
+  status: 'COMPLETED' | 'FAILED'
+  createdBy: string
+  createdAt: string
+}
+
+export interface CoverageLine {
+  id: string
+  requirementId: string
+  requirementRevisionId: string
+  stableKey: string
+  title: string
+  typeCode: string
+  required: boolean
+  deadlineAt: string
+  requiredQuantity: number
+  eligibleQuantity: number
+  readyQuantity: number
+  missingQuantity: number
+  pendingListingQuantity: number
+  exclusions: CoverageExclusion[]
+  selectedVersionIds: string[]
+  selectedAssetIds: string[]
+}
+
+export type GapStatus = 'OPEN' | 'CLOSED'
+
+export interface Gap {
+  id: string
+  workspaceId: string
+  planId: string
+  requirementId: string
+  requirementRevisionId: string
+  latestRunId: string
+  stableKey: string
+  audience: string
+  status: GapStatus
+  episode: number
+  missingQuantity: number
+  reservedQuantity: number
+  fulfilledQuantity: number
+  availableQuantity: number
+  lastClosedAt?: string | null
+  closedAt?: string | null
+  createdAt: string
+  updatedAt: string
+  lockVersion: number
+}
+
+export interface CoverageView {
+  plan: Plan
+  run: CoverageRun | null
+  lines: CoverageLine[]
+  gaps: Gap[]
+}
+
+export type WorkOrderPath = 'REVISE' | 'SOURCE' | 'CREATE'
+export type WorkOrderStatus = 'UNASSIGNED' | 'ASSIGNED' | 'IN_PROGRESS' | 'IN_REVIEW' | 'CHANGES_REQUESTED' | 'APPROVED' | 'CANCELLED' | 'PUBLISHED'
+export type DeliverableStatus = 'SUBMITTED' | 'CHANGES_REQUESTED' | 'APPROVED'
+export type ReviewCheck = 'PASS' | 'ISSUE' | 'NOT_APPLICABLE'
+
+export interface WorkOrder {
+  id: string
+  workspaceId: string
+  planId: string
+  requirementId: string
+  requirementRevisionId: string
+  coverageRunId: string
+  gapId: string
+  path: WorkOrderPath
+  title: string
+  typeCode: string
+  formatSpec: string
+  quantity: number
+  purpose: Plan['purpose']
+  audience: string
+  channel: string
+  region: string
+  useFrom: string
+  useUntil: string
+  assigneeId?: string | null
+  assigneeDisplayName?: string | null
+  reviewerId: string
+  reviewerDisplayName?: string | null
+  dueAt: string
+  requirementDeadlineAt: string
+  acceptanceItems: string[]
+  stagingAssetId: string
+  targetAssetId?: string | null
+  status: WorkOrderStatus
+  currentDeliverableId?: string | null
+  approvedDeliverableId?: string | null
+  publishedVersionId?: string | null
+  rejectedReason?: string | null
+  cancelReason?: string | null
+  acceptedAt?: string | null
+  submittedAt?: string | null
+  approvedAt?: string | null
+  publishedAt?: string | null
+  createdBy: string
+  createdAt: string
+  updatedBy: string
+  updatedAt: string
+  lockVersion: number
+}
+
+export interface DeliverableVersion {
+  id: string
+  workOrderId: string
+  submissionNumber: number
+  title: string
+  fileIds: string[]
+  fileDigests: Record<string, string>
+  sourceLicense: SourceLicense
+  evidence: Record<string, string>
+  notes: string
+  status: DeliverableStatus
+  submittedBy: string
+  submittedAt: string
+  lockVersion: number
+}
+
+export interface DeliverableReview {
+  id: string
+  workOrderId: string
+  deliverableId: string
+  reviewerId: string
+  approved: boolean
+  reason: string
+  checks: Record<string, ReviewCheck>
+  createdAt: string
+}
+
+export interface WorkOrderTimelineEvent {
+  id: string
+  actorId: string
+  eventType: string
+  detail: string
+  createdAt: string
+}
+
+export interface WorkOrderDetail {
+  order: WorkOrder
+  deliverables: DeliverableVersion[]
+  reviews: DeliverableReview[]
+  timeline: WorkOrderTimelineEvent[]
+}
+
+export interface WorkOrderCandidate {
+  userId: string
+  username: string
+  displayName: string
+  canProduce: boolean
+  canReview: boolean
+}
+
+export interface WorkOrderPrefill {
+  gapId: string
+  planId: string
+  requirementRevisionId: string
+}
 
 export interface Member {
   workspaceId: string

@@ -15,6 +15,7 @@ import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
+import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.Asset;
@@ -48,6 +49,9 @@ class AssetApplicationServiceTest {
     private AssetRepository assets;
 
     @Mock
+    private WorkspaceRepository workspaces;
+
+    @Mock
     private WorkspaceAccessService access;
 
     @Mock
@@ -66,7 +70,7 @@ class AssetApplicationServiceTest {
 
     @BeforeEach
     void useFixedClock() {
-        service = new AssetApplicationService(assets, access, audit, CLOCK);
+        service = new AssetApplicationService(assets, workspaces, access, audit, CLOCK);
     }
 
     @Test
@@ -144,5 +148,21 @@ class AssetApplicationServiceTest {
         verify(audit)
                 .recordReadSuccess(
                         AuditContext.actor(workspaceId, actorId, REQUEST), AuditAction.ASSET_LIST, "Asset", null);
+    }
+
+    @Test
+    void publisherCannotReadAnUnpublishedStagingAssetById() {
+        UUID stagingAssetId = UUID.randomUUID();
+        WorkspaceMembership publisher = new WorkspaceMembership(
+                workspaceId, actorId, "publisher", "Publisher", WorkspaceRole.PUBLISHER, MembershipStatus.ACTIVE);
+        when(access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, REQUEST))
+                .thenReturn(new WorkspaceContext(workspaceId, actorId, publisher));
+        when(assets.isWorkOrderStaging(workspaceId, stagingAssetId)).thenReturn(true);
+        when(assets.isOwnedBy(workspaceId, stagingAssetId, actorId)).thenReturn(false);
+
+        assertThrows(
+                ApplicationExceptions.NotFound.class, () -> service.get(workspaceId, stagingAssetId, actorId, REQUEST));
+        verify(assets, never()).findById(workspaceId, stagingAssetId);
+        verify(audit, never()).recordReadSuccess(any(), any(), any(), any());
     }
 }

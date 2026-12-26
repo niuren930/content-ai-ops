@@ -25,9 +25,18 @@ public interface AssetRepository {
 
     void recordCreator(UUID workspaceId, UUID assetId, UUID actorId);
 
+    /** 将制作单暂存资产的上传范围转给新受派制作人。 */
+    void replaceCreator(UUID workspaceId, UUID assetId, UUID actorId);
+
+    /** 清除制作单暂存资产的原制作人上传范围。 */
+    void clearCreator(UUID workspaceId, UUID assetId);
+
     boolean isVisibleTo(UUID workspaceId, UUID assetId, UUID actorId);
 
     boolean isOwnedBy(UUID workspaceId, UUID assetId, UUID actorId);
+
+    /** 是否为尚未成为正式新资产目标的制作单暂存资产。 */
+    boolean isWorkOrderStaging(UUID workspaceId, UUID assetId);
 
     List<Asset> findVisible(UUID workspaceId, UUID actorId, long offset, int limit);
 }

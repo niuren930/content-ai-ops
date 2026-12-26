@@ -10,6 +10,9 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface WorkspaceMapper extends BaseMapper<WorkspaceEntity> {
+    @Select("SELECT id::text FROM workspace WHERE id = #{workspaceId} FOR UPDATE")
+    String lockQualification(@Param("workspaceId") UUID workspaceId);
+
     /** 分页查询用户当前有效参与的工作空间。 */
     @Select(
             """

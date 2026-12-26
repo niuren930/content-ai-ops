@@ -14,7 +14,9 @@ import com.contentaiops.platform.infrastructure.persistence.entity.WorkspaceEnti
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -100,6 +102,20 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 .toList();
     }
 
+    @Override
+    public List<WorkspaceMembership> findWorkOrderCandidates(UUID workspaceId, long offset, int limit) {
+        return membershipMapper.workOrderCandidates(workspaceId, offset, limit).stream()
+                .map(this::toMembership)
+                .toList();
+    }
+
+    @Override
+    public Map<UUID, String> findUserDisplayNames(UUID workspaceId, Collection<UUID> userIds) {
+        if (userIds == null || userIds.isEmpty()) return Map.of();
+        return membershipMapper.userDisplayNames(workspaceId, userIds).stream()
+                .collect(Collectors.toMap(row -> row.id, row -> row.displayName));
+    }
+
     /** 写入新的成员关系，并返回领域对象。 */
     @Override
     public WorkspaceMembership addMember(
@@ -128,6 +144,13 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     @Override
     public void lockMembershipChanges(UUID workspaceId) {
         if (membershipMapper.lockWorkspace(workspaceId) == null) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.RESOURCE_NOT_FOUND);
+        }
+    }
+
+    @Override
+    public void lockQualification(UUID workspaceId) {
+        if (workspaceMapper.lockQualification(workspaceId) == null) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.RESOURCE_NOT_FOUND);
         }
     }

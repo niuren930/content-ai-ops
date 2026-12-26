@@ -58,4 +58,21 @@ class WorkspaceRoleTest {
         assertFalse(WorkspaceRole.VIEWER.allows(WorkspacePermission.FILE_WRITE));
         assertTrue(WorkspaceRole.PRODUCER.allows(WorkspacePermission.FILE_WRITE));
     }
+
+    @Test
+    void planningAndWorkOrderDutiesRemainSeparatedByRole() {
+        assertFalse(WorkspaceRole.ADMIN.allows(WorkspacePermission.PLAN_READ));
+        assertFalse(WorkspaceRole.ADMIN.allows(WorkspacePermission.WORK_ORDER_READ));
+        assertTrue(WorkspaceRole.OPERATOR.allows(WorkspacePermission.PLAN_MANAGE));
+        assertTrue(WorkspaceRole.OPERATOR.allows(WorkspacePermission.WORK_ORDER_CREATE));
+        assertFalse(WorkspaceRole.OPERATOR.allows(WorkspacePermission.WORK_ORDER_REVIEW));
+        assertTrue(WorkspaceRole.PRODUCER.allows(WorkspacePermission.WORK_ORDER_EXECUTE));
+        assertFalse(WorkspaceRole.PRODUCER.allows(WorkspacePermission.WORK_ORDER_REVIEW));
+        assertTrue(WorkspaceRole.REVIEWER.allows(WorkspacePermission.WORK_ORDER_REVIEW));
+        assertFalse(WorkspaceRole.REVIEWER.allows(WorkspacePermission.WORK_ORDER_EXECUTE));
+        assertTrue(WorkspaceRole.PUBLISHER.allows(WorkspacePermission.ASSET_PUBLISH));
+        assertFalse(WorkspaceRole.PUBLISHER.allows(WorkspacePermission.WORK_ORDER_EXECUTE));
+        assertTrue(WorkspaceRole.VIEWER.allows(WorkspacePermission.PLAN_READ));
+        assertFalse(WorkspaceRole.VIEWER.allows(WorkspacePermission.PLAN_MANAGE));
+    }
 }

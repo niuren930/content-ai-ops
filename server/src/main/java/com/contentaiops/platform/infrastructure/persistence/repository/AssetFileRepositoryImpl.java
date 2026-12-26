@@ -25,6 +25,10 @@ public class AssetFileRepositoryImpl implements AssetFileRepository {
         return mapper.hasAccessibleAsset(workspaceId, fileId, actorId);
     }
 
+    public boolean isWorkOrderStagingAsset(UUID workspaceId, UUID assetId) {
+        return mapper.isWorkOrderStagingAsset(workspaceId, assetId);
+    }
+
     public List<AssetFile> findVisibleByAsset(UUID workspaceId, UUID assetId, UUID actorId, long offset, int limit) {
         return mapper.visibleByAsset(workspaceId, assetId, actorId, offset, limit).stream()
                 .map(this::toDomain)

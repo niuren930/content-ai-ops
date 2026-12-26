@@ -25,5 +25,8 @@ public interface AssetFileRepository {
 
     boolean hasAccessibleAsset(UUID workspaceId, UUID fileId, UUID actorId);
 
+    /** 是否为仍处于制作暂存阶段、不能由普通资产入口读取文件的资产。 */
+    boolean isWorkOrderStagingAsset(UUID workspaceId, UUID assetId);
+
     List<AssetFile> findVisibleByAsset(UUID workspaceId, UUID assetId, UUID actorId, long offset, int limit);
 }

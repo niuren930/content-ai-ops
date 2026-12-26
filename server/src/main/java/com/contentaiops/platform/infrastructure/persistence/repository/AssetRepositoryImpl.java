@@ -22,12 +22,28 @@ public class AssetRepositoryImpl implements AssetRepository {
         mapper.recordCreator(workspaceId, assetId, actorId);
     }
 
+    public void replaceCreator(UUID workspaceId, UUID assetId, UUID actorId) {
+        if (mapper.replaceCreator(workspaceId, assetId, actorId) != 1) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        }
+    }
+
+    public void clearCreator(UUID workspaceId, UUID assetId) {
+        if (mapper.clearCreator(workspaceId, assetId) != 1) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        }
+    }
+
     public boolean isVisibleTo(UUID workspaceId, UUID assetId, UUID actorId) {
         return mapper.visible(workspaceId, assetId, actorId);
     }
 
     public boolean isOwnedBy(UUID workspaceId, UUID assetId, UUID actorId) {
         return mapper.owned(workspaceId, assetId, actorId);
+    }
+
+    public boolean isWorkOrderStaging(UUID workspaceId, UUID assetId) {
+        return mapper.staging(workspaceId, assetId);
     }
 
     public List<Asset> findVisible(UUID workspaceId, UUID actorId, long offset, int limit) {

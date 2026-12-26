@@ -3,8 +3,8 @@ openapi: 3.1.0
 # API 名称、契约版本和能力说明；不是运行时应用版本配置。
 info:
   title: "内容资产与 AI 运营平台接口"
-  version: 0.3.0
-  description: "提供账号认证、工作空间隔离、成员多角色、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理及审计接口。版本入库不等同于对外发放；发布清单、受控领取和反馈接口尚未实现。"
+  version: 0.4.0
+  description: "提供账号认证、工作空间隔离、成员多角色、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核及审计接口。版本入库不等同于对外发放；发布清单、受控领取和反馈接口尚未实现。"
 # 本地服务地址，客户端部署地址由各运行环境配置。
 servers:
   - description: "本地开发 API 服务地址。"
@@ -21,6 +21,10 @@ tags:
     name: "内容资产"
   - description: "候选文件上传、关联查询和授权下载。"
     name: "文件管理"
+  - description: "内容准备计划、需求修订、覆盖批次、排除原因、持续缺口和制作预占。"
+    name: "计划与缺口"
+  - description: "从缺口创建制作单，执行分派、接单、不可变稿件提交、逐项审核、返工、取消和发布入库。"
+    name: "制作与审核"
 # 路径、鉴权、请求与响应定义；接口实现变更时同步维护。
 paths:
   /api/v1/health:
@@ -773,6 +777,496 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/plans:
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }]
+    get:
+      description: "需要 PLAN_READ 权限，仅返回当前工作空间内的计划配置，按创建时间倒序分页。"
+      summary: "分页查询内容准备计划"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: listPlans
+      parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/Size' }]
+      responses:
+        '200':
+          description: "计划配置分页结果"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponsePlanPage' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      description: "需要 PLAN_MANAGE 权限和 UUID 幂等键。负责人必须是本空间有效成员；相同键与相同配置重试返回原计划，配置不同返回 409。"
+      summary: "创建内容准备计划草稿"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: createPlan
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        description: "计划标题、用途、受众、渠道、地域、时区和时间窗口。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CreatePlanRequest' } } }
+      responses:
+        '201':
+          description: "计划草稿已创建；重试可能返回原计划"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponsePlan' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/plans/{planId}":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
+    get:
+      description: "需要 PLAN_READ 权限，返回当前空间内的计划配置和乐观锁版本。"
+      summary: "查询单个内容准备计划"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: getPlan
+      responses:
+        '200':
+          description: "计划配置"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponsePlan' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    patch:
+      description: "需要 PLAN_MANAGE 权限和当前 lockVersion。成功修改递增计划修订号，旧覆盖批次仍引用旧修订；过期版本返回 409。"
+      summary: "修改计划配置并生成新修订"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: updatePlan
+      requestBody:
+        description: "完整计划配置与读取到的并发版本号。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdatePlanRequest' } } }
+      responses:
+        '200':
+          description: "计划配置已生成新修订"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponsePlan' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/plans/{planId}/activate":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
+    post:
+      description: "需要 PLAN_MANAGE 权限、当前 lockVersion 和至少一项有效需求。启用后计划才可发起覆盖计算和创建制作单。"
+      summary: "启用内容准备计划"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: activatePlan
+      requestBody:
+        description: "计划当前乐观锁版本号。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LockVersionRequest' } } }
+      responses:
+        '200':
+          description: "计划已启用"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponsePlan' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/plans/{planId}/requirements":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
+    get:
+      description: "需要 PLAN_READ 权限，返回需求稳定身份及其当前不可变修订，包含停用需求。"
+      summary: "分页查询计划需求"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: listPlanRequirements
+      parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/Size' }]
+      responses:
+        '200':
+          description: "计划需求分页结果"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseRequirementPage' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      description: "需要 PLAN_MANAGE 权限。同一计划内稳定键唯一，同键同内容重试返回原需求，不同内容返回 409；成功追加计划修订而不改写历史批次。"
+      summary: "创建计划需求并冻结首个修订"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: createPlanRequirement
+      requestBody:
+        description: "稳定键、资料类型、目标数量、截止时间和验收项。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CreateRequirementRequest' } } }
+      responses:
+        '201':
+          description: "需求及首个修订已创建"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseRequirement' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/plans/{planId}/requirements/{requirementId}":
+    parameters:
+      - { $ref: '#/components/parameters/WorkspacePathId' }
+      - { $ref: '#/components/parameters/PlanPathId' }
+      - { $ref: '#/components/parameters/RequirementPathId' }
+    patch:
+      description: "需要 PLAN_MANAGE 权限和当前需求 lockVersion。成功追加不可变修订并递增计划修订号；停用最后一项有效需求或旧版本提交返回 409。"
+      summary: "修订或停用计划需求"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: updatePlanRequirement
+      requestBody:
+        description: "修订后的数量、类型、期限、验收项、启停状态和变更原因。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateRequirementRequest' } } }
+      responses:
+        '200':
+          description: "需求当前修订已更新"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseRequirement' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/plans/{planId}/coverage":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
+    get:
+      description: "需要 PLAN_READ 权限，返回最近完整覆盖批次、结果行和持续缺口；尚无批次时 run 为空，不伪造覆盖结果。"
+      summary: "查询最近完整覆盖批次"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: getLatestPlanCoverage
+      responses:
+        '200':
+          description: "最近覆盖批次与当前缺口"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseCoverageView' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/plans/{planId}/coverage/recalculate":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
+    post:
+      description: "需要 COVERAGE_RUN 权限和 UUID 幂等键。按当前正式版本、类型、许可范围、完整使用窗口和去重规则一次冻结批次；渠道回执未接入时 ready 只表示内容就绪。"
+      summary: "计算覆盖并追加不可变批次"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: recalculatePlanCoverage
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '200':
+          description: "完整覆盖批次、排除原因和同步后的缺口"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseCoverageView' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/plans/{planId}/coverage/runs":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
+    get:
+      description: "需要 PLAN_READ 权限，按批次序号倒序返回不可变历史摘要，旧批次不被新计算覆盖。"
+      summary: "分页查询覆盖计算历史"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: listPlanCoverageRuns
+      parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/Size' }]
+      responses:
+        '200':
+          description: "覆盖历史批次分页结果"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseCoverageRunPage' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/plans/{planId}/gaps":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
+    get:
+      description: "需要 GAP_READ 权限，返回开放缺口优先的持续缺口列表，包含缺件、制作预占、已履行和可派份额。"
+      summary: "分页查询计划缺口"
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      operationId: listPlanGaps
+      parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/Size' }]
+      responses:
+        '200':
+          description: "持续缺口分页结果"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseGapPage' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/work-orders:
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }]
+    get:
+      description: "需要 WORK_ORDER_READ 权限。运营和只读成员可见空间内制作单；制作人仅见受派单；审核人仅见受派审核单；发布人仅见已通过或已发布单。"
+      summary: "分页查询权限范围内的制作单"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: listWorkOrders
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/Size' }
+        - name: status
+          in: query
+          required: false
+          description: "可选制作单状态过滤值。"
+          schema: { $ref: '#/components/schemas/WorkOrderStatus' }
+      responses:
+        '200':
+          description: "制作单分页结果"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkOrderPage' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      description: "需要 WORK_ORDER_CREATE 权限和 UUID 幂等键。服务端锁计划与缺口，校验需求修订和可派份额，原子预占并创建暂存资产；重复键不重复预占。"
+      summary: "从开放缺口创建制作单并预占份额"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: createWorkOrder
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        description: "来源缺口、补缺路径、目标、格式、数量、制作人、独立审核人和交付截止。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/CreateWorkOrderRequest' } } }
+      responses:
+        '201':
+          description: "制作单已创建并预占缺口份额"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkOrder' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/work-orders/candidates:
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }]
+    get:
+      description: "需要 WORK_ORDER_CREATE 权限，仅返回有效且具有制作执行或制作审核能力的空间成员。"
+      summary: "查询可派制作人和审核人"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: listWorkOrderCandidates
+      parameters: [{ $ref: '#/components/parameters/Page' }, { $ref: '#/components/parameters/Size' }]
+      responses:
+        '200':
+          description: "可派成员分页结果"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkOrderCandidatePage' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
+    get:
+      description: "需要 WORK_ORDER_READ 权限并按角色检查受派范围，返回制作单、全部稿件版本、历史审核决定和时间线。"
+      summary: "查询制作单详情与审核历史"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: getWorkOrderDetail
+      responses:
+        '200':
+          description: "制作单详情聚合"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkOrderDetail' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/assign":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
+    post:
+      description: "需要 WORK_ORDER_MANAGE 权限和当前 lockVersion。只允许在审核前分派或转派；制作人与审核人不得相同，并同步转移暂存资产上传范围。"
+      summary: "分派或转派制作单"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: assignWorkOrder
+      requestBody:
+        description: "制作人、独立审核人和交付截止时间。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/AssignWorkOrderRequest' } } }
+      responses:
+        '200':
+          description: "制作单分派已更新"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkOrder' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/accept":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
+    post:
+      description: "需要 WORK_ORDER_EXECUTE 权限、当前 lockVersion 且操作人为受派制作人；接单后进入制作中并开放本单暂存文件上传。"
+      summary: "制作人接单"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: acceptWorkOrder
+      requestBody:
+        description: "制作单当前乐观锁版本号。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LockVersionRequest' } } }
+      responses:
+        '200':
+          description: "接单成功，制作单进入制作中"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkOrder' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/reject":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
+    post:
+      description: "需要 WORK_ORDER_EXECUTE 权限、当前 lockVersion、受派制作人身份和拒接原因；拒接后回到待分派，不释放缺口预占。"
+      summary: "制作人拒接制作单"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: rejectWorkOrder
+      requestBody:
+        description: "制作单版本号和拒接原因。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReasonRequest' } } }
+      responses:
+        '200':
+          description: "制作单已回到待分派"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkOrder' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/cancel":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
+    post:
+      description: "需要 WORK_ORDER_MANAGE 权限、当前 lockVersion 和原因。发布前可取消并释放缺口预占；已发布或已取消时返回 409。"
+      summary: "发布前取消制作单并释放预占"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: cancelWorkOrder
+      requestBody:
+        description: "制作单版本号和取消原因。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReasonRequest' } } }
+      responses:
+        '200':
+          description: "制作单已取消，缺口预占已释放"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkOrder' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/deliverables":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
+    post:
+      description: "需要 WORK_ORDER_EXECUTE 权限、受派制作人身份和 UUID 幂等键。每次提交创建新稿件版本；文件须由本人上传至本单暂存资产，验收证据必须完整覆盖所有验收项。"
+      summary: "提交不可变制作稿件"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: submitDeliverable
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        description: "稿件标题、文件、来源许可、逐项验收证据和提交说明。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/SubmitDeliverableRequest' } } }
+      responses:
+        '201':
+          description: "稿件版本已冻结并进入待审核"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseDeliverable' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/deliverables/{deliverableId}/review":
+    parameters:
+      - { $ref: '#/components/parameters/WorkspacePathId' }
+      - { $ref: '#/components/parameters/WorkOrderPathId' }
+      - { $ref: '#/components/parameters/DeliverablePathId' }
+    post:
+      description: "需要 WORK_ORDER_REVIEW 权限、当前 lockVersion，且操作人为受派审核人并与稿件提交人不同。必须逐项给出结论；全部 PASS 才能批准，退回必须说明原因。"
+      summary: "逐项审核当前稿件并批准或退回"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: reviewDeliverable
+      requestBody:
+        description: "稿件当前轮次、逐项审核结论、通过或退回决定及说明。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReviewDeliverableRequest' } } }
+      responses:
+        '200':
+          description: "稿件审核决定已追加保存"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseDeliverableReview' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/publish":
+    parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
+    post:
+      description: "需要 ASSET_PUBLISH 权限和当前 lockVersion。只接受审核通过且为当前稿的版本；再次核验来源许可覆盖完整冻结范围、文件 CLEAN 且摘要未变，生成唯一正式资产版本并消耗缺口预占。"
+      summary: "核验通过稿并发布为正式资产版本"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: publishWorkOrder
+      requestBody:
+        description: "制作单当前乐观锁版本号。"
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/LockVersionRequest' } } }
+      responses:
+        '200':
+          description: "通过稿已生成正式资产版本"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkOrder' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/deliverables/{deliverableId}/files/{fileId}/content":
+    parameters:
+      - { $ref: '#/components/parameters/WorkspacePathId' }
+      - { $ref: '#/components/parameters/WorkOrderPathId' }
+      - { $ref: '#/components/parameters/DeliverablePathId' }
+      - { $ref: '#/components/parameters/FilePathId' }
+    get:
+      description: "需要 WORK_ORDER_READ 权限、制作单可见范围和稿件文件关联；文件须通过安全扫描且未隔离，以附件和 nosniff 返回。"
+      summary: "下载有权查看的稿件文件"
+      tags: ["制作与审核"]
+      security: [{ SaToken: [] }]
+      operationId: downloadDeliverableFile
+      responses:
+        '200':
+          description: "鉴权通过后返回稿件文件附件"
+          headers:
+            Content-Disposition:
+              description: "附件下载信息，包含服务端提供的文件名。"
+              schema: { type: string }
+            X-Content-Type-Options:
+              description: "禁用浏览器 MIME 嗅探，固定为 nosniff。"
+              schema: { type: string, const: nosniff }
+          content: { application/octet-stream: { schema: { type: string, format: binary } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
     SaToken:
@@ -797,6 +1291,36 @@ components:
       description: "文件标识（UUID），下载时重新校验授权与有效关联。"
       name: fileId
       in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PlanPathId:
+      description: "内容准备计划标识（UUID），须属于路径指定的工作空间。"
+      name: planId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    RequirementPathId:
+      description: "计划需求稳定身份标识（UUID），须属于路径指定的计划和工作空间。"
+      name: requirementId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    WorkOrderPathId:
+      description: "制作单标识（UUID），须属于路径指定的工作空间。"
+      name: workOrderId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DeliverablePathId:
+      description: "不可变制作稿件版本标识（UUID），须属于路径指定的制作单。"
+      name: deliverableId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      description: "必填 UUID 幂等键；相同主体、资源和键用于重试同一请求，载荷不同时返回 409。"
+      name: Idempotency-Key
+      in: header
       required: true
       schema: { type: string, format: uuid }
     Page:
@@ -1722,3 +2246,635 @@ components:
           required: [data]
           properties:
             data: { $ref: '#/components/schemas/AuditPage' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
+    PlanStatus:
+      title: "计划状态"
+      description: "内容准备计划生命周期状态。"
+      type: string
+      enum: [DRAFT, ACTIVE, ENDED, CANCELLED]
+    RequirementStatus:
+      title: "需求状态"
+      description: "计划需求是否参与后续覆盖计算。"
+      type: string
+      enum: [ACTIVE, INACTIVE]
+    Plan:
+      title: "内容准备计划"
+      description: "计划的用途、目标、时间窗口、负责人、生命周期和配置修订。"
+      type: object
+      additionalProperties: false
+      required: [id, workspaceId, title, purpose, audience, channel, region, timezone, useFrom, useUntil, preparationDeadline, ownerId, status, revisionNo, createdBy, createdAt, updatedBy, updatedAt, lockVersion]
+      properties:
+        id: { type: string, format: uuid, description: "计划主键。" }
+        workspaceId: { type: string, format: uuid, description: "所属工作空间主键。" }
+        title: { type: string, maxLength: 512, description: "计划标题。" }
+        purpose: { type: string, enum: [INTERNAL, EXTERNAL, RESTRICTED], description: "允许用途：INTERNAL 内部、EXTERNAL 对外、RESTRICTED 受限。" }
+        audience: { type: string, maxLength: 160, description: "目标受众或受众组稳定标识。" }
+        channel: { type: string, maxLength: 160, description: "目标发放或受控领取渠道标识。" }
+        region: { type: string, maxLength: 160, description: "内容使用地域标识。" }
+        timezone: { type: string, maxLength: 64, description: "解释和展示时间使用的 IANA 时区名。" }
+        useFrom: { type: string, format: date-time, description: "使用窗口开始时间，UTC 保存且区间左闭。" }
+        useUntil: { type: string, format: date-time, description: "使用窗口结束时间，UTC 保存且区间右开。" }
+        preparationDeadline: { type: string, format: date-time, description: "发放前准备截止时间，不得晚于使用开始时间。" }
+        ownerId: { type: string, format: uuid, description: "计划负责人用户账户 ID。" }
+        status: { $ref: '#/components/schemas/PlanStatus', description: "计划生命周期状态。" }
+        revisionNo: { type: integer, minimum: 1, description: "计划及需求配置修订号。" }
+        createdBy: { type: string, format: uuid, description: "计划创建人用户账户 ID。" }
+        createdAt: { type: string, format: date-time, description: "计划创建时间。" }
+        updatedBy: { type: string, format: uuid, description: "最近修改计划的用户账户 ID。" }
+        updatedAt: { type: string, format: date-time, description: "计划最近修改时间。" }
+        lockVersion: { type: integer, minimum: 0, description: "计划配置乐观锁版本号。" }
+    CreatePlanRequest:
+      title: "创建计划请求"
+      description: "创建计划草稿所需配置；时间字段采用带时区 ISO 8601 并统一转为 UTC。"
+      type: object
+      additionalProperties: false
+      required: [title, purpose, audience, channel, region, timezone, useFrom, useUntil, preparationDeadline]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 512, description: "计划标题。" }
+        purpose: { type: string, enum: [INTERNAL, EXTERNAL, RESTRICTED], description: "允许用途：INTERNAL 内部、EXTERNAL 对外、RESTRICTED 受限。" }
+        audience: { type: string, minLength: 1, maxLength: 160, description: "目标受众或受众组稳定标识。" }
+        channel: { type: string, minLength: 1, maxLength: 160, description: "目标渠道标识。" }
+        region: { type: string, minLength: 1, maxLength: 160, description: "使用地域标识。" }
+        timezone: { type: string, minLength: 1, maxLength: 64, description: "有效 IANA 时区名。" }
+        useFrom: { type: string, format: date-time, description: "使用窗口开始时间。" }
+        useUntil: { type: string, format: date-time, description: "使用窗口结束时间，必须晚于开始时间。" }
+        preparationDeadline: { type: string, format: date-time, description: "准备截止时间，不得晚于使用开始时间。" }
+        ownerId: { type: ["string", "null"], format: uuid, description: "负责人用户账户 ID；空值表示当前操作人。" }
+    UpdatePlanRequest:
+      title: "修改计划请求"
+      description: "完整替换计划配置并生成新修订的请求。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, title, purpose, audience, channel, region, timezone, useFrom, useUntil, preparationDeadline, ownerId]
+      properties:
+        lockVersion: { type: integer, minimum: 0, description: "读取到的计划乐观锁版本号。" }
+        title: { type: string, minLength: 1, maxLength: 512, description: "计划标题。" }
+        purpose: { type: string, enum: [INTERNAL, EXTERNAL, RESTRICTED], description: "允许用途。" }
+        audience: { type: string, minLength: 1, maxLength: 160, description: "目标受众或受众组标识。" }
+        channel: { type: string, minLength: 1, maxLength: 160, description: "目标渠道标识。" }
+        region: { type: string, minLength: 1, maxLength: 160, description: "使用地域标识。" }
+        timezone: { type: string, minLength: 1, maxLength: 64, description: "有效 IANA 时区名。" }
+        useFrom: { type: string, format: date-time, description: "使用窗口开始时间。" }
+        useUntil: { type: string, format: date-time, description: "使用窗口结束时间。" }
+        preparationDeadline: { type: string, format: date-time, description: "准备截止时间。" }
+        ownerId: { type: string, format: uuid, description: "本空间有效成员的负责人用户账户 ID。" }
+    LockVersionRequest:
+      title: "乐观锁动作请求"
+      description: "仅携带读取到的资源乐观锁版本，用于启动、发布等无其他参数的状态动作。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion]
+      properties:
+        lockVersion: { type: integer, minimum: 0, description: "读取到的资源乐观锁版本号。" }
+    Requirement:
+      title: "计划需求"
+      description: "需求稳定身份及其当前不可变修订快照。"
+      type: object
+      additionalProperties: false
+      required: [requirementId, workspaceId, planId, stableKey, status, revisionId, revisionNo, title, typeCode, quantity, required, deadlineAt, acceptanceItems, changeReason, revisionCreatedBy, revisionCreatedAt, updatedAt, lockVersion]
+      properties:
+        requirementId: { type: string, format: uuid, description: "需求稳定身份主键。" }
+        workspaceId: { type: string, format: uuid, description: "所属工作空间 ID。" }
+        planId: { type: string, format: uuid, description: "所属计划 ID。" }
+        stableKey: { type: string, maxLength: 100, description: "计划内稳定键，重算和缺口重开沿用它。" }
+        status: { $ref: '#/components/schemas/RequirementStatus', description: "需求启停状态。" }
+        revisionId: { type: string, format: uuid, description: "当前不可变需求修订 ID。" }
+        revisionNo: { type: integer, minimum: 1, description: "当前需求修订号。" }
+        title: { type: string, maxLength: 512, description: "需求标题。" }
+        typeCode: { type: string, maxLength: 64, description: "期望内容资料类型编码。" }
+        quantity: { type: integer, minimum: 1, description: "目标内容份数。" }
+        required: { type: boolean, description: "是否计入缺口和分母；false 表示仅列示的可选项。" }
+        deadlineAt: { type: string, format: date-time, description: "需求交付截止时间。" }
+        acceptanceItems: { type: array, minItems: 1, maxItems: 10, uniqueItems: true, items: { type: string, pattern: "^[A-Z0-9_]{1,40}$" }, description: "冻结合格验收项编码数组。" }
+        changeReason: { type: string, maxLength: 1000, description: "本次创建或修订原因。" }
+        revisionCreatedBy: { type: string, format: uuid, description: "修订创建人用户账户 ID。" }
+        revisionCreatedAt: { type: string, format: date-time, description: "修订创建时间。" }
+        updatedAt: { type: string, format: date-time, description: "需求状态或当前修订最近更新时间。" }
+        lockVersion: { type: integer, minimum: 0, description: "需求配置乐观锁版本号。" }
+    CreateRequirementRequest:
+      title: "创建需求请求"
+      description: "添加计划需求并冻结首个修订。"
+      type: object
+      additionalProperties: false
+      required: [stableKey, title, typeCode, quantity, required, deadlineAt, acceptanceItems, changeReason]
+      properties:
+        stableKey: { type: string, pattern: "^[A-Za-z0-9._-]{1,100}$", description: "计划内唯一稳定键；同键同内容可安全重试。" }
+        title: { type: string, minLength: 1, maxLength: 512, description: "需求标题。" }
+        typeCode: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$", description: "资料类型编码。" }
+        quantity: { type: integer, minimum: 1, maximum: 10000, description: "目标内容份数。" }
+        required: { type: boolean, description: "是否为必需项。" }
+        deadlineAt: { type: string, format: date-time, description: "交付截止时间，不得晚于计划使用开始时间。" }
+        acceptanceItems: { type: array, minItems: 1, maxItems: 10, uniqueItems: true, items: { type: string, pattern: "^[A-Z0-9_]{1,40}$" }, description: "冻结验收项编码数组。" }
+        changeReason: { type: string, minLength: 1, maxLength: 1000, description: "创建原因。" }
+    UpdateRequirementRequest:
+      title: "修订需求请求"
+      description: "以新修订覆盖当前需求配置并保留旧修订与历史覆盖批次。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, status, title, typeCode, quantity, required, deadlineAt, acceptanceItems, changeReason]
+      properties:
+        lockVersion: { type: integer, minimum: 0, description: "读取到的需求乐观锁版本号。" }
+        status: { $ref: '#/components/schemas/RequirementStatus', description: "修订后的需求启停状态。" }
+        title: { type: string, minLength: 1, maxLength: 512, description: "修订后的需求标题。" }
+        typeCode: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$", description: "修订后的资料类型编码。" }
+        quantity: { type: integer, minimum: 1, maximum: 10000, description: "修订后的目标份数。" }
+        required: { type: boolean, description: "修订后的必需性。" }
+        deadlineAt: { type: string, format: date-time, description: "修订后的交付截止时间。" }
+        acceptanceItems: { type: array, minItems: 1, maxItems: 10, uniqueItems: true, items: { type: string, pattern: "^[A-Z0-9_]{1,40}$" }, description: "修订后的验收项编码数组。" }
+        changeReason: { type: string, minLength: 1, maxLength: 1000, description: "本次修订原因。" }
+    CoverageReason:
+      title: "覆盖排除原因"
+      description: "候选版本未计入有效覆盖的稳定原因码。"
+      type: string
+      enum: [TYPE_MISMATCH, ASSET_WITHDRAWN, VERSION_NOT_PUBLISHED, VERSION_NOT_CURRENT, LICENSE_NOT_VERIFIED, LICENSE_SCOPE_MISMATCH, LICENSE_PERIOD_MISMATCH, FILE_NOT_READY, DUPLICATE_CONTENT, CAPACITY_EXCEEDED]
+    CoverageExclusion:
+      title: "排除数量摘要"
+      description: "同一排除原因对应的候选资产数量。"
+      type: object
+      additionalProperties: false
+      required: [reason, count]
+      properties:
+        reason: { $ref: '#/components/schemas/CoverageReason', description: "候选未计入覆盖的排除原因码。" }
+        count: { type: integer, minimum: 1, description: "具有该排除原因的资产数量。" }
+    CoverageSummary:
+      title: "覆盖汇总"
+      description: "必需需求的目标、合格、内容就绪、缺件和待上架汇总；渠道未接入时 ready 只表示内容就绪。"
+      type: object
+      additionalProperties: false
+      required: [requirementCount, requiredRequirementCount, requiredQuantity, eligibleQuantity, readyQuantity, missingQuantity, pendingListingQuantity, fullyCovered]
+      properties:
+        requirementCount: { type: integer, minimum: 0, description: "本批有效需求项总数。" }
+        requiredRequirementCount: { type: integer, minimum: 0, description: "其中必需需求项数量。" }
+        requiredQuantity: { type: integer, minimum: 0, description: "必需项目标份数 q 之和。" }
+        eligibleQuantity: { type: integer, minimum: 0, description: "合格独立资产份数 a 之和。" }
+        readyQuantity: { type: integer, minimum: 0, description: "内容就绪份数 r 之和；不代表渠道已就绪。" }
+        missingQuantity: { type: integer, minimum: 0, description: "内容缺件份数 q-a 之和。" }
+        pendingListingQuantity: { type: integer, minimum: 0, description: "待上架份数 a-r 之和。" }
+        fullyCovered: { type: boolean, description: "是否存在必需项且每项内容缺件均为零。" }
+        emptyReason: { type: ["string", "null"], description: "无必需项等空结果原因码。" }
+    CoverageRunStatus:
+      title: "覆盖批次状态"
+      description: "覆盖计算批次的完成状态。"
+      type: string
+      enum: [COMPLETED, FAILED]
+    CoverageRun:
+      title: "覆盖计算批次"
+      description: "按计划修订、规则版本、数据水位和业务时点冻结的一次完整计算结果。"
+      type: object
+      additionalProperties: false
+      required: [id, workspaceId, planId, planRevisionNo, runNumber, rulesVersion, asOf, inputWatermark, channelReadinessStatus, summary, status, createdBy, createdAt]
+      properties:
+        id: { type: string, format: uuid, description: "覆盖批次主键。" }
+        workspaceId: { type: string, format: uuid, description: "所属工作空间 ID。" }
+        planId: { type: string, format: uuid, description: "被计算的计划 ID。" }
+        planRevisionNo: { type: integer, minimum: 1, description: "冻结的计划配置修订号。" }
+        runNumber: { type: integer, minimum: 1, description: "计划内递增批次序号。" }
+        rulesVersion: { type: string, description: "覆盖计算规则版本代码。" }
+        asOf: { type: string, format: date-time, description: "计算采用的业务时点。" }
+        inputWatermark: { type: object, additionalProperties: true, description: "计算输入水位摘要，包含计划与需求修订、候选数量。" }
+        channelReadinessStatus: { type: string, enum: [NOT_CONNECTED, READY], description: "渠道就绪能力状态；NOT_CONNECTED 表示回执尚未接入。" }
+        summary: { $ref: '#/components/schemas/CoverageSummary', description: "本批覆盖数量汇总。" }
+        status: { $ref: '#/components/schemas/CoverageRunStatus', description: "批次完成状态。" }
+        createdBy: { type: string, format: uuid, description: "发起计算的用户账户 ID。" }
+        createdAt: { type: string, format: date-time, description: "批次创建时间。" }
+    CoverageLine:
+      title: "覆盖结果行"
+      description: "一个需求在批次中的固化数量、排除原因和入选版本。"
+      type: object
+      additionalProperties: false
+      required: [id, requirementId, requirementRevisionId, stableKey, title, typeCode, required, deadlineAt, requiredQuantity, eligibleQuantity, readyQuantity, missingQuantity, pendingListingQuantity, exclusions, selectedVersionIds, selectedAssetIds]
+      properties:
+        id: { type: string, format: uuid, description: "结果行主键。" }
+        requirementId: { type: string, format: uuid, description: "需求稳定身份 ID。" }
+        requirementRevisionId: { type: string, format: uuid, description: "冻结的需求修订 ID。" }
+        stableKey: { type: string, description: "需求稳定键快照。" }
+        title: { type: string, description: "需求标题快照。" }
+        typeCode: { type: string, description: "期望资料类型编码。" }
+        required: { type: boolean, description: "是否为必需项。" }
+        deadlineAt: { type: string, format: date-time, description: "需求截止时间。" }
+        requiredQuantity: { type: integer, minimum: 1, description: "目标份数 q。" }
+        eligibleQuantity: { type: integer, minimum: 0, description: "合格独立资产份数 a。" }
+        readyQuantity: { type: integer, minimum: 0, description: "内容就绪份数 r。" }
+        missingQuantity: { type: integer, minimum: 0, description: "内容缺件份数 q-a。" }
+        pendingListingQuantity: { type: integer, minimum: 0, description: "待上架份数 a-r。" }
+        exclusions: { type: array, items: { $ref: '#/components/schemas/CoverageExclusion' }, description: "按原因聚合的候选排除摘要。" }
+        selectedVersionIds: { type: array, items: { type: string, format: uuid }, description: "计入合格数量的正式资产版本 ID。" }
+        selectedAssetIds: { type: array, items: { type: string, format: uuid }, description: "入选合格资产 ID，与 selectedVersionIds 按位置对应。" }
+    GapStatus:
+      title: "缺口状态"
+      description: "持续缺口当前是否仍未满足。"
+      type: string
+      enum: [OPEN, CLOSED]
+    Gap:
+      title: "持续缺口"
+      description: "同一计划、需求和受众场景持续复用的问题记录，包含制作预占和发布履行量。"
+      type: object
+      additionalProperties: false
+      required: [id, workspaceId, planId, requirementId, requirementRevisionId, latestRunId, stableKey, audience, status, episode, missingQuantity, reservedQuantity, fulfilledQuantity, availableQuantity, createdAt, updatedAt, lockVersion]
+      properties:
+        id: { type: string, format: uuid, description: "缺口主键。" }
+        workspaceId: { type: string, format: uuid, description: "所属工作空间 ID。" }
+        planId: { type: string, format: uuid, description: "所属计划 ID。" }
+        requirementId: { type: string, format: uuid, description: "对应需求稳定身份 ID。" }
+        requirementRevisionId: { type: string, format: uuid, description: "最近批次使用的需求修订 ID。" }
+        latestRunId: { type: string, format: uuid, description: "最近确认该缺口的覆盖批次 ID。" }
+        stableKey: { type: string, description: "需求稳定键快照。" }
+        audience: { type: string, description: "缺口受众场景标识。" }
+        status: { $ref: '#/components/schemas/GapStatus', description: "缺口当前开放或关闭状态。" }
+        episode: { type: integer, minimum: 1, description: "缺口重开轮次。" }
+        missingQuantity: { type: integer, minimum: 0, description: "最近完整批次的缺件份数。" }
+        reservedQuantity: { type: integer, minimum: 0, description: "活动制作单预占份数。" }
+        fulfilledQuantity: { type: integer, minimum: 0, description: "本轮批次后已发布履行份数。" }
+        availableQuantity: { type: integer, minimum: 0, description: "尚可派单的份额，扣除预占和本轮履行。" }
+        lastClosedAt: { type: ["string", "null"], format: date-time, description: "上一次缺口关闭时间。" }
+        closedAt: { type: ["string", "null"], format: date-time, description: "当前轮次缺口关闭时间；开放时为空。" }
+        createdAt: { type: string, format: date-time, description: "缺口首次创建时间。" }
+        updatedAt: { type: string, format: date-time, description: "缺口最近更新时间。" }
+        lockVersion: { type: integer, minimum: 0, description: "缺口预占、释放或重算更新的乐观锁版本。" }
+    CoverageView:
+      title: "计划覆盖视图"
+      description: "当前计划配置、最近完整覆盖批次、需求结果行和持续缺口。"
+      type: object
+      additionalProperties: false
+      required: [plan, lines, gaps]
+      properties:
+        plan: { $ref: '#/components/schemas/Plan', description: "当前计划配置。" }
+        run: { oneOf: [{ $ref: '#/components/schemas/CoverageRun' }, { type: "null" }], description: "最近完整覆盖批次；尚未计算时为空。" }
+        lines: { type: array, items: { $ref: '#/components/schemas/CoverageLine' }, description: "最近批次的覆盖结果行。" }
+        gaps: { type: array, items: { $ref: '#/components/schemas/Gap' }, description: "当前持续缺口。" }
+    WorkOrderPath:
+      title: "制作单补缺路径"
+      description: "从缺口创建制作单时的行动路径；复用不创建制作单。"
+      type: string
+      enum: [REVISE, SOURCE, CREATE]
+    WorkOrderStatus:
+      title: "制作单状态"
+      description: "制作单、稿件审核和发布的状态机取值。"
+      type: string
+      enum: [UNASSIGNED, ASSIGNED, IN_PROGRESS, IN_REVIEW, CHANGES_REQUESTED, APPROVED, CANCELLED, PUBLISHED]
+    DeliverableStatus:
+      title: "稿件状态"
+      description: "单个不可变制作稿件的审核结果。"
+      type: string
+      enum: [SUBMITTED, CHANGES_REQUESTED, APPROVED]
+    ReviewCheck:
+      title: "稿件逐项审核结论"
+      description: "审核人对单个冻结验收项的结论。"
+      type: string
+      enum: [PASS, ISSUE, NOT_APPLICABLE]
+    WorkOrder:
+      title: "制作单"
+      description: "从缺口预占份额并冻结范围、验收项和时限的制作与审核对象。"
+      type: object
+      additionalProperties: false
+      required: [id, workspaceId, planId, requirementId, requirementRevisionId, coverageRunId, gapId, path, title, typeCode, formatSpec, quantity, purpose, audience, channel, region, useFrom, useUntil, reviewerId, dueAt, requirementDeadlineAt, acceptanceItems, stagingAssetId, status, createdBy, createdAt, updatedBy, updatedAt, lockVersion]
+      properties:
+        id: { type: string, format: uuid, description: "制作单主键。" }
+        workspaceId: { type: string, format: uuid, description: "所属工作空间 ID。" }
+        planId: { type: string, format: uuid, description: "来源计划 ID。" }
+        requirementId: { type: string, format: uuid, description: "来源需求稳定身份 ID。" }
+        requirementRevisionId: { type: string, format: uuid, description: "冻结引用的需求修订 ID。" }
+        coverageRunId: { type: string, format: uuid, description: "来源覆盖批次 ID。" }
+        gapId: { type: string, format: uuid, description: "预占的持续缺口 ID。" }
+        path: { $ref: '#/components/schemas/WorkOrderPath', description: "本单采用的补缺路径。" }
+        title: { type: string, maxLength: 512, description: "制作单标题。" }
+        typeCode: { type: string, maxLength: 64, description: "目标资料类型编码。" }
+        formatSpec: { type: string, maxLength: 1000, description: "交付格式要求。" }
+        quantity: { type: integer, minimum: 1, maximum: 1, description: "本单预占和交付份数；首期固定为 1，多份需求拆成多张制作单。" }
+        purpose: { type: string, enum: [INTERNAL, EXTERNAL, RESTRICTED], description: "冻结的允许用途。" }
+        audience: { type: string, maxLength: 160, description: "冻结的目标受众标识。" }
+        channel: { type: string, maxLength: 160, description: "冻结的目标渠道标识。" }
+        region: { type: string, maxLength: 160, description: "冻结的使用地域标识。" }
+        useFrom: { type: string, format: date-time, description: "冻结的使用窗口开始时间。" }
+        useUntil: { type: string, format: date-time, description: "冻结的使用窗口结束时间。" }
+        assigneeId: { type: ["string", "null"], format: uuid, description: "受派制作人用户账户 ID；待分派时为空。" }
+        assigneeDisplayName: { type: ["string", "null"], description: "受派制作人展示名。" }
+        reviewerId: { type: string, format: uuid, description: "独立审核人用户账户 ID。" }
+        reviewerDisplayName: { type: ["string", "null"], description: "独立审核人展示名。" }
+        dueAt: { type: string, format: date-time, description: "稿件交付截止时间。" }
+        requirementDeadlineAt: { type: string, format: date-time, description: "需求修订冻结的交付截止时间，制作单交期不得晚于该时间。" }
+        acceptanceItems: { type: array, minItems: 1, items: { type: string }, description: "冻结的验收项编码数组。" }
+        stagingAssetId: { type: string, format: uuid, description: "本单稿件上传使用的暂存资产 ID。" }
+        targetAssetId: { type: ["string", "null"], format: uuid, description: "修订既有资产时使用的目标资产 ID；新制时为空。" }
+        status: { $ref: '#/components/schemas/WorkOrderStatus', description: "制作单当前状态。" }
+        currentDeliverableId: { type: ["string", "null"], format: uuid, description: "当前待审或最近提交的稿件版本 ID。" }
+        approvedDeliverableId: { type: ["string", "null"], format: uuid, description: "最近审核通过的稿件版本 ID。" }
+        publishedVersionId: { type: ["string", "null"], format: uuid, description: "本单发布生成的正式资产版本 ID。" }
+        rejectedReason: { type: ["string", "null"], description: "制作人最近一次拒接原因。" }
+        cancelReason: { type: ["string", "null"], description: "制作单取消原因。" }
+        acceptedAt: { type: ["string", "null"], format: date-time, description: "最近接单时间。" }
+        submittedAt: { type: ["string", "null"], format: date-time, description: "当前稿件最近提交时间。" }
+        approvedAt: { type: ["string", "null"], format: date-time, description: "当前通过稿最近审核通过时间。" }
+        publishedAt: { type: ["string", "null"], format: date-time, description: "通过稿正式入库时间。" }
+        createdBy: { type: string, format: uuid, description: "制作单创建人用户账户 ID。" }
+        createdAt: { type: string, format: date-time, description: "制作单创建时间。" }
+        updatedBy: { type: string, format: uuid, description: "最近更新人用户账户 ID。" }
+        updatedAt: { type: string, format: date-time, description: "最近更新时间。" }
+        lockVersion: { type: integer, minimum: 0, description: "制作单状态和稿件指针的乐观锁版本号。" }
+    CreateWorkOrderRequest:
+      title: "创建制作单请求"
+      description: "从开放缺口发起制作单并预占份额。"
+      type: object
+      additionalProperties: false
+      required: [gapId, requirementRevisionId, path, title, formatSpec, quantity, reviewerId, dueAt]
+      properties:
+        gapId: { type: string, format: uuid, description: "来源开放缺口 ID。" }
+        requirementRevisionId: { type: string, format: uuid, description: "缺口当前依据的需求修订 ID，过期返回 409。" }
+        path: { $ref: '#/components/schemas/WorkOrderPath', description: "本次补缺采用的行动路径。" }
+        title: { type: string, minLength: 1, maxLength: 512, description: "制作单及目标稿标题。" }
+        formatSpec: { type: string, minLength: 1, maxLength: 1000, description: "可验收的交付格式说明。" }
+        quantity: { type: integer, minimum: 1, maximum: 1, description: "本单数量；首期固定为 1，多份需求须拆成多张制作单。" }
+        assigneeId: { type: ["string", "null"], format: uuid, description: "可选制作人用户 ID；为空时创建待分派制作单。" }
+        reviewerId: { type: string, format: uuid, description: "独立审核人用户 ID，不能与制作人相同。" }
+        dueAt: { type: string, format: date-time, description: "稿件交付截止时间，必须晚于当前且不晚于使用开始时间。" }
+        targetAssetId: { type: ["string", "null"], format: uuid, description: "修订路径必填的目标资产 ID；其他路径必须为空。" }
+    AssignWorkOrderRequest:
+      title: "分派制作单请求"
+      description: "分派或转派制作单，并更新独立审核人和交付截止。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, reviewerId, dueAt]
+      properties:
+        lockVersion: { type: integer, minimum: 0, description: "读取到的制作单乐观锁版本号。" }
+        assigneeId: { type: ["string", "null"], format: uuid, description: "制作人用户 ID；为空表示退回待分派。" }
+        reviewerId: { type: string, format: uuid, description: "独立审核人用户 ID。" }
+        dueAt: { type: string, format: date-time, description: "新的交付截止时间，必须晚于当前时间。" }
+    ReasonRequest:
+      title: "带原因的状态动作请求"
+      description: "使用乐观锁拒接或取消制作单并记录原因。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, reason]
+      properties:
+        lockVersion: { type: integer, minimum: 0, description: "读取到的制作单乐观锁版本号。" }
+        reason: { type: string, minLength: 1, maxLength: 1000, description: "拒接或取消原因。" }
+    SubmitDeliverableRequest:
+      title: "提交制作稿件请求"
+      description: "提交不可变稿件，冻结文件、来源许可和逐项验收证据。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, title, fileIds, sourceLicense, evidence]
+      properties:
+        lockVersion: { type: integer, minimum: 0, description: "提交时读取到的制作单乐观锁版本号。" }
+        title: { type: string, minLength: 1, maxLength: 512, description: "稿件标题。" }
+        fileIds: { type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: { type: string, format: uuid }, description: "由提交人上传至本单暂存资产的文件 ID。" }
+        sourceLicense: { $ref: '#/components/schemas/SourceLicense', description: "随稿冻结的来源许可声明。" }
+        evidence: { type: object, additionalProperties: { type: string, minLength: 1, maxLength: 1000 }, description: "验收项到举证说明的映射，键必须完整覆盖制作单验收项。" }
+        notes: { type: ["string", "null"], maxLength: 2000, description: "提交或返工修订说明。" }
+    ReviewDeliverableRequest:
+      title: "审核稿件请求"
+      description: "审核人对当前不可变稿件逐项给出结论并批准或退回。"
+      type: object
+      additionalProperties: false
+      required: [lockVersion, approved, reason, checks]
+      properties:
+        lockVersion: { type: integer, minimum: 0, description: "读取到的制作单乐观锁版本号。" }
+        approved: { type: boolean, description: "true 表示批准，false 表示退回。" }
+        reason: { type: string, minLength: 1, maxLength: 2000, description: "审核说明或退回原因。" }
+        checks: { type: object, additionalProperties: { $ref: '#/components/schemas/ReviewCheck' }, description: "验收项到审核结论的映射，键必须完整覆盖制作单验收项。" }
+    DeliverableVersion:
+      title: "不可变制作稿件"
+      description: "一次稿件提交冻结的文件摘要、来源许可、验收证据与提交人。"
+      type: object
+      additionalProperties: false
+      required: [id, workOrderId, submissionNumber, title, fileIds, fileDigests, sourceLicense, evidence, notes, status, submittedBy, submittedAt, lockVersion]
+      properties:
+        id: { type: string, format: uuid, description: "稿件版本 ID。" }
+        workOrderId: { type: string, format: uuid, description: "所属制作单 ID。" }
+        submissionNumber: { type: integer, minimum: 1, description: "制作单内递增提交序号。" }
+        title: { type: string, description: "稿件标题。" }
+        fileIds: { type: array, items: { type: string, format: uuid }, description: "冻结引用文件 ID。" }
+        fileDigests: { type: object, additionalProperties: { type: string }, description: "文件 ID 到提交时 SHA-256 摘要的映射。" }
+        sourceLicense: { $ref: '#/components/schemas/SourceLicense', description: "提交时冻结的来源许可声明。" }
+        evidence: { type: object, additionalProperties: { type: string }, description: "验收项到提交人举证说明的映射。" }
+        notes: { type: string, description: "提交说明。" }
+        status: { $ref: '#/components/schemas/DeliverableStatus', description: "当前稿件版本的审核状态。" }
+        submittedBy: { type: string, format: uuid, description: "稿件提交人用户 ID。" }
+        submittedAt: { type: string, format: date-time, description: "稿件提交时间。" }
+        lockVersion: { type: integer, minimum: 0, description: "稿件审核状态乐观锁版本。" }
+    DeliverableReview:
+      title: "稿件审核记录"
+      description: "对某个不可变稿件版本追加的逐项审核决定。"
+      type: object
+      additionalProperties: false
+      required: [id, workOrderId, deliverableId, reviewerId, approved, reason, checks, createdAt]
+      properties:
+        id: { type: string, format: uuid, description: "审核记录 ID。" }
+        workOrderId: { type: string, format: uuid, description: "所属制作单 ID。" }
+        deliverableId: { type: string, format: uuid, description: "被审核稿件 ID。" }
+        reviewerId: { type: string, format: uuid, description: "实际审核人用户 ID。" }
+        approved: { type: boolean, description: "true 表示通过，false 表示退回。" }
+        reason: { type: string, description: "审核说明或退回原因。" }
+        checks: { type: object, additionalProperties: { $ref: '#/components/schemas/ReviewCheck' }, description: "验收项到审核结论的映射。" }
+        createdAt: { type: string, format: date-time, description: "审核决定时间。" }
+    WorkOrderTimelineEvent:
+      title: "制作单时间线事件"
+      description: "制作单分派、接单、提交、审核、取消和发布的追加事件。"
+      type: object
+      additionalProperties: false
+      required: [id, actorId, eventType, detail, createdAt]
+      properties:
+        id: { type: string, format: uuid, description: "事件 ID。" }
+        actorId: { type: string, format: uuid, description: "执行动作的用户 ID。" }
+        eventType: { type: string, description: "事件类型代码。" }
+        detail: { type: string, description: "事件说明或原因。" }
+        createdAt: { type: string, format: date-time, description: "事件发生时间。" }
+    WorkOrderDetail:
+      title: "制作单详情"
+      description: "制作单、全部稿件版本、历史审核决定和时间线的聚合视图。"
+      type: object
+      additionalProperties: false
+      required: [order, deliverables, reviews, timeline]
+      properties:
+        order: { $ref: '#/components/schemas/WorkOrder', description: "制作单当前状态与快照。" }
+        deliverables: { type: array, items: { $ref: '#/components/schemas/DeliverableVersion' }, description: "按提交序号倒序排列的全部稿件版本。" }
+        reviews: { type: array, items: { $ref: '#/components/schemas/DeliverableReview' }, description: "追加保存的稿件审核决定。" }
+        timeline: { type: array, items: { $ref: '#/components/schemas/WorkOrderTimelineEvent' }, description: "按时间正序排列的制作单事件。" }
+    WorkOrderCandidate:
+      title: "可派制作与审核成员"
+      description: "本空间有效且具备制作执行或审核能力的成员。"
+      type: object
+      additionalProperties: false
+      required: [userId, username, displayName, canProduce, canReview]
+      properties:
+        userId: { type: string, format: uuid, description: "成员用户账户 ID。" }
+        username: { type: string, description: "成员登录名。" }
+        displayName: { type: string, description: "成员展示名。" }
+        canProduce: { type: boolean, description: "是否可作为制作人分派。" }
+        canReview: { type: boolean, description: "是否可作为独立审核人分派。" }
+    PlanPage:
+      title: "计划分页"
+      description: "内容准备计划分页结果。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Plan' }, description: "当前页计划。" }
+        page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+        size: { type: integer, minimum: 1, maximum: 100, description: "每页数量。" }
+        hasMore: { type: boolean, description: "是否还有下一页。" }
+    RequirementPage:
+      title: "计划需求分页"
+      description: "计划需求及当前修订分页结果。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Requirement' }, description: "当前页需求。" }
+        page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+        size: { type: integer, minimum: 1, maximum: 100, description: "每页数量。" }
+        hasMore: { type: boolean, description: "是否还有下一页。" }
+    CoverageRunPage:
+      title: "覆盖批次分页"
+      description: "历史覆盖批次分页结果。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/CoverageRun' }, description: "当前页覆盖批次。" }
+        page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+        size: { type: integer, minimum: 1, maximum: 100, description: "每页数量。" }
+        hasMore: { type: boolean, description: "是否还有下一页。" }
+    GapPage:
+      title: "缺口分页"
+      description: "持续缺口分页结果。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Gap' }, description: "当前页缺口。" }
+        page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+        size: { type: integer, minimum: 1, maximum: 100, description: "每页数量。" }
+        hasMore: { type: boolean, description: "是否还有下一页。" }
+    WorkOrderPage:
+      title: "制作单分页"
+      description: "当前权限范围内的制作单分页结果。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/WorkOrder' }, description: "当前页制作单。" }
+        page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+        size: { type: integer, minimum: 1, maximum: 100, description: "每页数量。" }
+        hasMore: { type: boolean, description: "是否还有下一页。" }
+    WorkOrderCandidatePage:
+      title: "可派成员分页"
+      description: "可派制作人和审核人分页结果。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/WorkOrderCandidate' }, description: "当前页可派成员。" }
+        page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+        size: { type: integer, minimum: 1, maximum: 100, description: "每页数量。" }
+        hasMore: { type: boolean, description: "是否还有下一页。" }
+    ApiResponsePlanPage:
+      title: "计划分页响应"
+      description: "统一响应信封，data 为内容准备计划分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/PlanPage', description: "接口返回的计划分页数据。" }
+    ApiResponsePlan:
+      title: "计划响应"
+      description: "统一响应信封，data 为单个内容准备计划。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/Plan', description: "接口返回的计划数据。" }
+    ApiResponseRequirementPage:
+      title: "需求分页响应"
+      description: "统一响应信封，data 为计划需求分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/RequirementPage', description: "接口返回的当前需求及修订分页。" }
+    ApiResponseRequirement:
+      title: "需求响应"
+      description: "统一响应信封，data 为单个计划需求及当前修订。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/Requirement', description: "接口返回的需求及当前修订。" }
+    ApiResponseCoverageView:
+      title: "计划覆盖响应"
+      description: "统一响应信封，data 为计划、最近覆盖批次、结果行和缺口。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/CoverageView', description: "接口返回的覆盖视图。" }
+    ApiResponseCoverageRunPage:
+      title: "覆盖历史分页响应"
+      description: "统一响应信封，data 为历史覆盖批次分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/CoverageRunPage', description: "接口返回的历史覆盖批次分页。" }
+    ApiResponseGapPage:
+      title: "缺口分页响应"
+      description: "统一响应信封，data 为持续缺口分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/GapPage', description: "接口返回的持续缺口分页。" }
+    ApiResponseWorkOrderPage:
+      title: "制作单分页响应"
+      description: "统一响应信封，data 为当前权限范围内的制作单分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/WorkOrderPage', description: "接口返回的制作单分页。" }
+    ApiResponseWorkOrder:
+      title: "制作单响应"
+      description: "统一响应信封，data 为单个制作单。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/WorkOrder', description: "接口返回的制作单。" }
+    ApiResponseWorkOrderCandidatePage:
+      title: "可派成员分页响应"
+      description: "统一响应信封，data 为可派制作人和审核人分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/WorkOrderCandidatePage', description: "接口返回的可派成员分页。" }
+    ApiResponseWorkOrderDetail:
+      title: "制作单详情响应"
+      description: "统一响应信封，data 为制作单、稿件、审核和时间线聚合。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/WorkOrderDetail', description: "接口返回的制作单详情。" }
+    ApiResponseDeliverable:
+      title: "稿件响应"
+      description: "统一响应信封，data 为不可变制作稿件版本。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/DeliverableVersion', description: "接口返回的稿件版本。" }
+    ApiResponseDeliverableReview:
+      title: "稿件审核响应"
+      description: "统一响应信封，data 为追加保存的稿件审核记录。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/DeliverableReview', description: "接口返回的稿件审核记录。" }

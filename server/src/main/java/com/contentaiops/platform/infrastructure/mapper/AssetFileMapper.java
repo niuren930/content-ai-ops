@@ -22,11 +22,17 @@ public interface AssetFileMapper extends BaseMapper<AssetFileEntity> {
     @Select(
             "SELECT EXISTS (SELECT 1 FROM asset_file af JOIN asset a ON a.workspace_id = af.workspace_id AND a.id = af.asset_id "
                     + "WHERE af.workspace_id = #{workspaceId} AND af.file_object_id = #{fileId} AND a.status <> 'WITHDRAWN' AND ("
-                    + "(af.created_by = CAST(#{actorId} AS text) AND NOT EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v ON v.workspace_id = vf.workspace_id AND v.id = vf.version_id WHERE vf.workspace_id = af.workspace_id AND vf.file_id = af.file_object_id AND v.asset_id = af.asset_id))"
+                    + "(af.created_by = CAST(#{actorId} AS text) AND NOT EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v ON v.workspace_id = vf.workspace_id AND v.id = vf.version_id WHERE vf.workspace_id = af.workspace_id AND vf.file_id = af.file_object_id AND v.asset_id = af.asset_id)"
+                    + " AND NOT EXISTS (SELECT 1 FROM work_order wo WHERE wo.workspace_id = af.workspace_id AND wo.staging_asset_id = af.asset_id))"
                     + " OR EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v ON v.workspace_id = vf.workspace_id AND v.id = vf.version_id WHERE vf.workspace_id = af.workspace_id AND vf.file_id = af.file_object_id AND v.asset_id = af.asset_id AND "
                     + ACTIVE_VERSION + " AND (v.created_by = #{actorId} OR v.reviewer_id = #{actorId}))) )")
     boolean hasAccessibleAsset(
             @Param("workspaceId") UUID workspaceId, @Param("fileId") UUID fileId, @Param("actorId") UUID actorId);
+
+    @Select("SELECT EXISTS (SELECT 1 FROM work_order wo WHERE wo.workspace_id = #{workspaceId}"
+            + " AND wo.staging_asset_id = #{assetId}"
+            + " AND NOT (wo.path IN ('CREATE','SOURCE') AND wo.status = 'PUBLISHED'))")
+    boolean isWorkOrderStagingAsset(@Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId);
 
     @Select(
             "SELECT af.id AS attachment_id, af.created_by AS attachment_created_by, af.created_at AS attachment_created_at, "
@@ -50,9 +56,11 @@ public interface AssetFileMapper extends BaseMapper<AssetFileEntity> {
                 WHERE af.workspace_id = #{workspaceId} AND af.file_object_id = #{fileId}
                   AND a.status <> 'WITHDRAWN'
                   AND (
-                    NOT EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v
+                    (NOT EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v
                       ON v.workspace_id = vf.workspace_id AND v.id = vf.version_id
                       WHERE vf.workspace_id = af.workspace_id AND vf.file_id = af.file_object_id AND v.asset_id = af.asset_id)
+                     AND NOT EXISTS (SELECT 1 FROM work_order wo
+                       WHERE wo.workspace_id = af.workspace_id AND wo.staging_asset_id = af.asset_id))
                     OR EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v
                       ON v.workspace_id = vf.workspace_id AND v.id = vf.version_id
                       WHERE vf.workspace_id = af.workspace_id AND vf.file_id = af.file_object_id AND v.asset_id = af.asset_id

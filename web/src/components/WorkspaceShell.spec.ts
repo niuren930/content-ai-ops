@@ -29,6 +29,8 @@ describe('WorkspaceShell context', () => {
 
   it('hides unauthorized menus and write actions for a reader', () => {
     const wrapper = mount(WorkspaceShell, { props: { ...props, permissions: ['ASSET_READ', 'FILE_READ'] } })
+    expect(wrapper.get('nav').text()).not.toContain('计划与缺口')
+    expect(wrapper.get('nav').text()).not.toContain('制作与审核')
     expect(wrapper.get('nav').text()).not.toContain('成员与权限')
     expect(wrapper.get('nav').text()).not.toContain('审计记录')
     expect(wrapper.find('input[placeholder="资产标题"]').exists()).toBe(false)

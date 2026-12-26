@@ -8,12 +8,14 @@ import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
+import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.workspace.ContentScope;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
+import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -24,14 +26,20 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AssetApplicationService {
     private final AssetRepository assets;
+    private final WorkspaceRepository workspaces;
     private final WorkspaceAccessService access;
     private final AuditService audit;
     private final Clock clock;
 
     /** 创建资产应用服务并注入仓储、权限、审计与时钟依赖。 */
     public AssetApplicationService(
-            AssetRepository assets, WorkspaceAccessService access, AuditService audit, Clock clock) {
+            AssetRepository assets,
+            WorkspaceRepository workspaces,
+            WorkspaceAccessService access,
+            AuditService audit,
+            Clock clock) {
         this.assets = assets;
+        this.workspaces = workspaces;
         this.access = access;
         this.audit = audit;
         this.clock = clock;
@@ -76,6 +84,11 @@ public class AssetApplicationService {
         if (ContentScope.restrictedActor(context) != null && !assets.isVisibleTo(workspaceId, assetId, actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
         }
+        if (assets.isWorkOrderStaging(workspaceId, assetId)
+                && !context.membership().roles().contains(WorkspaceRole.OPERATOR)
+                && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        }
         Asset asset = assets.findById(context.workspaceId(), assetId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
         audit.recordReadSuccess(
@@ -104,6 +117,7 @@ public class AssetApplicationService {
     @Transactional
     public Asset withdraw(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WITHDRAW, request);
+        workspaces.lockQualification(workspaceId);
         Asset asset = assets.findById(context.workspaceId(), assetId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
         asset.withdraw(OffsetDateTime.now(clock));

@@ -2,6 +2,7 @@ package com.contentaiops.platform.infrastructure.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.MembershipEntity;
+import com.contentaiops.platform.infrastructure.persistence.entity.UserSummaryRow;
 import java.util.List;
 import java.util.UUID;
 import org.apache.ibatis.annotations.Delete;
@@ -54,6 +55,40 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             """)
     List<MembershipEntity> selectMembers(
             @Param("workspaceId") UUID workspaceId, @Param("offset") long offset, @Param("limit") int limit);
+
+    /** 仅分页有效制作或审核候选角色，保证过滤发生在 LIMIT/OFFSET 之前。 */
+    @Select(
+            """
+            SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version,
+                   (SELECT string_agg(r.role_code, ',' ORDER BY r.role_code) FROM membership_role r
+                    WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
+                   u.username, u.display_name
+            FROM membership m
+            JOIN user_account u ON u.id = m.user_id
+            WHERE m.workspace_id = #{workspaceId} AND m.status = 'ACTIVE' AND u.status = 'ACTIVE'
+              AND EXISTS (SELECT 1 FROM membership_role r
+                WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id
+                  AND r.role_code IN ('PRODUCER','REVIEWER'))
+            ORDER BY m.created_at, m.id
+            LIMIT #{limit} OFFSET #{offset}
+            """)
+    List<MembershipEntity> workOrderCandidates(
+            @Param("workspaceId") UUID workspaceId, @Param("offset") long offset, @Param("limit") int limit);
+
+    @Select(
+            """
+            <script>
+            SELECT u.id, u.display_name
+            FROM user_account u
+            JOIN membership m ON m.user_id = u.id AND m.workspace_id = #{workspaceId}
+            WHERE u.id IN
+              <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+                #{userId}
+              </foreach>
+            </script>
+            """)
+    List<UserSummaryRow> userDisplayNames(
+            @Param("workspaceId") UUID workspaceId, @Param("userIds") java.util.Collection<UUID> userIds);
 
     @Select("SELECT id::text FROM workspace WHERE id = #{workspaceId} FOR NO KEY UPDATE")
     String lockWorkspace(@Param("workspaceId") UUID workspaceId);

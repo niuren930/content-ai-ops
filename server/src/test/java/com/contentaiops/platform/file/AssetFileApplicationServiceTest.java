@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -439,6 +441,22 @@ class AssetFileApplicationServiceTest {
                 ApplicationExceptions.Forbidden.class,
                 () -> service.download(workspaceId, file.id(), actorId, REQUEST));
         verify(storage, never()).open(anyString());
+    }
+
+    @Test
+    void publisherCannotListFilesOfUnpublishedWorkOrderStagingAsset() {
+        WorkspaceMembership publisher = new WorkspaceMembership(
+                workspaceId, actorId, "publisher", "Publisher", WorkspaceRole.PUBLISHER, MembershipStatus.ACTIVE);
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, REQUEST))
+                .thenReturn(new WorkspaceContext(workspaceId, actorId, publisher));
+        when(assets.findById(workspaceId, assetId)).thenReturn(Optional.of(asset));
+        when(assetFiles.isWorkOrderStagingAsset(workspaceId, assetId)).thenReturn(true);
+        when(assets.isOwnedBy(workspaceId, assetId, actorId)).thenReturn(false);
+
+        assertThrows(
+                ApplicationExceptions.NotFound.class,
+                () -> service.list(workspaceId, assetId, new PageRequest(0, 20), actorId, REQUEST));
+        verify(assetFiles, never()).findByAsset(any(), any(), anyLong(), anyInt());
     }
 
     private void stubWritableAsset() {

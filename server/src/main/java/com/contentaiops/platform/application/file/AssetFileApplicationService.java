@@ -23,6 +23,7 @@ import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.file.SecurityStatus;
 import com.contentaiops.platform.domain.processing.OutboxEvent;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
+import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -146,6 +147,11 @@ public class AssetFileApplicationService {
         }
         if (ContentScope.restrictedActor(context) != null && !assets.isVisibleTo(workspaceId, assetId, actorId))
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        if (assetFiles.isWorkOrderStagingAsset(workspaceId, assetId)
+                && !context.membership().roles().contains(WorkspaceRole.OPERATOR)
+                && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        }
         var fetched = ContentScope.restrictedActor(context) == null
                 ? assetFiles.findByAsset(context.workspaceId(), assetId, page.offset(), page.fetchSize())
                 : assetFiles.findVisibleByAsset(workspaceId, assetId, actorId, page.offset(), page.fetchSize());

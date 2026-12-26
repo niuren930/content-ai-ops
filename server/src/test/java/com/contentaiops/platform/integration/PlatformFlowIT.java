@@ -879,6 +879,247 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.data.currentVersionId").doesNotExist());
     }
 
+    @Test
+    void planCoverageWorkOrderReturnResubmitAndPublishFormOneTraceableFlow() throws Exception {
+        String owner = registerAndLogin("planning-owner");
+        String producer = registerAndLogin("planning-producer");
+        String reviewer = registerAndLogin("planning-reviewer");
+        String workspaceId = createWorkspace(owner, "Planning workflow");
+        String producerId = addMember(owner, workspaceId, producer, List.of("PRODUCER"))
+                .path("userId")
+                .asText();
+        String reviewerId = addMember(owner, workspaceId, reviewer, List.of("REVIEWER"))
+                .path("userId")
+                .asText();
+        var now = OffsetDateTime.now(clock);
+        String plansRoot = "/api/v1/workspaces/" + workspaceId + "/plans";
+        MvcResult planCreated = mockMvc.perform(post(plansRoot)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "title",
+                                "期中复习资料准备",
+                                "purpose",
+                                "EXTERNAL",
+                                "audience",
+                                "consultants",
+                                "channel",
+                                "LOCAL",
+                                "region",
+                                "CN",
+                                "timezone",
+                                "UTC",
+                                "useFrom",
+                                now.plusDays(5),
+                                "useUntil",
+                                now.plusDays(10),
+                                "preparationDeadline",
+                                now.plusDays(1)))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String planId = dataValue(planCreated, "id");
+        mockMvc.perform(post(plansRoot + "/" + planId + "/requirements")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "stableKey",
+                                "case",
+                                "title",
+                                "期中案例",
+                                "typeCode",
+                                "case",
+                                "quantity",
+                                1,
+                                "required",
+                                true,
+                                "deadlineAt",
+                                now.plusDays(3),
+                                "acceptanceItems",
+                                List.of("CONTENT_CORRECT", "FORMAT_READABLE"),
+                                "changeReason",
+                                "首次创建"))))
+                .andExpect(status().isCreated());
+        MvcResult planAfterRequirement = mockMvc.perform(
+                        get(plansRoot + "/" + planId).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andReturn();
+        long planLock = objectMapper
+                .readTree(planAfterRequirement.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data")
+                .path("lockVersion")
+                .asLong();
+        mockMvc.perform(post(plansRoot + "/" + planId + "/activate")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", planLock))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"));
+        MvcResult coverageResult = mockMvc.perform(post(plansRoot + "/" + planId + "/coverage/recalculate")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.run.summary.missingQuantity").value(1))
+                .andReturn();
+        JsonNode gap = objectMapper
+                .readTree(coverageResult.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data")
+                .path("gaps")
+                .get(0);
+        String gapId = gap.path("id").asText();
+        String requirementRevisionId = gap.path("requirementRevisionId").asText();
+        String workOrdersRoot = "/api/v1/workspaces/" + workspaceId + "/work-orders";
+        MvcResult orderCreated = mockMvc.perform(post(workOrdersRoot)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "gapId",
+                                gapId,
+                                "requirementRevisionId",
+                                requirementRevisionId,
+                                "path",
+                                "CREATE",
+                                "title",
+                                "补充期中案例",
+                                "formatSpec",
+                                "PDF，版式清晰",
+                                "quantity",
+                                1,
+                                "assigneeId",
+                                producerId,
+                                "reviewerId",
+                                reviewerId,
+                                "dueAt",
+                                now.plusDays(2)))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.status").value("ASSIGNED"))
+                .andReturn();
+        JsonNode createdOrder = objectMapper
+                .readTree(orderCreated.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data");
+        String orderId = createdOrder.path("id").asText();
+        String stagingAssetId = createdOrder.path("stagingAssetId").asText();
+        mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/accept")
+                        .header("satoken", producer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 0))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("IN_PROGRESS"));
+        String fileId = dataValue(
+                uploadFile(
+                                producer,
+                                workspaceId,
+                                stagingAssetId,
+                                "case-v1.txt",
+                                "text/plain",
+                                "case v1".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        processing.runBatch(100);
+        var sourceLicense = new com.contentaiops.platform.domain.asset.SourceLicense(
+                "SELF_AUTHORED",
+                "Synthetic source",
+                "Example team",
+                "Created",
+                now,
+                "Internal source",
+                "Synthetic evidence",
+                java.util.Set.of("EXTERNAL"),
+                java.util.Set.of("consultants"),
+                java.util.Set.of("LOCAL"),
+                java.util.Set.of("CN"),
+                now.minusDays(1),
+                now.plusDays(30));
+        Map<String, String> evidence = Map.of("CONTENT_CORRECT", "内容已核对", "FORMAT_READABLE", "版式已核对");
+        MvcResult firstDeliverable = mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/deliverables")
+                        .header("satoken", producer)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                1,
+                                "title",
+                                "补充期中案例 v1",
+                                "fileIds",
+                                List.of(fileId),
+                                "sourceLicense",
+                                sourceLicense,
+                                "evidence",
+                                evidence,
+                                "notes",
+                                "初稿"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String firstDeliverableId = dataValue(firstDeliverable, "id");
+        mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/deliverables/" + firstDeliverableId + "/review")
+                        .header("satoken", reviewer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                2,
+                                "approved",
+                                false,
+                                "reason",
+                                "案例依据不足",
+                                "checks",
+                                Map.of("CONTENT_CORRECT", "ISSUE", "FORMAT_READABLE", "PASS")))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.approved").value(false));
+        MvcResult secondDeliverable = mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/deliverables")
+                        .header("satoken", producer)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                3,
+                                "title",
+                                "补充期中案例 v2",
+                                "fileIds",
+                                List.of(fileId),
+                                "sourceLicense",
+                                sourceLicense,
+                                "evidence",
+                                Map.of("CONTENT_CORRECT", "已补充案例依据", "FORMAT_READABLE", "版式已核对"),
+                                "notes",
+                                "按退回意见修订"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String secondDeliverableId = dataValue(secondDeliverable, "id");
+        mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/deliverables/" + secondDeliverableId + "/review")
+                        .header("satoken", reviewer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                4,
+                                "approved",
+                                true,
+                                "reason",
+                                "逐项复核通过",
+                                "checks",
+                                Map.of("CONTENT_CORRECT", "PASS", "FORMAT_READABLE", "PASS")))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.approved").value(true));
+        MvcResult published = mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/publish")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 5))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PUBLISHED"))
+                .andReturn();
+        String publishedVersionId = dataValue(published, "publishedVersionId");
+        mockMvc.perform(get(workOrdersRoot + "/" + orderId).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.deliverables.length()").value(2))
+                .andExpect(jsonPath("$.data.reviews[0].reason").value("案例依据不足"))
+                .andExpect(jsonPath("$.data.order.publishedVersionId").value(publishedVersionId));
+        mockMvc.perform(get(plansRoot + "/" + planId + "/coverage").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.gaps[0].reservedQuantity").value(0))
+                .andExpect(jsonPath("$.data.gaps[0].fulfilledQuantity").value(1));
+    }
+
     private JsonNode currentMembership(String token, String workspaceId) throws Exception {
         MvcResult result = mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/members/me", workspaceId)
                         .header("satoken", token))

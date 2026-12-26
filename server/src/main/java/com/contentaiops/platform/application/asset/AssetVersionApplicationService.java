@@ -203,6 +203,7 @@ public class AssetVersionApplicationService {
             String reason,
             UUID actorId,
             RequestMetadata request) {
+        workspaces.lockQualification(workspaceId);
         writeContext(workspaceId, assetId, actorId, WorkspacePermission.ASSET_PUBLISH, request);
         requireReason(reason);
         AssetVersion result = save(
@@ -225,6 +226,7 @@ public class AssetVersionApplicationService {
             PublicationScope scope,
             UUID actorId,
             RequestMetadata request) {
+        workspaces.lockQualification(workspaceId);
         writeContext(workspaceId, assetId, actorId, WorkspacePermission.ASSET_PUBLISH, request);
         AssetVersion current = current(workspaceId, assetId, versionId, expectedVersion);
         AssetVersion published = current.publish(scope, OffsetDateTime.now(clock));
@@ -249,6 +251,7 @@ public class AssetVersionApplicationService {
             String reason,
             UUID actorId,
             RequestMetadata request) {
+        workspaces.lockQualification(workspaceId);
         writeContext(workspaceId, assetId, actorId, WorkspacePermission.ASSET_WITHDRAW, request);
         requireReason(reason);
         AssetVersion result = save(

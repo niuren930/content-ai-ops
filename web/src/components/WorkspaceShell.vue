@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import type { Asset, AssetFile, AuditEvent, Member, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission } from '../types/api'
+import { ref, watch } from 'vue'
+import type { Asset, AssetFile, AuditEvent, Member, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
 import AuditPanel from './AuditPanel.vue'
 import MembersPanel from './MembersPanel.vue'
 import OverviewPanel from './OverviewPanel.vue'
 import type { PlatformApi } from '../api/platform'
 import AssetVersionsPanel from './AssetVersionsPanel.vue'
+import PlanningPanel from './PlanningPanel.vue'
+import WorkOrdersPanel from './WorkOrdersPanel.vue'
 
 const props = defineProps<{
   api?: PlatformApi
@@ -69,6 +72,24 @@ function forwardUpdateMember(userId: string, update: MemberUpdate) {
 function can(permission: WorkspacePermission) {
   return props.permissions.includes(permission)
 }
+
+const workOrderPrefill = ref<WorkOrderPrefill | null>(null)
+
+watch(() => props.selectedWorkspaceId, () => {
+  workOrderPrefill.value = null
+})
+
+/** 从覆盖结果打开当前正式资产，并把页面切到资源中心。 */
+function openAsset(assetId: string) {
+  emit('selectAsset', assetId)
+  emit('setPage', 'assets')
+}
+
+/** 将缺口上下文带到制作单页面，便于运营直接派单。 */
+function openWorkOrder(prefill: WorkOrderPrefill) {
+  workOrderPrefill.value = prefill
+  emit('setPage', 'work-orders')
+}
 </script>
 
 <template>
@@ -88,6 +109,12 @@ function can(permission: WorkspacePermission) {
         </button>
         <button v-if="can('ASSET_READ')" type="button" :class="{ current: props.page === 'assets' }" @click="emit('setPage', 'assets')">
           内容资产
+        </button>
+        <button v-if="can('PLAN_READ')" type="button" :class="{ current: props.page === 'planning' }" @click="emit('setPage', 'planning')">
+          计划与缺口
+        </button>
+        <button v-if="can('WORK_ORDER_READ')" type="button" :class="{ current: props.page === 'work-orders' }" @click="emit('setPage', 'work-orders')">
+          制作与审核
         </button>
         <button v-if="can('WORKSPACE_MANAGE_MEMBERS')" type="button" :class="{ current: props.page === 'members' }" @click="emit('setPage', 'members')">
           成员与权限
@@ -138,6 +165,27 @@ function can(permission: WorkspacePermission) {
         @upload-asset-file="forwardUploadAssetFile"
         @load-more-asset-files="emit('loadMoreAssetFiles')"
         @download-asset-file="emit('downloadAssetFile', $event)"
+      />
+      <PlanningPanel
+        v-else-if="props.page === 'planning' && can('PLAN_READ') && props.api"
+        :key="`planning/${props.selectedWorkspaceId}`"
+        :api="props.api"
+        :workspace-id="props.selectedWorkspaceId"
+        :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
+        :permissions="props.permissions"
+        @open-asset="openAsset"
+        @open-work-order="openWorkOrder"
+      />
+      <WorkOrdersPanel
+        v-else-if="props.page === 'work-orders' && can('WORK_ORDER_READ') && props.api"
+        :key="`work-orders/${props.selectedWorkspaceId}`"
+        :api="props.api"
+        :workspace-id="props.selectedWorkspaceId"
+        :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
+        :user-id="props.user?.id ?? ''"
+        :permissions="props.permissions"
+        :prefill="workOrderPrefill"
+        @prefill-consumed="workOrderPrefill = null"
       />
       <MembersPanel
         v-else-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS')"

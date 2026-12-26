@@ -47,5 +47,23 @@ public enum AuditAction {
     /** 下载文件内容。 */
     FILE_DOWNLOAD,
     /** 完成文件恶意内容扫描。 */
-    FILE_SECURITY_SCAN
+    FILE_SECURITY_SCAN,
+    /** 创建内容准备计划。 */
+    PLAN_CREATE,
+    /** 修改或启用内容准备计划。 */
+    PLAN_UPDATE,
+    /** 创建或修订计划需求。 */
+    REQUIREMENT_WRITE,
+    /** 发起覆盖计算并追加不可变批次。 */
+    COVERAGE_RUN,
+    /** 创建制作单并预占缺口。 */
+    WORK_ORDER_CREATE,
+    /** 分派、接单、拒接或取消制作单。 */
+    WORK_ORDER_UPDATE,
+    /** 提交不可变制作稿件。 */
+    DELIVERABLE_SUBMIT,
+    /** 审核制作稿件并记录逐项结论。 */
+    DELIVERABLE_REVIEW,
+    /** 将通过审核的稿件发布为正式资产版本。 */
+    WORK_ORDER_PUBLISH
 }

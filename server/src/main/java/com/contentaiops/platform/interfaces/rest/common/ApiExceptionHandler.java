@@ -6,6 +6,8 @@ import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.common.context.RequestContext;
 import com.contentaiops.platform.domain.asset.AssetStateException;
 import com.contentaiops.platform.domain.file.InvalidFileException;
+import com.contentaiops.platform.domain.planning.PlanningStateException;
+import com.contentaiops.platform.domain.workorder.WorkOrderStateException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
@@ -70,6 +72,13 @@ public class ApiExceptionHandler {
         return error(HttpStatus.CONFLICT, "ASSET_STATE_CONFLICT", exception.getMessage(), request);
     }
 
+    /** 将计划和制作单状态流转失败转换为 409 问题响应。 */
+    @ExceptionHandler({PlanningStateException.class, WorkOrderStateException.class})
+    public ResponseEntity<ApiError> handlePlanningStateConflict(
+            RuntimeException exception, HttpServletRequest request) {
+        return error(HttpStatus.CONFLICT, "WORKFLOW_STATE_CONFLICT", exception.getMessage(), request);
+    }
+
     /** 将文件存储故障转换为不泄露内部路径的 500 问题响应。 */
     @ExceptionHandler(ApplicationExceptions.StorageFailure.class)
     public ResponseEntity<ApiError> handleStorageFailure(
@@ -88,6 +97,7 @@ public class ApiExceptionHandler {
     /** 将参数校验与请求解析异常转换为中文 400 问题响应。 */
     @ExceptionHandler({
         ApplicationExceptions.BadRequest.class,
+        IllegalArgumentException.class,
         InvalidFileException.class,
         MethodArgumentNotValidException.class,
         MethodArgumentTypeMismatchException.class,

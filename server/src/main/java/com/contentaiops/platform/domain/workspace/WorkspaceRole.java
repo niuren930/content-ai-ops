@@ -23,25 +23,46 @@ public enum WorkspaceRole {
             WorkspacePermission.ASSET_READ,
             WorkspacePermission.ASSET_WRITE,
             WorkspacePermission.FILE_READ,
-            WorkspacePermission.FILE_WRITE),
+            WorkspacePermission.FILE_WRITE,
+            WorkspacePermission.PLAN_READ,
+            WorkspacePermission.PLAN_MANAGE,
+            WorkspacePermission.COVERAGE_RUN,
+            WorkspacePermission.GAP_READ,
+            WorkspacePermission.GAP_MANAGE,
+            WorkspacePermission.WORK_ORDER_READ,
+            WorkspacePermission.WORK_ORDER_CREATE,
+            WorkspacePermission.WORK_ORDER_MANAGE),
     /** 制作人员，可读写资产与文件。 */
     PRODUCER(
             WorkspacePermission.ASSET_READ,
             WorkspacePermission.ASSET_WRITE,
             WorkspacePermission.FILE_READ,
-            WorkspacePermission.FILE_WRITE),
+            WorkspacePermission.FILE_WRITE,
+            WorkspacePermission.WORK_ORDER_READ,
+            WorkspacePermission.WORK_ORDER_EXECUTE),
     /** 审核人员，可读取资产与文件。 */
-    REVIEWER(WorkspacePermission.ASSET_READ, WorkspacePermission.FILE_READ, WorkspacePermission.ASSET_REVIEW),
+    REVIEWER(
+            WorkspacePermission.ASSET_READ,
+            WorkspacePermission.FILE_READ,
+            WorkspacePermission.ASSET_REVIEW,
+            WorkspacePermission.WORK_ORDER_READ,
+            WorkspacePermission.WORK_ORDER_REVIEW),
     /** 发布负责人，发布与撤回权限独立于制作权限。 */
     PUBLISHER(
             WorkspacePermission.ASSET_READ,
             WorkspacePermission.FILE_READ,
             WorkspacePermission.ASSET_PUBLISH,
-            WorkspacePermission.ASSET_WITHDRAW),
+            WorkspacePermission.ASSET_WITHDRAW,
+            WorkspacePermission.WORK_ORDER_READ),
     /** 内容使用者；通过后续受控领取入口访问，不授予后台原文件读取权。 */
     CONSUMER(),
     /** 只读成员，可读取资产与文件。 */
-    VIEWER(WorkspacePermission.ASSET_READ, WorkspacePermission.FILE_READ);
+    VIEWER(
+            WorkspacePermission.ASSET_READ,
+            WorkspacePermission.FILE_READ,
+            WorkspacePermission.PLAN_READ,
+            WorkspacePermission.GAP_READ,
+            WorkspacePermission.WORK_ORDER_READ);
 
     private final Set<WorkspacePermission> permissions;
 

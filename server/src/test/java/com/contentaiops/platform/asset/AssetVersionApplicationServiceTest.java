@@ -184,6 +184,7 @@ class AssetVersionApplicationServiceTest {
                 VersionStatus.PUBLISHED,
                 service.publish(WORKSPACE, ASSET, ready.id(), ready.lockVersion(), scope(), AUTHOR, request)
                         .status());
+        verify(workspaces, times(2)).lockQualification(WORKSPACE);
         verify(versions).setCurrent(WORKSPACE, ASSET, ready.id());
     }
 
@@ -196,6 +197,7 @@ class AssetVersionApplicationServiceTest {
                 VersionStatus.WITHDRAWN,
                 service.withdraw(WORKSPACE, ASSET, published.id(), published.lockVersion(), "Outdated", AUTHOR, request)
                         .status());
+        verify(workspaces).lockQualification(WORKSPACE);
         verify(versions).clearCurrent(WORKSPACE, ASSET, published.id());
         verify(versions, never()).setCurrent(any(), any(), any());
     }

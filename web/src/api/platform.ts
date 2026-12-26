@@ -13,6 +13,21 @@ import type {
   PageResult,
   User,
   Workspace,
+  Plan,
+  RequirementSnapshot,
+  RequirementStatus,
+  CoverageView,
+  CoverageRun,
+  Gap,
+  WorkOrder,
+  WorkOrderStatus,
+  WorkOrderDetail,
+  WorkOrderCandidate,
+  WorkOrderPath,
+  DeliverableVersion,
+  DeliverableReview,
+  ReviewCheck,
+  SourceLicense,
 } from '../types/api'
 import type { ApiClient } from './client'
 
@@ -27,6 +42,58 @@ export interface RegisterPayload {
 export interface LoginPayload {
   username: string
   password: string
+}
+
+/** 创建或修改计划时提交的可编辑配置。 */
+export interface PlanPayload {
+  title: string
+  purpose: Plan['purpose']
+  audience: string
+  channel: string
+  region: string
+  timezone: string
+  useFrom: string
+  useUntil: string
+  preparationDeadline: string
+  ownerId?: string | null
+}
+
+/** 创建或修改需求时提交的不可变修订字段。 */
+export interface RequirementPayload {
+  stableKey?: string
+  status?: RequirementStatus
+  title: string
+  typeCode: string
+  quantity: number
+  required: boolean
+  deadlineAt: string
+  acceptanceItems: string[]
+  changeReason: string
+  lockVersion?: number
+}
+
+/** 从缺口创建制作单。 */
+export interface CreateWorkOrderPayload {
+  gapId: string
+  requirementRevisionId: string
+  path: WorkOrderPath
+  title: string
+  formatSpec: string
+  quantity: number
+  assigneeId: string | null
+  reviewerId: string
+  dueAt: string
+  targetAssetId: string | null
+}
+
+/** 提交不可变制作稿件。 */
+export interface DeliverablePayload {
+  lockVersion: number
+  title: string
+  fileIds: string[]
+  sourceLicense: SourceLicense
+  evidence: Record<string, string>
+  notes: string
 }
 
 /** 封装平台全部业务接口，统一维护路径与请求体结构。 */
@@ -170,6 +237,121 @@ export class PlatformApi {
   listAudit(workspaceId: string, page = 0, size = 50) {
     return this.client.request<PageResult<AuditEvent>>(
       `/workspaces/${workspaceId}/audit?page=${page}&size=${size}`,
+    )
+  }
+
+  listPlans(workspaceId: string, page = 0, size = 50) {
+    return this.client.request<PageResult<Plan>>(`/workspaces/${workspaceId}/plans?page=${page}&size=${size}`)
+  }
+
+  createPlan(workspaceId: string, requestKey: string, payload: PlanPayload) {
+    return this.client.request<Plan>(`/workspaces/${workspaceId}/plans`, {
+      method: 'POST', headers: { 'Idempotency-Key': requestKey }, body: JSON.stringify(payload),
+    })
+  }
+
+  updatePlan(workspaceId: string, planId: string, lockVersion: number, payload: PlanPayload) {
+    return this.client.request<Plan>(`/workspaces/${workspaceId}/plans/${planId}`, {
+      method: 'PATCH', body: JSON.stringify({ ...payload, lockVersion }),
+    })
+  }
+
+  activatePlan(workspaceId: string, planId: string, lockVersion: number) {
+    return this.client.request<Plan>(`/workspaces/${workspaceId}/plans/${planId}/activate`, {
+      method: 'POST', body: JSON.stringify({ lockVersion }),
+    })
+  }
+
+  listRequirements(workspaceId: string, planId: string, page = 0, size = 50) {
+    return this.client.request<PageResult<RequirementSnapshot>>(
+      `/workspaces/${workspaceId}/plans/${planId}/requirements?page=${page}&size=${size}`,
+    )
+  }
+
+  createRequirement(workspaceId: string, planId: string, payload: RequirementPayload) {
+    return this.client.request<RequirementSnapshot>(`/workspaces/${workspaceId}/plans/${planId}/requirements`, {
+      method: 'POST', body: JSON.stringify(payload),
+    })
+  }
+
+  updateRequirement(workspaceId: string, planId: string, requirementId: string, payload: RequirementPayload) {
+    return this.client.request<RequirementSnapshot>(
+      `/workspaces/${workspaceId}/plans/${planId}/requirements/${requirementId}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    )
+  }
+
+  getCoverage(workspaceId: string, planId: string) {
+    return this.client.request<CoverageView>(`/workspaces/${workspaceId}/plans/${planId}/coverage`)
+  }
+
+  recalculateCoverage(workspaceId: string, planId: string, requestKey: string) {
+    return this.client.request<CoverageView>(`/workspaces/${workspaceId}/plans/${planId}/coverage/recalculate`, {
+      method: 'POST', headers: { 'Idempotency-Key': requestKey },
+    })
+  }
+
+  listCoverageRuns(workspaceId: string, planId: string, page = 0, size = 20) {
+    return this.client.request<PageResult<CoverageRun>>(
+      `/workspaces/${workspaceId}/plans/${planId}/coverage/runs?page=${page}&size=${size}`,
+    )
+  }
+
+  listGaps(workspaceId: string, planId: string, page = 0, size = 100) {
+    return this.client.request<PageResult<Gap>>(
+      `/workspaces/${workspaceId}/plans/${planId}/gaps?page=${page}&size=${size}`,
+    )
+  }
+
+  listWorkOrders(workspaceId: string, status: WorkOrderStatus | '' = '', page = 0, size = 50) {
+    const filter = status ? `&status=${status}` : ''
+    return this.client.request<PageResult<WorkOrder>>(
+      `/workspaces/${workspaceId}/work-orders?page=${page}&size=${size}${filter}`,
+    )
+  }
+
+  listWorkOrderCandidates(workspaceId: string, page = 0, size = 100) {
+    return this.client.request<PageResult<WorkOrderCandidate>>(
+      `/workspaces/${workspaceId}/work-orders/candidates?page=${page}&size=${size}`,
+    )
+  }
+
+  createWorkOrder(workspaceId: string, requestKey: string, payload: CreateWorkOrderPayload) {
+    return this.client.request<WorkOrder>(`/workspaces/${workspaceId}/work-orders`, {
+      method: 'POST', headers: { 'Idempotency-Key': requestKey }, body: JSON.stringify(payload),
+    })
+  }
+
+  getWorkOrder(workspaceId: string, workOrderId: string) {
+    return this.client.request<WorkOrderDetail>(`/workspaces/${workspaceId}/work-orders/${workOrderId}`)
+  }
+
+  workOrderAction(workspaceId: string, workOrderId: string,
+    action: 'assign' | 'accept' | 'reject' | 'cancel' | 'publish', body: object) {
+    return this.client.request<WorkOrder>(
+      `/workspaces/${workspaceId}/work-orders/${workOrderId}/${action}`,
+      { method: 'POST', body: JSON.stringify(body) },
+    )
+  }
+
+  submitDeliverable(workspaceId: string, workOrderId: string, requestKey: string, payload: DeliverablePayload) {
+    return this.client.request<DeliverableVersion>(
+      `/workspaces/${workspaceId}/work-orders/${workOrderId}/deliverables`,
+      { method: 'POST', headers: { 'Idempotency-Key': requestKey }, body: JSON.stringify(payload) },
+    )
+  }
+
+  reviewDeliverable(workspaceId: string, workOrderId: string, deliverableId: string,
+    body: { lockVersion: number; approved: boolean; reason: string; checks: Record<string, ReviewCheck> }) {
+    return this.client.request<DeliverableReview>(
+      `/workspaces/${workspaceId}/work-orders/${workOrderId}/deliverables/${deliverableId}/review`,
+      { method: 'POST', body: JSON.stringify(body) },
+    )
+  }
+
+  downloadDeliverableFile(workspaceId: string, workOrderId: string, deliverableId: string, fileId: string) {
+    return this.client.download(
+      `/workspaces/${workspaceId}/work-orders/${workOrderId}/deliverables/${deliverableId}/files/${fileId}/content`,
     )
   }
 }

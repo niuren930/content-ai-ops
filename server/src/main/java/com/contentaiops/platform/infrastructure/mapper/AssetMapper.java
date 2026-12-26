@@ -13,6 +13,9 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface AssetMapper extends BaseMapper<AssetEntity> {
     String OWNED = "a.created_by = CAST(#{actorId} AS text)";
+    String HIDE_STAGING = "NOT EXISTS (SELECT 1 FROM work_order wo WHERE wo.workspace_id = a.workspace_id"
+            + " AND wo.staging_asset_id = a.id"
+            + " AND NOT (wo.path IN ('CREATE','SOURCE') AND wo.status = 'PUBLISHED'))";
     String VISIBLE = "(" + OWNED
             + " OR EXISTS (SELECT 1 FROM asset_file af WHERE af.workspace_id = a.workspace_id AND af.asset_id = a.id AND af.created_by = CAST(#{actorId} AS text))"
             + " OR EXISTS (SELECT 1 FROM asset_version v WHERE v.workspace_id = a.workspace_id AND v.asset_id = a.id AND (v.created_by = #{actorId} OR v.reviewer_id = #{actorId})))";
@@ -21,6 +24,14 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             "UPDATE asset SET created_by = CAST(#{actorId} AS text) WHERE workspace_id = #{workspaceId} AND id = #{assetId} AND created_by IS NULL")
     int recordCreator(
             @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("actorId") UUID actorId);
+
+    @Update(
+            "UPDATE asset SET created_by = CAST(#{actorId} AS text) WHERE workspace_id = #{workspaceId} AND id = #{assetId}")
+    int replaceCreator(
+            @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("actorId") UUID actorId);
+
+    @Update("UPDATE asset SET created_by = NULL WHERE workspace_id = #{workspaceId} AND id = #{assetId}")
+    int clearCreator(@Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId);
 
     @Select("SELECT EXISTS (SELECT 1 FROM asset a WHERE a.workspace_id = #{workspaceId} AND a.id = #{assetId} AND "
             + VISIBLE + ")")
@@ -32,7 +43,14 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
     boolean owned(
             @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("actorId") UUID actorId);
 
+    @Select("SELECT EXISTS (SELECT 1 FROM asset a JOIN work_order wo"
+            + " ON wo.workspace_id = a.workspace_id AND wo.staging_asset_id = a.id"
+            + " WHERE a.workspace_id = #{workspaceId} AND a.id = #{assetId}"
+            + " AND NOT (wo.path IN ('CREATE','SOURCE') AND wo.status = 'PUBLISHED'))")
+    boolean staging(@Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId);
+
     @Select("SELECT a.* FROM asset a WHERE a.workspace_id = #{workspaceId} AND " + VISIBLE
+            + " AND " + HIDE_STAGING
             + " ORDER BY a.created_at DESC, a.id DESC LIMIT #{limit} OFFSET #{offset}")
     List<AssetEntity> visiblePage(
             @Param("workspaceId") UUID workspaceId,
@@ -43,10 +61,14 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
     /** 按工作空间分页查询资产，使用创建时间和 ID 保证结果顺序稳定。 */
     @Select(
             """
-            SELECT id, workspace_id, title, status, current_version_id, created_at, created_by, updated_at, updated_by, lock_version
-            FROM asset
-            WHERE workspace_id = #{workspaceId}
-            ORDER BY created_at DESC, id DESC
+            SELECT a.id, a.workspace_id, a.title, a.status, a.current_version_id, a.created_at, a.created_by, a.updated_at, a.updated_by, a.lock_version
+            FROM asset a
+            WHERE a.workspace_id = #{workspaceId}
+              AND
+            """
+                    + HIDE_STAGING
+                    + """
+            ORDER BY a.created_at DESC, a.id DESC
             LIMIT #{limit} OFFSET #{offset}
             """)
     List<AssetEntity> selectPageByWorkspace(

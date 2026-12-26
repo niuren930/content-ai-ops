@@ -4,7 +4,9 @@ import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -30,6 +32,12 @@ public interface WorkspaceRepository {
     /** 按工作空间分页查询成员列表。 */
     List<WorkspaceMembership> findMembers(UUID workspaceId, long offset, int limit);
 
+    /** 按数据库分页查询有效且具备制作执行或审核能力的成员。 */
+    List<WorkspaceMembership> findWorkOrderCandidates(UUID workspaceId, long offset, int limit);
+
+    /** 批量查询本空间成员的展示名，避免列表逐条查询。 */
+    Map<UUID, String> findUserDisplayNames(UUID workspaceId, Collection<UUID> userIds);
+
     /** 写入成员关系并返回领域对象。 */
     WorkspaceMembership addMember(
             UUID workspaceId,
@@ -41,6 +49,9 @@ public interface WorkspaceRepository {
 
     /** 串行化一个空间的成员配置变更，避免并发停用最后两名管理员。 */
     void lockMembershipChanges(UUID workspaceId);
+
+    /** 串行化覆盖资格读取与正式版本资格变更，防止批次保存已过时候选。 */
+    void lockQualification(UUID workspaceId);
 
     long countOtherActiveAdministrators(UUID workspaceId, UUID excludedUserId);
 

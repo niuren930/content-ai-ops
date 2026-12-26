@@ -48,6 +48,41 @@ public record AssetVersion(
                 0L);
     }
 
+    /** 将通过独立制作审核和许可复核的稿件一次性登记为正式资产版本。 */
+    public static AssetVersion publishedFromWorkOrder(
+            UUID workspaceId,
+            UUID assetId,
+            int number,
+            UUID previousVersionId,
+            UUID requestKey,
+            VersionContent content,
+            UUID makerId,
+            UUID reviewerId,
+            String reviewComment,
+            PublicationScope publication,
+            OffsetDateTime now) {
+        if (reviewerId == null || reviewerId.equals(makerId)) {
+            throw new AssetStateException("制作单审核人不能是稿件制作人");
+        }
+        if (publication == null) throw new AssetStateException("制作单发布范围不能为空");
+        return new AssetVersion(
+                UUID.randomUUID(),
+                workspaceId,
+                assetId,
+                number,
+                previousVersionId,
+                requestKey,
+                content,
+                makerId,
+                now,
+                VersionStatus.PUBLISHED,
+                LicenseStatus.VERIFIED,
+                reviewerId,
+                reviewComment,
+                publication,
+                0L);
+    }
+
     public AssetVersion submit(UUID reviewer) {
         requireStatus(VersionStatus.DRAFT);
         if (reviewer == null) throw new AssetStateException("审核人不能为空");
