@@ -1,44 +1,58 @@
+# HTTP 接口契约；使用 summary/description 记录接口及数据含义，供文档和契约校验使用。
 openapi: 3.1.0
+# API 名称、契约版本和能力说明；不是运行时应用版本配置。
 info:
-  title: Content AI Ops API
+  title: "内容资产与 AI 运营平台接口"
   version: 0.3.0
-  description: D3 identity, workspace isolation, scoped assets, tenant file storage, asynchronous security scanning and structured audit.
+  description: "提供账号认证、工作空间隔离、成员多角色、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理及审计接口。版本入库不等同于对外发放；发布清单、受控领取和反馈接口尚未实现。"
+# 本地服务地址，客户端部署地址由各运行环境配置。
 servers:
-  - url: http://localhost:8080
+  - description: "本地开发 API 服务地址。"
+    url: http://localhost:8080
+# 按业务模块组织接口文档。
 tags:
-  - name: system
-  - name: auth
-  - name: workspaces
-  - name: assets
-  - name: files
+  - description: "无需登录的服务健康检查。"
+    name: "系统健康"
+  - description: "账号注册、登录、退出及当前用户信息。"
+    name: "账号认证"
+  - description: "空间管理、成员多角色配置和审计查询。"
+    name: "工作空间"
+  - description: "资产、冻结版本、审核、许可核验、入库与撤回。"
+    name: "内容资产"
+  - description: "候选文件上传、关联查询和授权下载。"
+    name: "文件管理"
+# 路径、鉴权、请求与响应定义；接口实现变更时同步维护。
 paths:
   /api/v1/health:
     get:
-      summary: Get service health
+      description: "无需登录，返回服务标识、健康状态、版本和响应时间；不代表完整业务或后台处理任务已通过验收。"
+      summary: "查询服务健康状态"
       security: []
-      tags: [system]
+      tags: ["系统健康"]
       operationId: getHealth
       responses:
         '200':
-          description: Service health
+          description: "服务健康状态"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseHealth' }
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/auth/register:
     post:
-      summary: Register a user account
+      description: "无需登录。创建全局唯一的用户账号；密码仅保存摘要。注册不会自动授予任何工作空间的内容权限。"
+      summary: "注册用户账号"
       security: []
-      tags: [auth]
+      tags: ["账号认证"]
       operationId: register
       requestBody:
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/RegisterRequest' }
       responses:
         '201':
-          description: User created
+          description: "用户账号创建成功"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseUser' }
@@ -47,18 +61,20 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/auth/login:
     post:
-      summary: Log in and create a session
+      description: "使用账号和密码创建会话，后续受保护接口在 satoken 请求头中传入返回的 token。"
+      summary: "登录并创建会话"
       security: []
-      tags: [auth]
+      tags: ["账号认证"]
       operationId: login
       requestBody:
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/LoginRequest' }
       responses:
         '200':
-          description: Login session
+          description: "登录成功，返回令牌和用户信息"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseLogin' }
@@ -66,13 +82,14 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/auth/logout:
     post:
-      summary: Log out the current session
+      description: "需要登录，仅注销当前请求使用的会话。"
+      summary: "退出当前登录会话"
       security: [{ SaToken: [] }]
-      tags: [auth]
+      tags: ["账号认证"]
       operationId: logout
       responses:
         '200':
-          description: Logged out
+          description: "当前会话已退出"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseVoid' }
@@ -81,13 +98,14 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/auth/me:
     get:
-      summary: Get the current user
+      description: "需要有效登录会话，返回当前用户公开信息，不返回密码摘要。"
+      summary: "查询当前登录用户"
       security: [{ SaToken: [] }]
-      tags: [auth]
+      tags: ["账号认证"]
       operationId: currentUser
       responses:
         '200':
-          description: Current user
+          description: "当前登录用户信息"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseUser' }
@@ -96,16 +114,17 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces:
     get:
-      summary: List accessible workspaces
+      description: "需要登录，分页返回当前用户具有有效成员关系的工作空间。"
+      summary: "分页查询可访问的工作空间"
       security: [{ SaToken: [] }]
-      tags: [workspaces]
+      tags: ["工作空间"]
       operationId: listWorkspaces
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
       responses:
         '200':
-          description: Workspace page
+          description: "工作空间分页结果"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseWorkspacePage' }
@@ -113,18 +132,20 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
-      summary: Create a workspace
+      description: "需要登录。创建空间并将创建者设为 OWNER；管理身份不隐含内容权限。timezone 须为有效的 IANA 时区。"
+      summary: "创建工作空间"
       security: [{ SaToken: [] }]
-      tags: [workspaces]
+      tags: ["工作空间"]
       operationId: createWorkspace
       requestBody:
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/CreateWorkspaceRequest' }
       responses:
         '201':
-          description: Workspace created
+          description: "工作空间创建成功"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseWorkspace' }
@@ -136,16 +157,17 @@ paths:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
     get:
-      summary: List workspace members
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限，返回当前空间的成员配置。"
+      summary: "分页查询工作空间成员"
       security: [{ SaToken: [] }]
-      tags: [workspaces]
+      tags: ["工作空间"]
       operationId: listMembers
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
       responses:
         '200':
-          description: Workspace member page
+          description: "空间成员分页结果"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseMembershipPage' }
@@ -154,18 +176,71 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
-      summary: Add a workspace member
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。按已有账号的 username 添加成员；role 与 roles 二选一，推荐使用 roles。不允许在此分配 OWNER。"
+      summary: "添加工作空间成员"
       security: [{ SaToken: [] }]
-      tags: [workspaces]
+      tags: ["工作空间"]
       operationId: addMember
       requestBody:
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/AddMemberRequest' }
       responses:
         '201':
-          description: Member added
+          description: "成员添加成功"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseMembership' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/members/me:
+    get:
+      description: "需要当前空间的有效成员关系，返回完整角色、操作权限和 lockVersion，供界面展示；服务端仍会独立鉴权。"
+      summary: "查询本人在当前空间的角色与权限"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: getCurrentMembership
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      responses:
+        '200':
+          description: "本人有效成员配置"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseMembership' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/members/{userId}:
+    put:
+      summary: "更新成员角色与启用状态"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限及当前 lockVersion。角色和状态一起更新；禁止移除或停用最后一名有效管理员，不支持在此转移 OWNER。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: updateWorkspaceMember
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - description: "要修改的成员用户标识（UUID）。"
+          name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateMemberRequest' }
+      responses:
+        '200':
+          description: "成员角色与状态更新成功"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseMembership' }
@@ -177,9 +252,10 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/audit:
     get:
-      summary: List workspace audit events
+      description: "需要 WORKSPACE_VIEW_AUDIT 权限，仅返回当前空间的审计元数据，不因此授予正文或文件访问权。"
+      summary: "分页查询工作空间审计事件"
       security: [{ SaToken: [] }]
-      tags: [workspaces]
+      tags: ["工作空间"]
       operationId: listAuditEvents
       parameters:
         - $ref: '#/components/parameters/WorkspacePathId'
@@ -187,7 +263,7 @@ paths:
         - $ref: '#/components/parameters/Size'
       responses:
         '200':
-          description: Workspace audit page
+          description: "审计事件分页结果"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseAuditPage' }
@@ -199,16 +275,17 @@ paths:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
     get:
-      summary: List workspace assets
+      description: "需要 ASSET_READ 权限。运营、发布负责人及只读角色可读取空间范围资产；其他内容角色按创建、提交或受派关系限定范围。"
+      summary: "分页查询当前权限范围内的资产"
       security: [{ SaToken: [] }]
-      tags: [assets]
+      tags: ["内容资产"]
       operationId: listAssets
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
       responses:
         '200':
-          description: Workspace-scoped asset page
+          description: "当前可访问资产分页结果"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseAssetPage' }
@@ -217,18 +294,20 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
-      summary: Create a draft asset
+      description: "需要 ASSET_WRITE 权限。仅创建标题级草稿对象；文件上传、版本确认、许可核验、审核和入库须分别完成。"
+      summary: "创建草稿资产"
       security: [{ SaToken: [] }]
-      tags: [assets]
+      tags: ["内容资产"]
       operationId: createAsset
       requestBody:
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/CreateAssetRequest' }
       responses:
         '201':
-          description: Asset created
+          description: "草稿资产创建成功"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseAsset' }
@@ -241,13 +320,14 @@ paths:
       - $ref: '#/components/parameters/WorkspacePathId'
       - $ref: '#/components/parameters/AssetPathId'
     get:
-      summary: Get a workspace asset
+      description: "需要 ASSET_READ 权限及对象读取范围。currentVersionId 表示当前正式版本，旧 status 字段不能替代版本状态。"
+      summary: "查询资产详情"
       security: [{ SaToken: [] }]
-      tags: [assets]
+      tags: ["内容资产"]
       operationId: getAsset
       responses:
         '200':
-          description: Asset
+          description: "资产详情"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseAsset' }
@@ -257,19 +337,16 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/assets/{assetId}/publish:
     post:
-      summary: Publish a draft asset
+      summary: "旧版直接发布资产接口（已停用）"
+      description: "直接发布缺少版本、许可和独立审核证明。本入口已停用，有发布权限的请求仍返回 409 且不修改资产；请使用具体版本的入库接口。"
+      deprecated: true
       security: [{ SaToken: [] }]
-      tags: [assets]
+      tags: ["内容资产"]
       operationId: publishAsset
       parameters:
         - $ref: '#/components/parameters/WorkspacePathId'
         - $ref: '#/components/parameters/AssetPathId'
       responses:
-        '200':
-          description: Asset published
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ApiResponseAsset' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -277,16 +354,17 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/assets/{assetId}/withdraw:
     post:
-      summary: Withdraw a published asset
+      description: "需要 ASSET_WITHDRAW 权限，仅处理旧资产状态中的 PUBLISHED 资产。新版本应使用具体版本撤回接口，记录原因与决定历史。"
+      summary: "撤回历史已发布资产"
       security: [{ SaToken: [] }]
-      tags: [assets]
+      tags: ["内容资产"]
       operationId: withdrawAsset
       parameters:
         - $ref: '#/components/parameters/WorkspacePathId'
         - $ref: '#/components/parameters/AssetPathId'
       responses:
         '200':
-          description: Asset withdrawn
+          description: "历史资产已撤回"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseAsset' }
@@ -300,16 +378,17 @@ paths:
       - $ref: '#/components/parameters/WorkspacePathId'
       - $ref: '#/components/parameters/AssetPathId'
     get:
-      summary: List files attached to a workspace asset
+      description: "需要 FILE_READ 权限，按对象范围返回候选文件及上传、安全和处理状态；列表中存在文件不代表已审核或可发布。"
+      summary: "分页查询资产关联的候选文件"
       security: [{ SaToken: [] }]
-      tags: [files]
+      tags: ["文件管理"]
       operationId: listAssetFiles
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
       responses:
         '200':
-          description: Asset file page
+          description: "资产关联文件分页结果"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseAssetFilePage' }
@@ -319,25 +398,29 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
-      summary: Upload a file and attach it to a workspace asset
+      description: "需要 FILE_WRITE 权限和资产写入范围，资产须允许追加候选文件。使用 multipart/form-data 的 file 字段；成功只表示存储和关联完成，安全扫描异步执行。"
+      summary: "上传文件并关联到资产"
       security: [{ SaToken: [] }]
-      tags: [files]
+      tags: ["文件管理"]
       operationId: uploadAssetFile
       requestBody:
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
         required: true
         content:
           multipart/form-data:
             schema:
+              description: "单文件上传表单，file 为待上传的二进制文件。"
               type: object
               additionalProperties: false
               required: [file]
               properties:
                 file:
+                  description: "待上传的单个二进制文件；文件大小同时受 HTTP 请求和应用存储配置限制。"
                   type: string
                   format: binary
       responses:
         '201':
-          description: File uploaded and attached
+          description: "文件上传及关联完成，不代表已审核或可发布"
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseAssetFile' }
@@ -347,22 +430,340 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions":
+    "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"}]
+    "get":
+      description: "需要 ASSET_READ 权限，仅返回当前空间和对象范围内的冻结版本；制作人按本人制作范围读取，审核人按受派关系读取。"
+      "summary": "分页查询当前权限范围内的内容版本"
+      "operationId": "listAssetVersions"
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "parameters": [{"$ref":"#/components/parameters/Page"},{"$ref":"#/components/parameters/Size"}]
+      "responses":
+        "200":
+          "description": "内容版本分页结果"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ApiResponseAssetVersionPage"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+    "post":
+      description: "需要 ASSET_WRITE 权限及资产写入范围，必须提供 UUID 格式的 Idempotency-Key。相同创建人、资产和幂等键在内容相同时返回原版本，不同内容返回 409；内容和文件集合冻结，不改变当前正式版指针。"
+      "summary": "确认登记不可变版本快照"
+      "operationId": "createAssetVersion"
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "parameters": [{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","format":"uuid"}, description: "必填 UUID 幂等键。同一创建人、空间和资产内，相同键与相同内容复用原版本；内容不同返回 409。重试同一提交须复用原键。"}]
+      "requestBody":
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/CreateVersionRequest"
+      "responses":
+        "201":
+          "description": "版本快照确认完成，重试可能返回已创建的版本"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ApiResponseAssetVersion"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/reviewers":
+    "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"}]
+    "get":
+      description: "需要 ASSET_WRITE 权限及资产写入范围。仅返回本空间有效审核人的 ID 和展示名；送审时再次检查审核权限，禁止制作人自审。"
+      "summary": "分页查询可选审核人"
+      "operationId": "listAssetVersionReviewers"
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "parameters": [{"$ref":"#/components/parameters/Page"},{"$ref":"#/components/parameters/Size"}]
+      "responses":
+        "200":
+          "description": "审核候选人分页结果"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ApiResponseReviewerPage"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/submit":
+    "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
+    "post":
+      description: "需要 ASSET_WRITE 权限；仅制作人本人或获运营授权者可提交草稿。审核人须为本空间有效、具有 ASSET_REVIEW 权限且不同于制作人的成员。"
+      "summary": "将草稿版本送交独立审核人"
+      "operationId": "submitAssetVersion"
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "requestBody":
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/SubmitVersionRequest"
+      "responses":
+        "200":
+          "description": "版本已送审"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ApiResponseAssetVersion"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/review":
+    "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
+    "post":
+      description: "需要 ASSET_REVIEW 权限及当前 lockVersion。仅受派且非制作人本人的审核人可操作。checks 须完整对应冻结验收项，全部通过才可批准；批准和退回均须填写原因，返工另建版本。"
+      "summary": "逐项审核受派版本并批准或退回"
+      "operationId": "reviewAssetVersion"
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "requestBody":
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/ReviewVersionRequest"
+      "responses":
+        "200":
+          "description": "审核决定已记录"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ApiResponseAssetVersion"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/license":
+    "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
+    "post":
+      description: "需要 ASSET_PUBLISH 权限及当前 lockVersion。许可核验独立于内容审核，通过前须具备完整来源、证据、范围和期限。已入库版本的许可只能撤销；已撤销许可的版本不得重新放行，须另建版本。"
+      "summary": "记录许可核验、不通过或撤销决定"
+      "operationId": "verifyAssetVersionLicense"
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "requestBody":
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/VerifyVersionLicenseRequest"
+      "responses":
+        "200":
+          "description": "许可决定已记录"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ApiResponseAssetVersion"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/publish":
+    "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
+    "post":
+      description: "需要 ASSET_PUBLISH 权限及当前 lockVersion。版本须审核通过，许可覆盖完整用途、受众、渠道、地域和使用时间，文件为 IMPORTED 且安全状态为 CLEAN。成功后切换正式版指针；此操作不执行对外发放或领取。"
+      "summary": "将审核、许可和安全检查通过的版本正式入库"
+      "operationId": "publishAssetVersion"
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "requestBody":
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/PublishVersionRequest"
+      "responses":
+        "200":
+          "description": "版本正式入库，当前正式版指针已更新"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ApiResponseAssetVersion"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/withdraw":
+    "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
+    "post":
+      description: "需要 ASSET_WITHDRAW 权限及当前 lockVersion，并填写原因。只撤回指定的已入库版本，阻断新访问；仅在正式版指针匹配时清除，不自动切回旧版。外部已保存的副本仍须另行处置。"
+      "summary": "撤回具体版本并清除匹配的正式版指针"
+      "operationId": "withdrawAssetVersion"
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "requestBody":
+        description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
+        "required": true
+        "content":
+          "application/json":
+            "schema":
+              "$ref": "#/components/schemas/WithdrawVersionRequest"
+      "responses":
+        "200":
+          "description": "版本已撤回，不自动切回旧版本"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ApiResponseAssetVersion"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/decisions":
+    "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
+    "get":
+      description: "需要 ASSET_READ 权限及版本读取范围，返回追加保存的审核、许可核验和撤回事实，历史决定不被后续操作覆盖。"
+      "summary": "分页查询版本审核与许可决定历史"
+      "operationId": "listAssetVersionDecisions"
+      "parameters": [{"$ref":"#/components/parameters/Page"},{"$ref":"#/components/parameters/Size"}]
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "responses":
+        "200":
+          "description": "版本决定历史分页结果"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ApiResponseVersionDecisions"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/files/{fileId}/content":
+    "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"},{"name":"fileId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "文件标识（UUID），下载时重新校验授权与有效关联。"}]
+    "get":
+      description: "需要 ASSET_READ、FILE_READ 权限及版本读取范围。文件须属于指定版本且通过安全扫描；资产或版本撤回、许可不通过或撤销、已发布许可过期时拒绝新下载。本入口不是面向内容使用者的受控领取。"
+      "summary": "下载当前有权访问且未撤回的版本文件"
+      "operationId": "downloadAssetVersionFile"
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "responses":
+        "200":
+          "description": "授权校验通过后返回文件附件"
+          "content":
+            "application/octet-stream":
+              "schema":
+                "type": "string"
+                "format": "binary"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
   /api/v1/workspaces/{workspaceId}/files/{fileId}/content:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
       - $ref: '#/components/parameters/FilePathId'
     get:
-      summary: Download file content
+      description: "需要 FILE_READ 权限，须存在同空间内同时满足用户授权和有效性规则的资产或版本关联；重新校验撤回、许可及安全状态后流式返回文件，不暴露存储路径。"
+      summary: "下载当前有权访问的文件内容"
       security: [{ SaToken: [] }]
-      tags: [files]
+      tags: ["文件管理"]
       operationId: downloadFileContent
       responses:
         '200':
-          description: File content returned as an attachment
+          description: "以附件形式返回文件内容"
           headers:
             Content-Disposition:
+              description: "附件下载信息，包含服务端提供的文件名。"
               schema: { type: string }
             X-Content-Type-Options:
+              description: "禁用浏览器 MIME 嗅探，固定为 nosniff。"
               schema: { type: string, const: nosniff }
           content:
             '*/*':
@@ -375,21 +776,25 @@ paths:
 components:
   securitySchemes:
     SaToken:
+      description: "登录令牌，放入 satoken 请求头；服务端仍会独立检查空间成员、对象和内容权限。"
       type: apiKey
       in: header
       name: satoken
   parameters:
     WorkspacePathId:
+      description: "工作空间标识（UUID），所有业务对象须属于此空间。"
       name: workspaceId
       in: path
       required: true
       schema: { type: string, format: uuid }
     AssetPathId:
+      description: "资产标识（UUID），须属于路径指定的空间。"
       name: assetId
       in: path
       required: true
       schema: { type: string, format: uuid }
     FilePathId:
+      description: "文件标识（UUID），下载时重新校验授权与有效关联。"
       name: fileId
       in: path
       required: true
@@ -397,163 +802,700 @@ components:
     Page:
       name: page
       in: query
-      description: Zero-based page index.
+      description: "页码，从 0 开始，默认 0。"
       schema: { type: integer, minimum: 0, default: 0 }
     Size:
       name: size
       in: query
-      description: Maximum number of items in one page.
+      description: "每页条数，范围 1 至 100，默认 20。"
       schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
   responses:
     BadRequest:
-      description: Invalid request
+      description: "请求参数不合法"
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ApiError' }
     Unauthorized:
-      description: Authentication required
+      description: "尚未登录或登录会话已失效"
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ApiError' }
     Forbidden:
-      description: Permission denied
+      description: "当前身份或内容许可不允许此操作"
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ApiError' }
     NotFound:
-      description: Resource not found
+      description: "资源不存在，或不在当前可访问范围内"
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ApiError' }
     Conflict:
-      description: State or uniqueness conflict
+      description: "业务状态、并发版本或唯一性冲突"
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ApiError' }
     PayloadTooLarge:
-      description: Upload exceeds the configured file size limit
+      description: "上传文件或请求体超过配置的大小限制"
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ApiError' }
     InternalError:
-      description: Internal server error
+      description: "服务器内部错误"
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ApiError' }
   schemas:
     ApiResponse:
+      title: "统一成功响应"
+      description: "统一成功响应，业务数据放在 data；字段名和 code 保持稳定，message 当前固定为 success。"
       type: object
       required: [code, message, requestId]
       properties:
-        code: { type: string, example: OK }
-        message: { type: string, example: success }
-        requestId: { type: string }
+        code: { type: string, example: OK , description: "稳定的业务结果码，用于客户端判断处理分支。"}
+        message: { type: string, example: success , description: "结果提示文字；当前成功响应固定返回 success。"}
+        requestId: { type: string , description: "本次请求标识，用于关联服务端日志与审计。"}
         data:
-          description: Endpoint-specific result; concrete schemas narrow this field.
+          description: "接口实际返回的数据，具体结构由各接口响应模型定义。"
     ApiError:
+      title: "统一错误响应"
+      description: "采用 RFC 9457 的 application/problem+json 错误响应，包含 HTTP 状态、业务错误码和请求追踪信息。"
       type: object
       required: [type, title, status, detail, instance, requestId, code]
       properties:
-        type: { type: string, format: uri }
-        title: { type: string }
-        status: { type: integer, format: int32 }
-        detail: { type: string }
-        instance: { type: string, format: uri-reference }
-        requestId: { type: string }
-        code: { type: string, example: BAD_REQUEST }
+        type: { type: string, format: uri , description: "错误类型 URI。"}
+        title: { type: string , description: "HTTP 错误标题。"}
+        status: { type: integer, format: int32 , description: "HTTP 响应状态码。"}
+        detail: { type: string , description: "本次失败的具体原因。"}
+        instance: { type: string, format: uri-reference , description: "发生错误的请求路径或资源标识。"}
+        requestId: { type: string , description: "本次请求标识，用于关联服务端日志与审计。"}
+        code: { type: string, example: BAD_REQUEST , description: "稳定的业务错误码，例如 BAD_REQUEST。"}
     HealthResponse:
+      title: "服务健康信息"
+      description: "服务健康信息，字段约束与业务含义见各属性说明。"
       type: object
       required: [service, status, version]
       properties:
-        service: { type: string, example: content-ai-ops-api }
-        status: { type: string, enum: [UP] }
-        version: { type: string }
-        timestamp: { type: string, format: date-time }
+        service: { type: string, example: content-ai-ops-api , description: "服务标识。"}
+        status: { type: string, enum: [UP] , description: "服务健康状态，UP 表示当前服务健康检查正常。"}
+        version: { type: string , description: "应用版本号。"}
+        timestamp: { type: string, format: date-time , description: "响应生成时间，采用带时区的 ISO 8601 格式。"}
     User:
+      title: "用户账号信息"
+      description: "用户账号信息，字段约束与业务含义见各属性说明。"
       type: object
       required: [id, username, displayName, status]
       properties:
-        id: { type: string, format: uuid }
-        username: { type: string }
-        displayName: { type: string }
-        status: { type: string, enum: [ACTIVE, DISABLED] }
+        id: { type: string, format: uuid , description: "对象唯一标识（UUID）。"}
+        username: { type: string , description: "登录账号名。"}
+        displayName: { type: string , description: "界面展示名称。"}
+        status: { type: string, enum: [ACTIVE, DISABLED] , description: "账号状态：ACTIVE 有效、DISABLED 已停用。"}
     RegisterRequest:
+      title: "注册请求"
+      description: "注册请求，字段约束与业务含义见各属性说明。"
       type: object
       additionalProperties: false
       required: [username, password, displayName]
       properties:
-        username: { type: string, minLength: 3, maxLength: 160 }
+        username: { type: string, minLength: 3, maxLength: 160 , description: "登录账号名。"}
         password:
           type: string
           format: password
-          description: Must not exceed 72 UTF-8 bytes because passwords are hashed with BCrypt.
+          description: "密码至少 8 个字符，按 UTF-8 编码后不得超过 72 字节；服务端使用 BCrypt 保存摘要。"
           minLength: 8
           maxLength: 128
-        displayName: { type: string, minLength: 1, maxLength: 160 }
+        displayName: { type: string, minLength: 1, maxLength: 160 , description: "界面展示名称。"}
     LoginRequest:
+      title: "登录请求"
+      description: "登录请求，字段约束与业务含义见各属性说明。"
       type: object
       additionalProperties: false
       required: [username, password]
       properties:
-        username: { type: string }
+        username: { type: string , description: "登录账号名。"}
         password:
           type: string
           format: password
-          description: Must not exceed 72 UTF-8 bytes.
+          description: "登录密码，按 UTF-8 编码后不得超过 72 字节。"
     LoginResponse:
+      title: "登录结果"
+      description: "登录结果，字段约束与业务含义见各属性说明。"
       type: object
       required: [token, user]
       properties:
-        token: { type: string }
-        user: { $ref: '#/components/schemas/User' }
+        token: { type: string , description: "登录令牌，后续请求放入 satoken 请求头。"}
+        user: { $ref: '#/components/schemas/User' , description: "当前登录用户的公开信息。"}
     Workspace:
+      title: "工作空间信息"
+      description: "工作空间信息，字段约束与业务含义见各属性说明。"
       type: object
       required: [id, name, timezone, createdAt]
       properties:
-        id: { type: string, format: uuid }
-        name: { type: string }
-        timezone: { type: string, example: Asia/Shanghai }
-        createdAt: { type: string, format: date-time }
+        id: { type: string, format: uuid , description: "对象唯一标识（UUID）。"}
+        name: { type: string , description: "工作空间名称。"}
+        timezone: { type: string, example: Asia/Shanghai , description: "工作空间默认 IANA 时区，例如 Asia/Shanghai；本地时间输入按此时区解释。"}
+        createdAt: { type: string, format: date-time , description: "创建时间，采用带时区的 ISO 8601 格式。"}
     CreateWorkspaceRequest:
+      title: "创建工作空间请求"
+      description: "创建工作空间请求，字段约束与业务含义见各属性说明。"
       type: object
       additionalProperties: false
       required: [name, timezone]
       properties:
-        name: { type: string, minLength: 1, maxLength: 160 }
-        timezone: { type: string, minLength: 1, maxLength: 64 }
+        name: { type: string, minLength: 1, maxLength: 160 , description: "工作空间名称。"}
+        timezone: { type: string, minLength: 1, maxLength: 64 , description: "工作空间默认 IANA 时区，例如 Asia/Shanghai；本地时间输入按此时区解释。"}
     Membership:
+      title: "空间成员配置"
+      description: "空间角色、状态和操作权限；roles 是完整角色集合，permissions 是允许操作，roleCode 仅作兼容展示。"
       type: object
-      required: [workspaceId, userId, username, displayName, roleCode, status]
+      required: [workspaceId, userId, username, displayName, roleCode, roles, permissions, status, lockVersion]
       properties:
-        workspaceId: { type: string, format: uuid }
-        userId: { type: string, format: uuid }
-        username: { type: string }
-        displayName: { type: string }
-        roleCode: { type: string, enum: [OWNER, ADMIN, OPERATOR, PRODUCER, REVIEWER, VIEWER] }
-        status: { type: string, enum: [ACTIVE, DISABLED] }
+        workspaceId: { type: string, format: uuid , description: "所属工作空间标识（UUID），必须与请求路径中的空间一致。"}
+        userId: { type: string, format: uuid , description: "用户账户标识（UUID）。"}
+        username: { type: string , description: "登录账号名。"}
+        displayName: { type: string , description: "界面展示名称。"}
+        roleCode:
+          description: "兼容的主角色展示字段；允许操作须以完整 roles 与 permissions 为准。"
+          allOf: [{ $ref: '#/components/schemas/WorkspaceRole' }]
+        roles:
+          description: "明确分配的完整角色集合；管理身份不自动包含内容业务权限。"
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/WorkspaceRole' }
+        permissions:
+          description: "允许操作代码：WORKSPACE_MANAGE_MEMBERS 管理成员、WORKSPACE_VIEW_AUDIT 查看审计、ASSET_READ 读取资产、ASSET_WRITE 编辑资产、ASSET_REVIEW 审核版本、ASSET_PUBLISH 核验许可及入库、ASSET_WITHDRAW 撤回、FILE_READ 读取文件、FILE_WRITE 上传文件。服务端仍会校验对象范围和状态。"
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: [WORKSPACE_MANAGE_MEMBERS, WORKSPACE_VIEW_AUDIT, ASSET_READ, ASSET_WRITE, ASSET_REVIEW, ASSET_PUBLISH, ASSET_WITHDRAW, FILE_READ, FILE_WRITE]
+        lockVersion: { type: integer, format: int64, minimum: 0 , description: "当前并发锁版本；写操作须提交最新值，版本过期返回 409。"}
+        status: { type: string, enum: [ACTIVE, DISABLED] , description: "空间成员状态：ACTIVE 启用、DISABLED 停用；停用后不再允许空间业务操作。"}
+    WorkspaceRole:
+      title: "空间角色代码"
+      description: "角色：OWNER 所有者、ADMIN 管理员、OPERATOR 运营、PRODUCER 制作人、REVIEWER 审核人、PUBLISHER 发布负责人、CONSUMER 内容使用者、VIEWER 只读成员。管理角色不自动获得正文权限。"
+      type: string
+      enum: [OWNER, ADMIN, OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER, VIEWER]
     AddMemberRequest:
+      title: "添加成员请求"
+      description: "添加已有账号；role 和 roles 二选一，推荐使用 roles，不允许显式分配 OWNER。"
       type: object
       additionalProperties: false
-      required: [username, role]
+      required: [username]
+      oneOf:
+        - required: [role]
+        - required: [roles]
       properties:
-        username: { type: string }
-        role: { type: string, enum: [ADMIN, OPERATOR, PRODUCER, REVIEWER, VIEWER] }
+        username: { type: string , description: "登录账号名。"}
+        role: { type: string, enum: [ADMIN, OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER, VIEWER] , description: "兼容的单角色配置，与 roles 二选一，不允许指定 OWNER。"}
+        roles:
+          description: "明确分配的完整角色集合；管理身份不自动包含内容业务权限。"
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items: { type: string, enum: [ADMIN, OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER, VIEWER] }
+    UpdateMemberRequest:
+      title: "更新成员请求"
+      description: "更新成员请求，字段约束与业务含义见各属性说明。"
+      type: object
+      additionalProperties: false
+      required: [roles, status, lockVersion]
+      properties:
+        roles:
+          description: "明确分配的完整角色集合；管理身份不自动包含内容业务权限。"
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/WorkspaceRole' }
+        status: { type: string, enum: [ACTIVE, DISABLED] , description: "当前状态代码。"}
+        lockVersion: { type: integer, format: int64, minimum: 0 , description: "当前并发锁版本；写操作须提交最新值，版本过期返回 409。"}
+    "SourceLicense":
+      title: "来源与许可声明"
+      description: "随版本冻结的来源与许可声明。草稿允许未知，但核验通过前须补全来源、证据、范围和期限；当前不是支持跨版本统一撤销的共享许可证。"
+      "type": "object"
+      "additionalProperties": false
+      "properties":
+        "sourceType":
+          description: "来源类型说明。"
+          "type": "string"
+          "maxLength": 2000
+        "sourceName":
+          description: "来源主体、站点或机构名称。"
+          "type": "string"
+          "maxLength": 2000
+        "author":
+          description: "作者或权利人名称。"
+          "type": "string"
+          "maxLength": 2000
+        "acquisitionMethod":
+          description: "取得内容或许可的方式说明。"
+          "type": "string"
+          "maxLength": 2000
+        "reference":
+          description: "来源出处或引用定位，例如来源链接等可追溯标识。"
+          "type": "string"
+          "maxLength": 2000
+        "evidence":
+          description: "授权证据说明或证据引用，人工核验时须可追溯。"
+          "type": "string"
+          "maxLength": 2000
+        "acquiredAt":
+          description: "取得内容或授权的时间，采用带时区的 ISO 8601 格式，统一转为 UTC；未知时可为空。"
+          "type": ["string","null"]
+          "format": "date-time"
+        "purposes":
+          description: "许可允许的用途编码集合，入库用途须精确匹配其中一项。"
+          "type": "array"
+          "uniqueItems": true
+          "minItems": 0
+          "maxItems": 100
+          "items":
+            "type": "string"
+            "minLength": 1
+            "maxLength": 160
+        "audiences":
+          description: "许可允许的受众编码集合，入库受众须精确匹配其中一项。"
+          "type": "array"
+          "uniqueItems": true
+          "minItems": 0
+          "maxItems": 100
+          "items":
+            "type": "string"
+            "minLength": 1
+            "maxLength": 160
+        "channels":
+          description: "许可允许的渠道编码集合，入库渠道须精确匹配其中一项。"
+          "type": "array"
+          "uniqueItems": true
+          "minItems": 0
+          "maxItems": 100
+          "items":
+            "type": "string"
+            "minLength": 1
+            "maxLength": 160
+        "regions":
+          description: "许可允许的地域编码集合，入库地域须精确匹配其中一项。"
+          "type": "array"
+          "uniqueItems": true
+          "minItems": 0
+          "maxItems": 100
+          "items":
+            "type": "string"
+            "minLength": 1
+            "maxLength": 160
+        "validFrom":
+          description: "许可开始时间（包含），采用带时区的 ISO 8601 格式并统一转为 UTC；草稿未知时可为空。"
+          "type": ["string","null"]
+          "format": "date-time"
+        "validUntil":
+          description: "许可结束时间（不包含），须晚于开始时间，采用带时区的 ISO 8601 格式并统一转为 UTC；草稿未知时可为空。"
+          "type": ["string","null"]
+          "format": "date-time"
+    "VersionContent":
+      title: "冻结版本内容"
+      description: "创建时冻结的元数据、文件引用、来源声明和验收项；返工或补充许可信息须创建新版本。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["title","typeCode","fileIds","sourceLicense"]
+      "properties":
+        "title":
+          description: "内容标题。"
+          "type": "string"
+          "minLength": 1
+          "maxLength": 512
+        "typeCode":
+          description: "资料类型编码，使用字母、数字或 ._-，长度为 1 至 64。"
+          "type": "string"
+          "pattern": "^[a-zA-Z0-9._-]{1,64}$"
+        "tags":
+          description: "去重的内容标签集合。"
+          "type": "array"
+          "uniqueItems": true
+          "minItems": 0
+          "maxItems": 100
+          "items":
+            "type": "string"
+            "minLength": 1
+            "maxLength": 100
+        "fileIds":
+          description: "冻结引用的文件标识，须来自当前资产，数量为 1 至 20 且不得重复。"
+          "type": "array"
+          "uniqueItems": true
+          "minItems": 1
+          "maxItems": 20
+          "items":
+            "type": "string"
+            "format": "uuid"
+        "sourceLicense":
+          description: "随本版本冻结的来源及许可声明。"
+          "$ref": "#/components/schemas/SourceLicense"
+        "acceptanceItems":
+          description: "冻结的必需验收项编码，数量为 1 至 10 且不得重复；省略时使用 CONTENT_CORRECT 内容正确、FORMAT_READABLE 格式可读、PURPOSE_MATCH 用途匹配。"
+          "type": "array"
+          "uniqueItems": true
+          "minItems": 1
+          "maxItems": 10
+          "items":
+            "type": "string"
+            "pattern": "^[A-Z0-9_]{1,40}$"
+    "PublicationScope":
+      title: "入库使用范围"
+      description: "本次入库声明的使用范围，须由已核验许可完整覆盖；时间区间包含起点、不包含终点，统一转为 UTC。本对象不代表已对外发放。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["purpose","audience","channel","region","from","until"]
+      "properties":
+        "purpose":
+          description: "用途：INTERNAL 内部使用、EXTERNAL 对外使用、RESTRICTED 受限使用；须由许可覆盖。"
+          "type": "string"
+          "enum": ["INTERNAL","EXTERNAL","RESTRICTED"]
+        "audience":
+          description: "本次使用的目标受众编码，须由许可覆盖。"
+          "type": "string"
+          "minLength": 1
+          "maxLength": 160
+        "channel":
+          description: "本次使用渠道编码，须由许可覆盖。"
+          "type": "string"
+          "minLength": 1
+          "maxLength": 160
+        "region":
+          description: "本次使用地域编码，须由许可覆盖。"
+          "type": "string"
+          "minLength": 1
+          "maxLength": 160
+        "from":
+          description: "使用开始时间（包含），采用带时区的 ISO 8601 格式并统一转为 UTC。"
+          "type": "string"
+          "format": "date-time"
+        "until":
+          description: "使用结束时间（不包含），须晚于开始时间；入库时窗口不得已经结束，且整个区间须在许可内。"
+          "type": "string"
+          "format": "date-time"
+    "AssetVersion":
+      title: "内容版本信息"
+      description: "内容快照及受控状态；业务版本号 number 与并发锁 lockVersion 独立，后续上传不会替换本版本文件。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["id","workspaceId","assetId","number","content","createdBy","createdAt","status","licenseStatus","lockVersion"]
+      "properties":
+        "id":
+          description: "对象唯一标识（UUID）。"
+          "type": "string"
+          "format": "uuid"
+        "workspaceId":
+          description: "所属工作空间标识（UUID），必须与请求路径中的空间一致。"
+          "type": "string"
+          "format": "uuid"
+        "assetId":
+          description: "所属内容资产标识（UUID）。"
+          "type": "string"
+          "format": "uuid"
+        "number":
+          description: "资产内从 1 开始递增的业务版本号，不是并发锁版本。"
+          "type": "integer"
+          "minimum": 1
+        "previousVersionId":
+          description: "前序版本标识；首稿可为空，返工通过此字段关联旧版，不覆盖旧快照。"
+          "type": ["string","null"]
+          "format": "uuid"
+        "content":
+          description: "不可原地修改的版本内容快照。"
+          "$ref": "#/components/schemas/VersionContent"
+        "createdBy":
+          description: "创建人用户账户标识（UUID）。"
+          "type": "string"
+          "format": "uuid"
+        "createdAt":
+          description: "创建时间，采用带时区的 ISO 8601 格式。"
+          "type": "string"
+          "format": "date-time"
+        "status":
+          description: "版本状态：DRAFT 草稿、IN_REVIEW 待审核、CHANGES_REQUESTED 退回、APPROVED 通过、PUBLISHED 入库、WITHDRAWN 撤回。"
+          "type": "string"
+          "enum": ["DRAFT","IN_REVIEW","CHANGES_REQUESTED","APPROVED","PUBLISHED","WITHDRAWN"]
+        "licenseStatus":
+          description: "许可状态：UNKNOWN 未知、VERIFIED 已核验、DENIED 不通过、REVOKED 已撤销；与内容审核分别记录。"
+          "type": "string"
+          "enum": ["UNKNOWN","VERIFIED","DENIED","REVOKED"]
+        "reviewerId":
+          description: "受派审核人标识，须为本空间有效且具有审核权的成员，并且不同于版本制作人。"
+          "type": ["string","null"]
+          "format": "uuid"
+        "reviewComment":
+          description: "最近一次内容审核意见；完整历史见版本决定记录接口。"
+          "type": ["string","null"]
+        "publication":
+          description: "入库时冻结的使用范围，未入库时可为空。"
+          "anyOf": [{"$ref":"#/components/schemas/PublicationScope"},{"type":"null"}]
+        "lockVersion":
+          description: "当前并发锁版本；写操作须提交最新值，版本过期返回 409。"
+          "type": "integer"
+          "format": "int64"
+          "minimum": 0
+    "CreateVersionRequest":
+      title: "创建版本请求"
+      description: "创建版本请求，字段约束与业务含义见各属性说明。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["content"]
+      "properties":
+        "previousVersionId":
+          description: "前序版本标识；首稿可为空，返工通过此字段关联旧版，不覆盖旧快照。"
+          "type": ["string","null"]
+          "format": "uuid"
+        "content":
+          description: "不可原地修改的版本内容快照。"
+          "$ref": "#/components/schemas/VersionContent"
+    "SubmitVersionRequest":
+      title: "版本送审请求"
+      description: "版本送审请求，字段约束与业务含义见各属性说明。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["lockVersion","reviewerId"]
+      "properties":
+        "lockVersion":
+          description: "当前并发锁版本；写操作须提交最新值，版本过期返回 409。"
+          "type": "integer"
+          "format": "int64"
+          "minimum": 0
+        "reviewerId":
+          description: "受派审核人标识，须为本空间有效且具有审核权的成员，并且不同于版本制作人。"
+          "type": "string"
+          "format": "uuid"
+    "ReviewVersionRequest":
+      title: "版本审核请求"
+      description: "版本审核请求，字段约束与业务含义见各属性说明。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["lockVersion","approved","reason","checks"]
+      "properties":
+        "lockVersion":
+          description: "当前并发锁版本；写操作须提交最新值，版本过期返回 409。"
+          "type": "integer"
+          "format": "int64"
+          "minimum": 0
+        "approved":
+          description: "审核决定：true 为批准，false 为退回；退回后须另建版本重交。"
+          "type": "boolean"
+        "reason":
+          description: "本次操作原因，不能为空，最长 1000 个字符。"
+          "type": "string"
+          "minLength": 1
+          "maxLength": 1000
+        "checks":
+          description: "逐项审核结果，键须与版本的全部冻结验收项一致；批准时所有值须为 true。"
+          "type": "object"
+          "maxProperties": 10
+          "additionalProperties":
+            "type": "boolean"
+    "VerifyVersionLicenseRequest":
+      title: "许可核验请求"
+      description: "许可核验请求，字段约束与业务含义见各属性说明。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["lockVersion","decision","reason"]
+      "properties":
+        "lockVersion":
+          description: "当前并发锁版本；写操作须提交最新值，版本过期返回 409。"
+          "type": "integer"
+          "format": "int64"
+          "minimum": 0
+        "decision":
+          description: "许可决定：VERIFIED 核验通过、DENIED 不通过、REVOKED 撤销；通过前须补全证据与允许范围。"
+          "type": "string"
+          "enum": ["VERIFIED","DENIED","REVOKED"]
+        "reason":
+          description: "本次操作原因，不能为空，最长 1000 个字符。"
+          "type": "string"
+          "minLength": 1
+          "maxLength": 1000
+    "PublishVersionRequest":
+      title: "版本入库请求"
+      description: "版本入库请求，字段约束与业务含义见各属性说明。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["lockVersion","scope"]
+      "properties":
+        "lockVersion":
+          description: "当前并发锁版本；写操作须提交最新值，版本过期返回 409。"
+          "type": "integer"
+          "format": "int64"
+          "minimum": 0
+        "scope":
+          description: "本次入库的完整使用范围。"
+          "$ref": "#/components/schemas/PublicationScope"
+    "WithdrawVersionRequest":
+      title: "版本撤回请求"
+      description: "版本撤回请求，字段约束与业务含义见各属性说明。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["lockVersion","reason"]
+      "properties":
+        "lockVersion":
+          description: "当前并发锁版本；写操作须提交最新值，版本过期返回 409。"
+          "type": "integer"
+          "format": "int64"
+          "minimum": 0
+        "reason":
+          description: "本次操作原因，不能为空，最长 1000 个字符。"
+          "type": "string"
+          "minLength": 1
+          "maxLength": 1000
+    "VersionDecision":
+      title: "版本决定记录"
+      description: "追加保存的具体版本审核、许可或撤回事实，后续决定不覆盖本记录。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["id","workspaceId","versionId","actorId","decision","reason","createdAt","checks"]
+      "properties":
+        "id":
+          description: "对象唯一标识（UUID）。"
+          "type": "string"
+          "format": "uuid"
+        "workspaceId":
+          description: "所属工作空间标识（UUID），必须与请求路径中的空间一致。"
+          "type": "string"
+          "format": "uuid"
+        "versionId":
+          description: "具体内容版本标识（UUID）。"
+          "type": "string"
+          "format": "uuid"
+        "actorId":
+          description: "执行本次决定的用户标识（UUID）。"
+          "type": "string"
+          "format": "uuid"
+        "decision":
+          description: "决定类型：APPROVED 批准、CHANGES_REQUESTED 退回、LICENSE_VERIFIED 许可通过、LICENSE_DENIED 许可不通过、LICENSE_REVOKED 许可撤销、WITHDRAWN 版本撤回。"
+          "type": "string"
+          "enum": ["APPROVED","CHANGES_REQUESTED","LICENSE_VERIFIED","LICENSE_DENIED","LICENSE_REVOKED","WITHDRAWN"]
+        "reason":
+          description: "本次决定的原因或意见，作为历史事实保留。"
+          "type": "string"
+        "createdAt":
+          description: "创建时间，采用带时区的 ISO 8601 格式。"
+          "type": "string"
+          "format": "date-time"
+        "checks":
+          description: "本次审核的逐项布尔结果；许可核验和撤回记录为空对象。"
+          "type": "object"
+          "maxProperties": 10
+          "additionalProperties":
+            "type": "boolean"
+    "ReviewerOption":
+      title: "审核候选人"
+      description: "审核候选人，字段约束与业务含义见各属性说明。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["id","displayName"]
+      "properties":
+        "id":
+          description: "可选审核人的用户标识（UUID）。"
+          "type": "string"
+          "format": "uuid"
+        "displayName":
+          description: "界面展示名称。"
+          "type": "string"
+    "AssetVersionPage":
+      title: "内容版本分页"
+      description: "内容版本分页，字段约束与业务含义见各属性说明。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["items","page","size","hasMore"]
+      "properties":
+        "items":
+          description: "当前页的数据列表。"
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/AssetVersion"
+        "page":
+          description: "当前页码，从 0 开始。"
+          "type": "integer"
+          "minimum": 0
+        "size":
+          description: "请求的每页条数，范围 1 至 100。"
+          "type": "integer"
+          "minimum": 1
+          "maximum": 100
+        "hasMore":
+          description: "是否仍有下一页，可据此继续分页。"
+          "type": "boolean"
+    "ReviewerOptionPage":
+      title: "审核候选人分页"
+      description: "审核候选人分页，字段约束与业务含义见各属性说明。"
+      "type": "object"
+      "additionalProperties": false
+      "required": ["items","page","size","hasMore"]
+      "properties":
+        "items":
+          description: "当前页的数据列表。"
+          "type": "array"
+          "items":
+            "$ref": "#/components/schemas/ReviewerOption"
+        "page":
+          description: "当前页码，从 0 开始。"
+          "type": "integer"
+          "minimum": 0
+        "size":
+          description: "请求的每页条数，范围 1 至 100。"
+          "type": "integer"
+          "minimum": 1
+          "maximum": 100
+        "hasMore":
+          description: "是否仍有下一页，可据此继续分页。"
+          "type": "boolean"
+    "ApiResponseAssetVersion":
+      title: "内容版本信息响应"
+      description: "统一响应信封，data 为内容版本信息。"
+      "allOf": [{"$ref":"#/components/schemas/ApiResponse"},{"type":"object","required":["data"],"properties":{"data":{"$ref":"#/components/schemas/AssetVersion", description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}}}]
+    "ApiResponseAssetVersionPage":
+      title: "内容版本分页响应"
+      description: "统一响应信封，data 为内容版本分页。"
+      "allOf": [{"$ref":"#/components/schemas/ApiResponse"},{"type":"object","required":["data"],"properties":{"data":{"$ref":"#/components/schemas/AssetVersionPage", description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}}}]
+    "ApiResponseReviewerPage":
+      title: "审核候选人分页响应"
+      description: "统一响应信封，data 为审核候选人分页。"
+      "allOf": [{"$ref":"#/components/schemas/ApiResponse"},{"type":"object","required":["data"],"properties":{"data":{"$ref":"#/components/schemas/ReviewerOptionPage", description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}}}]
+    "VersionDecisionPage":
+      title: "版本决定记录分页"
+      description: "版本决定记录分页，字段约束与业务含义见各属性说明。"
+      "type": "object"
+      "required": ["items","page","size","hasMore"]
+      "properties":
+        "items": {"type":"array","items":{"$ref":"#/components/schemas/VersionDecision"}, description: "当前页的数据列表。"}
+        "page": {"type":"integer","minimum":0, description: "当前页码，从 0 开始。"}
+        "size": {"type":"integer","minimum":1,"maximum":100, description: "请求的每页条数，范围 1 至 100。"}
+        "hasMore": {"type":"boolean", description: "是否仍有下一页，可据此继续分页。"}
+    "ApiResponseVersionDecisions":
+      title: "版本决定记录分页响应"
+      description: "统一响应信封，data 为版本决定记录分页。"
+      "allOf": [{"$ref":"#/components/schemas/ApiResponse"},{"type":"object","required":["data"],"properties":{"data":{"$ref":"#/components/schemas/VersionDecisionPage", description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}}}]
     Asset:
+      title: "内容资产信息"
+      description: "标题级资产对象。status 保留旧流程状态，正式内容按 currentVersionId 读取；新稿和退回不会覆盖正式版本。"
       type: object
       required: [id, workspaceId, title, status, createdAt]
       properties:
-        id: { type: string, format: uuid }
-        workspaceId: { type: string, format: uuid }
-        title: { type: string }
-        status: { type: string, enum: [DRAFT, PUBLISHED, WITHDRAWN] }
-        createdAt: { type: string, format: date-time }
+        id: { type: string, format: uuid , description: "对象唯一标识（UUID）。"}
+        workspaceId: { type: string, format: uuid , description: "所属工作空间标识（UUID），必须与请求路径中的空间一致。"}
+        title: { type: string , description: "内容标题。"}
+        status: { type: string, enum: [DRAFT, PUBLISHED, WITHDRAWN] , description: "旧资产生命周期：DRAFT 草稿、PUBLISHED 已发布、WITHDRAWN 已撤回；正式内容另看 currentVersionId 和版本状态。"}
+        currentVersionId: { type: [string, 'null'], format: uuid , description: "当前正式版本标识；新稿和退回不修改，匹配版本撤回或许可撤销时清除，不自动切回旧版。"}
+        createdAt: { type: string, format: date-time , description: "创建时间，采用带时区的 ISO 8601 格式。"}
     CreateAssetRequest:
+      title: "创建资产请求"
+      description: "创建资产请求，字段约束与业务含义见各属性说明。"
       type: object
       additionalProperties: false
       required: [title]
       properties:
-        title: { type: string, minLength: 1, maxLength: 512 }
+        title: { type: string, minLength: 1, maxLength: 512 , description: "内容标题。"}
     AssetFile:
+      title: "资产关联文件"
+      description: "文件与当前资产的关联视图；上传、登记、安全检查和内容处理状态相互独立。"
       type: object
       required:
         - workspaceId
@@ -569,171 +1511,214 @@ components:
         - storageRevision
         - createdAt
       properties:
-        workspaceId: { type: string, format: uuid }
-        assetId: { type: string, format: uuid }
-        fileId: { type: string, format: uuid }
-        originalName: { type: string, maxLength: 512 }
-        sizeBytes: { type: integer, format: int64, minimum: 1 }
-        mimeType: { type: string, example: application/pdf }
-        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
-        uploadStatus: { type: string, enum: [UPLOADED] }
-        securityStatus: { type: string, enum: [NOT_SCANNED, SCANNING, CLEAN, INFECTED, SCAN_FAILED] }
-        contentProcessingStatus: { type: string, enum: [NOT_STARTED, PROCESSING, COMPLETED, FAILED] }
-        storageRevision: { type: integer, minimum: 1 }
-        createdAt: { type: string, format: date-time }
+        workspaceId: { type: string, format: uuid , description: "所属工作空间标识（UUID），必须与请求路径中的空间一致。"}
+        assetId: { type: string, format: uuid , description: "所属内容资产标识（UUID）。"}
+        fileId: { type: string, format: uuid , description: "文件对象标识（UUID）。"}
+        originalName: { type: string, maxLength: 512 , description: "上传时的原始文件名。"}
+        sizeBytes: { type: integer, format: int64, minimum: 1 , description: "文件大小，单位字节，必须大于 0。"}
+        mimeType: { type: string, example: application/pdf , description: "文件 MIME 类型，例如 application/pdf。"}
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' , description: "文件内容的 SHA-256 摘要，采用 64 位小写十六进制，用于完整性和重复识别。"}
+        uploadStatus: { type: string, enum: [UPLOADED, IMPORTED] , description: "登记状态：UPLOADED 已上传候选文件、IMPORTED 已确认进入版本登记；均不代表已审核或安全放行。"}
+        securityStatus: { type: string, enum: [NOT_SCANNED, SCANNING, CLEAN, INFECTED, SCAN_FAILED] , description: "安全状态：NOT_SCANNED 未扫描、SCANNING 扫描中、CLEAN 通过、INFECTED 发现恶意内容、SCAN_FAILED 扫描失败。"}
+        contentProcessingStatus: { type: string, enum: [NOT_STARTED, PROCESSING, COMPLETED, FAILED] , description: "内容处理状态：NOT_STARTED 未开始、PROCESSING 处理中、COMPLETED 完成、FAILED 失败；独立于安全扫描和审核。"}
+        storageRevision: { type: integer, minimum: 1 , description: "文件存储修订号，从 1 开始，用于区分同一摘要的不同存储修订。"}
+        createdAt: { type: string, format: date-time , description: "文件与当前资产建立关联的时间，采用带时区的 ISO 8601 格式。"}
     AuditEvent:
+      title: "审计事件"
+      description: "审计事件，字段约束与业务含义见各属性说明。"
       type: object
       required: [id, action, outcome, createdAt]
       properties:
-        id: { type: string, format: uuid }
-        workspaceId: { type: [string, 'null'], format: uuid }
-        actorUserId: { type: [string, 'null'], format: uuid }
-        subject: { type: [string, 'null'] }
-        action: { type: string }
-        objectType: { type: [string, 'null'] }
-        objectId: { type: [string, 'null'], format: uuid }
-        outcome: { type: string, enum: [SUCCESS, DENIED] }
-        requestId: { type: [string, 'null'] }
-        traceId: { type: [string, 'null'] }
-        createdAt: { type: string, format: date-time }
+        id: { type: string, format: uuid , description: "对象唯一标识（UUID）。"}
+        workspaceId: { type: [string, 'null'], format: uuid , description: "所属工作空间标识（UUID），必须与请求路径中的空间一致。"}
+        actorUserId: { type: [string, 'null'], format: uuid , description: "实际操作人用户标识，系统或历史事件可为空。"}
+        subject: { type: [string, 'null'] , description: "操作主体标识，可能是账号名或用户标识。"}
+        action: { type: string , description: "审计动作代码，例如 AUTH_LOGIN、VERSION_REVIEW。"}
+        objectType: { type: [string, 'null'] , description: "被操作对象的类型标识。"}
+        objectId: { type: [string, 'null'], format: uuid , description: "被操作对象的标识（UUID）。"}
+        outcome: { type: string, enum: [SUCCESS, DENIED] , description: "审计结果：SUCCESS 成功、DENIED 拒绝。"}
+        requestId: { type: [string, 'null'] , description: "本次请求标识，用于关联服务端日志与审计。"}
+        traceId: { type: [string, 'null'] , description: "链路追踪标识，用于关联同一调用链。"}
+        createdAt: { type: string, format: date-time , description: "创建时间，采用带时区的 ISO 8601 格式。"}
     WorkspacePage:
+      title: "工作空间分页"
+      description: "工作空间分页，字段约束与业务含义见各属性说明。"
       type: object
       required: [items, page, size, hasMore]
       properties:
         items:
+          description: "当前页的数据列表。"
           type: array
           items: { $ref: '#/components/schemas/Workspace' }
-        page: { type: integer, minimum: 0 }
-        size: { type: integer, minimum: 1, maximum: 100 }
-        hasMore: { type: boolean }
+        page: { type: integer, minimum: 0 , description: "当前页码，从 0 开始。"}
+        size: { type: integer, minimum: 1, maximum: 100 , description: "请求的每页条数，范围 1 至 100。"}
+        hasMore: { type: boolean , description: "是否仍有下一页，可据此继续分页。"}
     MembershipPage:
+      title: "成员分页"
+      description: "成员分页，字段约束与业务含义见各属性说明。"
       type: object
       required: [items, page, size, hasMore]
       properties:
         items:
+          description: "当前页的数据列表。"
           type: array
           items: { $ref: '#/components/schemas/Membership' }
-        page: { type: integer, minimum: 0 }
-        size: { type: integer, minimum: 1, maximum: 100 }
-        hasMore: { type: boolean }
+        page: { type: integer, minimum: 0 , description: "当前页码，从 0 开始。"}
+        size: { type: integer, minimum: 1, maximum: 100 , description: "请求的每页条数，范围 1 至 100。"}
+        hasMore: { type: boolean , description: "是否仍有下一页，可据此继续分页。"}
     AssetPage:
+      title: "资产分页"
+      description: "资产分页，字段约束与业务含义见各属性说明。"
       type: object
       required: [items, page, size, hasMore]
       properties:
         items:
+          description: "当前页的数据列表。"
           type: array
           items: { $ref: '#/components/schemas/Asset' }
-        page: { type: integer, minimum: 0 }
-        size: { type: integer, minimum: 1, maximum: 100 }
-        hasMore: { type: boolean }
+        page: { type: integer, minimum: 0 , description: "当前页码，从 0 开始。"}
+        size: { type: integer, minimum: 1, maximum: 100 , description: "请求的每页条数，范围 1 至 100。"}
+        hasMore: { type: boolean , description: "是否仍有下一页，可据此继续分页。"}
     AssetFilePage:
+      title: "资产文件分页"
+      description: "资产文件分页，字段约束与业务含义见各属性说明。"
       type: object
       required: [items, page, size, hasMore]
       properties:
         items:
+          description: "当前页的数据列表。"
           type: array
           items: { $ref: '#/components/schemas/AssetFile' }
-        page: { type: integer, minimum: 0 }
-        size: { type: integer, minimum: 1, maximum: 100 }
-        hasMore: { type: boolean }
+        page: { type: integer, minimum: 0 , description: "当前页码，从 0 开始。"}
+        size: { type: integer, minimum: 1, maximum: 100 , description: "请求的每页条数，范围 1 至 100。"}
+        hasMore: { type: boolean , description: "是否仍有下一页，可据此继续分页。"}
     AuditPage:
+      title: "审计事件分页"
+      description: "审计事件分页，字段约束与业务含义见各属性说明。"
       type: object
       required: [items, page, size, hasMore]
       properties:
         items:
+          description: "当前页的数据列表。"
           type: array
           items: { $ref: '#/components/schemas/AuditEvent' }
-        page: { type: integer, minimum: 0 }
-        size: { type: integer, minimum: 1, maximum: 100 }
-        hasMore: { type: boolean }
+        page: { type: integer, minimum: 0 , description: "当前页码，从 0 开始。"}
+        size: { type: integer, minimum: 1, maximum: 100 , description: "请求的每页条数，范围 1 至 100。"}
+        hasMore: { type: boolean , description: "是否仍有下一页，可据此继续分页。"}
     ApiResponseHealth:
+      title: "服务健康信息响应"
+      description: "统一响应信封，data 为服务健康信息。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/HealthResponse' }
+            data: { $ref: '#/components/schemas/HealthResponse' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseUser:
+      title: "用户账号信息响应"
+      description: "统一响应信封，data 为用户账号信息。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/User' }
+            data: { $ref: '#/components/schemas/User' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseLogin:
+      title: "登录结果响应"
+      description: "统一响应信封，data 为登录结果。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/LoginResponse' }
+            data: { $ref: '#/components/schemas/LoginResponse' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseVoid:
+      title: "空数据成功响应"
+      description: "操作成功时 data 为 null，其余字段遵循统一成功响应。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { type: 'null' }
+            data: { type: 'null' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseWorkspace:
+      title: "工作空间信息响应"
+      description: "统一响应信封，data 为工作空间信息。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/Workspace' }
+            data: { $ref: '#/components/schemas/Workspace' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseWorkspacePage:
+      title: "工作空间分页响应"
+      description: "统一响应信封，data 为工作空间分页。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/WorkspacePage' }
+            data: { $ref: '#/components/schemas/WorkspacePage' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseMembership:
+      title: "空间成员配置响应"
+      description: "统一响应信封，data 为空间成员配置。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/Membership' }
+            data: { $ref: '#/components/schemas/Membership' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseMembershipPage:
+      title: "成员分页响应"
+      description: "统一响应信封，data 为成员分页。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/MembershipPage' }
+            data: { $ref: '#/components/schemas/MembershipPage' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseAsset:
+      title: "内容资产信息响应"
+      description: "统一响应信封，data 为内容资产信息。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/Asset' }
+            data: { $ref: '#/components/schemas/Asset' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseAssetPage:
+      title: "资产分页响应"
+      description: "统一响应信封，data 为资产分页。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/AssetPage' }
+            data: { $ref: '#/components/schemas/AssetPage' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseAssetFile:
+      title: "资产关联文件响应"
+      description: "统一响应信封，data 为资产关联文件。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/AssetFile' }
+            data: { $ref: '#/components/schemas/AssetFile' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseAssetFilePage:
+      title: "资产文件分页响应"
+      description: "统一响应信封，data 为资产文件分页。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/AssetFilePage' }
+            data: { $ref: '#/components/schemas/AssetFilePage' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
     ApiResponseAuditPage:
+      title: "审计事件分页响应"
+      description: "统一响应信封，data 为审计事件分页。"
       allOf:
         - $ref: '#/components/schemas/ApiResponse'
         - type: object
           required: [data]
           properties:
-            data: { $ref: '#/components/schemas/AuditPage' }
+            data: { $ref: '#/components/schemas/AuditPage' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}

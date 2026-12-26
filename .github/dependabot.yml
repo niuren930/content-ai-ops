@@ -1,16 +1,29 @@
+# Dependabot 配置格式版本。
 version: 2
+# 定期提交依赖更新 PR，不直接修改受保护分支。
 updates:
+  # 扫描后端 Maven 依赖。
   - package-ecosystem: maven
+    # pom.xml 所在目录，相对于仓库根目录。
     directory: /server
     schedule:
+      # 每周检查一次更新。
       interval: weekly
+    # 同时最多保留 5 个 Maven 更新 PR。
     open-pull-requests-limit: 5
+  # 扫描前端 npm 依赖和锁文件。
   - package-ecosystem: npm
+    # package.json 所在目录。
     directory: /web
     schedule:
+      # 每周检查一次更新。
       interval: weekly
+    # 同时最多保留 5 个 npm 更新 PR。
     open-pull-requests-limit: 5
+  # 扫描工作流中的 GitHub Actions 版本。
   - package-ecosystem: github-actions
+    # 工作流配置所在目录。
     directory: /.github/workflows
     schedule:
+      # 每周检查一次更新，PR 数量使用 Dependabot 默认上限。
       interval: weekly

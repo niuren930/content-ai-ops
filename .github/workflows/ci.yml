@@ -1,70 +1,115 @@
+# GitHub Actions 校验流水线；本文件仅定义远端任务，编辑配置不会触发本地 Docker 测试。
 name: ci
 
+# main 分支推送和所有 Pull Request 触发。
 on:
   push:
+    # 推送触发范围限制为 main。
     branches: [main]
   pull_request:
 
+# 默认令牌仅能读取仓库，不授予代码写入权限。
 permissions:
   contents: read
 
 jobs:
+  # 后端格式、架构、单测及 PostgreSQL 容器集成测试。
   backend:
+    # 使用 GitHub 托管的 Ubuntu 执行环境。
     runs-on: ubuntu-latest
+    # 任务最长 20 分钟，避免异常构建长期占用执行器。
     timeout-minutes: 20
     defaults:
       run:
+        # 所有 shell 步骤默认在后端目录执行。
         working-directory: server
     steps:
+      # 拉取当前提交的代码。
       - uses: actions/checkout@v4
+      # 安装 JDK 并缓存 Maven 下载的依赖。
       - uses: actions/setup-java@v4
         with:
+          # 使用 Eclipse Temurin JDK。
           distribution: temurin
+          # 与项目编译目标保持为 Java 21。
           java-version: '21'
+          # 缓存 Maven 本地依赖库。
           cache: maven
       - name: Verify formatting, architecture rules and tests
+        # integration profile 会运行 Testcontainers，需要执行器提供 Docker。
         run: mvn -B -Pintegration verify
 
+  # 前端依赖审计、代码检查、类型、测试、构建和契约校验。
   frontend:
+    # 使用 GitHub 托管的 Ubuntu 执行环境。
     runs-on: ubuntu-latest
+    # 单个前端任务最多运行 15 分钟。
     timeout-minutes: 15
     defaults:
       run:
+        # 所有 npm 命令在 web 目录执行。
         working-directory: web
     steps:
+      # 拉取当前提交的代码。
       - uses: actions/checkout@v4
+      # 安装 Node.js 并使用锁文件关联缓存。
       - uses: actions/setup-node@v4
         with:
+          # 使用项目要求的 Node.js 22 系列。
           node-version: '22'
+          # 缓存 npm 下载缓存，不缓存 node_modules。
           cache: npm
+          # 依赖锁文件路径相对于仓库根目录。
           cache-dependency-path: web/package-lock.json
+      # 严格按锁文件安装依赖。
       - run: npm ci
+      # 高危及以上依赖漏洞使任务失败。
       - run: npm audit --audit-level=high
+      # 检查 JavaScript、TypeScript 和 Vue 代码风格。
       - run: npm run lint
+      # 独立执行严格类型检查。
       - run: npm run typecheck
+      # 执行 Vitest 回归测试。
       - run: npm run test
+      # 生成生产构建产物。
       - run: npm run build
+      # 先检查接口文档中文说明，再使用根目录 redocly.yaml 校验 OpenAPI 契约。
       - run: npm run lint:openapi
 
+  # 远端容器配置与镜像构建校验，不等同于业务端到端验收。
   containers:
+    # Docker 命令使用执行器提供的容器引擎。
     runs-on: ubuntu-latest
+    # 镜像构建最多运行 20 分钟。
     timeout-minutes: 20
     steps:
+      # 拉取 Compose 和 Dockerfile。
       - uses: actions/checkout@v4
+      # 展开并校验 Compose 配置，不启动服务。
       - run: docker compose config
+      # 构建 API 和 Web 镜像。
       - run: docker compose build api web
 
+  # 后端依赖漏洞扫描，与功能测试独立执行。
   dependency-audit:
+    # 使用 GitHub 托管的 Ubuntu 执行环境。
     runs-on: ubuntu-latest
     defaults:
       run:
+        # 扫描后端 pom.xml 中的依赖。
         working-directory: server
     steps:
+      # 拉取待扫描的依赖定义。
       - uses: actions/checkout@v4
+      # 安装与后端一致的 JDK 并启用 Maven 缓存。
       - uses: actions/setup-java@v4
         with:
+          # 使用 Eclipse Temurin JDK。
           distribution: temurin
+          # 与后端编译目标保持一致。
           java-version: '21'
+          # 复用 Maven 下载缓存。
           cache: maven
       - name: Fail on high/critical vulnerable dependencies
+        # CVSS >= 7 时失败；NVD 密钥从仓库 Secret 读取，不在文件中保存明文。
         run: mvn -B org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7 -DnvdApiKey=${{ secrets.NVD_API_KEY }}

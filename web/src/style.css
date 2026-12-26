@@ -73,5 +73,29 @@ th { color: #6b7280; background: #fafbfc; font-size: 12px; font-weight: 700; }
 .file-picker { max-width: 270px; padding: 7px; border: 1px solid #cfd6de; border-radius: 7px; background: white; font-size: 13px; }
 .file-table { overflow: auto; border: 1px solid #edf0f2; border-radius: 8px; }
 .file-more { display: flex; justify-content: center; margin-top: 12px; }
+.member-form { margin-bottom: 20px; margin-top: 20px; }
+.member-form fieldset { min-width: 0; border: 1px solid #dfe4e8; border-radius: 7px; padding: 14px; }
+.role-options { display: grid; gap: 10px; }
+.role-option { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+.role-option input { width: auto; flex: none; }
+.member-form > .primary { justify-self: start; }
+.member-form .notice p { margin: 8px 0 0; }
+.version-panel { margin-top: 20px; }
+.version-panel .muted { margin-top: 8px; }
+.version-toolbar { align-items: end; flex-wrap: wrap; margin-bottom: 20px; }
+.version-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 16px 0; }
+.version-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.version-action-form { margin: 18px 0; padding: 16px; border: 1px solid #dfe4e8; border-radius: 7px; }
+.version-panel fieldset { border: 1px solid #dfe4e8; border-radius: 7px; padding: 12px; min-width: 0; }
+.version-panel fieldset label + label { margin-top: 10px; }
+.version-panel textarea { font: inherit; padding: 10px; min-height: 80px; resize: vertical; border: 1px solid #cfd6de; border-radius: 7px; }
+.version-panel summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
+.version-history { margin: 16px 0; }
+.version-history article { padding: 12px 0; border-top: 1px solid #edf0f2; }
+.version-history p { margin: 6px 0 0; }
+.version-facts { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 10px; }
+.version-facts dd { margin: 0; overflow-wrap: anywhere; }
+.new-version { border-top: 1px solid #dfe4e8; padding-top: 12px; }
+@media (max-width: 800px) { .version-form-grid { grid-template-columns: 1fr; } .version-facts { grid-template-columns: 1fr; } }
 @media (max-width: 800px) { .app-shell { grid-template-columns: 1fr; } .sidebar { border-right: 0; border-bottom: 1px solid #dfe4e8; } .sidebar-footer { margin-top: 20px; } .content { padding: 22px 18px; } .page-heading { align-items: start; flex-direction: column; } .metric-grid { grid-template-columns: 1fr; } .inline-form { width: 100%; } .inline-form input { min-width: 0; flex: 1; } .file-panel__heading { align-items: start; flex-direction: column; } .file-upload { width: 100%; flex-wrap: wrap; } .file-picker { max-width: 100%; flex: 1; min-width: 0; } }
 

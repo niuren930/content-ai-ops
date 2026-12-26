@@ -19,4 +19,11 @@ public interface AssetFileRepository {
 
     /** 按工作空间与资产分页查询关联文件。 */
     List<AssetFile> findByAsset(UUID workspaceId, UUID assetId, long offset, int limit);
+
+    /** 仅共享底层文件不扩大取用资格；至少要有未撤回资产关联。 */
+    boolean hasActiveAsset(UUID workspaceId, UUID fileId);
+
+    boolean hasAccessibleAsset(UUID workspaceId, UUID fileId, UUID actorId);
+
+    List<AssetFile> findVisibleByAsset(UUID workspaceId, UUID assetId, UUID actorId, long offset, int limit);
 }

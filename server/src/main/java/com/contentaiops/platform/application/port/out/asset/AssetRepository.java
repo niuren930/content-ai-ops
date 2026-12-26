@@ -22,4 +22,12 @@ public interface AssetRepository {
 
     /** 按工作空间与资产 ID 联合查询，防止跨租户读取。 */
     Optional<Asset> findById(UUID workspaceId, UUID id);
+
+    void recordCreator(UUID workspaceId, UUID assetId, UUID actorId);
+
+    boolean isVisibleTo(UUID workspaceId, UUID assetId, UUID actorId);
+
+    boolean isOwnedBy(UUID workspaceId, UUID assetId, UUID actorId);
+
+    List<Asset> findVisible(UUID workspaceId, UUID actorId, long offset, int limit);
 }

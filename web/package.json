@@ -13,7 +13,7 @@
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "lint:openapi": "redocly lint ../contracts/openapi.yaml --config ../redocly.yaml"
+    "lint:openapi": "node scripts/check-api-doc-language.mjs && redocly lint ../contracts/openapi.yaml --config ../redocly.yaml"
   },
   "dependencies": {
     "vue": "^3.5.13"

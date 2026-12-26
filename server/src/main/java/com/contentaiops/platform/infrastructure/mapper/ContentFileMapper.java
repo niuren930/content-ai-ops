@@ -11,6 +11,10 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
+    @Update(
+            "UPDATE file_object SET upload_status = 'IMPORTED', updated_at = now(), lock_version = lock_version + 1 WHERE workspace_id = #{workspaceId} AND id = #{fileId} AND upload_status = 'UPLOADED'")
+    int markImported(@Param("workspaceId") UUID workspaceId, @Param("fileId") UUID fileId);
+
     /** 按工作空间与文件 ID 联合查询，防止跨租户读取。 */
     @Select(
             """

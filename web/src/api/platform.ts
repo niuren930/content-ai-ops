@@ -4,6 +4,12 @@ import type {
   AuditEvent,
   LoginResponse,
   Member,
+  MemberUpdate,
+  WorkspaceRole,
+  AssetVersion,
+  VersionContent,
+  VersionDecision,
+  ReviewerOption,
   PageResult,
   User,
   Workspace,
@@ -82,6 +88,39 @@ export class PlatformApi {
     })
   }
 
+  getAsset(workspaceId: string, assetId: string) {
+    return this.client.request<Asset>(`/workspaces/${workspaceId}/assets/${assetId}`)
+  }
+
+  listVersions(workspaceId: string, assetId: string, page = 0) {
+    return this.client.request<PageResult<AssetVersion>>(`/workspaces/${workspaceId}/assets/${assetId}/versions?page=${page}&size=50`)
+  }
+
+  createVersion(workspaceId: string, assetId: string, requestKey: string, content: VersionContent, previousVersionId: string | null) {
+    return this.client.request<AssetVersion>(`/workspaces/${workspaceId}/assets/${assetId}/versions`, {
+      method: 'POST', headers: { 'Idempotency-Key': requestKey }, body: JSON.stringify({ content, previousVersionId }),
+    })
+  }
+
+  versionAction(workspaceId: string, assetId: string, versionId: string,
+    action: 'submit' | 'review' | 'license' | 'publish' | 'withdraw', body: object) {
+    return this.client.request<AssetVersion>(`/workspaces/${workspaceId}/assets/${assetId}/versions/${versionId}/${action}`, {
+      method: 'POST', body: JSON.stringify(body),
+    })
+  }
+
+  versionDecisions(workspaceId: string, assetId: string, versionId: string, page = 0) {
+    return this.client.request<PageResult<VersionDecision>>(`/workspaces/${workspaceId}/assets/${assetId}/versions/${versionId}/decisions?page=${page}&size=50`)
+  }
+
+  listReviewers(workspaceId: string, assetId: string, page = 0) {
+    return this.client.request<PageResult<ReviewerOption>>(`/workspaces/${workspaceId}/assets/${assetId}/versions/reviewers?page=${page}&size=100`)
+  }
+
+  downloadVersionFile(workspaceId: string, assetId: string, versionId: string, fileId: string) {
+    return this.client.download(`/workspaces/${workspaceId}/assets/${assetId}/versions/${versionId}/files/${fileId}/content`)
+  }
+
   /** 分页查询指定资产关联的文件。 */
   listAssetFiles(workspaceId: string, assetId: string, page = 0, size = 50) {
     return this.client.request<PageResult<AssetFile>>(
@@ -109,6 +148,22 @@ export class PlatformApi {
     return this.client.request<PageResult<Member>>(
       `/workspaces/${workspaceId}/members?page=${page}&size=${size}`,
     )
+  }
+
+  currentMembership(workspaceId: string) {
+    return this.client.request<Member>(`/workspaces/${workspaceId}/members/me`)
+  }
+
+  addMember(workspaceId: string, username: string, roles: WorkspaceRole[]) {
+    return this.client.request<Member>(`/workspaces/${workspaceId}/members`, {
+      method: 'POST', body: JSON.stringify({ username, roles }),
+    })
+  }
+
+  updateMember(workspaceId: string, userId: string, update: MemberUpdate) {
+    return this.client.request<Member>(`/workspaces/${workspaceId}/members/${userId}`, {
+      method: 'PUT', body: JSON.stringify(update),
+    })
   }
 
   /** 分页查询指定工作空间内的审计事件。 */

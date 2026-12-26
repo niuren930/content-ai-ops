@@ -12,10 +12,38 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface AssetMapper extends BaseMapper<AssetEntity> {
+    String OWNED = "a.created_by = CAST(#{actorId} AS text)";
+    String VISIBLE = "(" + OWNED
+            + " OR EXISTS (SELECT 1 FROM asset_file af WHERE af.workspace_id = a.workspace_id AND af.asset_id = a.id AND af.created_by = CAST(#{actorId} AS text))"
+            + " OR EXISTS (SELECT 1 FROM asset_version v WHERE v.workspace_id = a.workspace_id AND v.asset_id = a.id AND (v.created_by = #{actorId} OR v.reviewer_id = #{actorId})))";
+
+    @Update(
+            "UPDATE asset SET created_by = CAST(#{actorId} AS text) WHERE workspace_id = #{workspaceId} AND id = #{assetId} AND created_by IS NULL")
+    int recordCreator(
+            @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("actorId") UUID actorId);
+
+    @Select("SELECT EXISTS (SELECT 1 FROM asset a WHERE a.workspace_id = #{workspaceId} AND a.id = #{assetId} AND "
+            + VISIBLE + ")")
+    boolean visible(
+            @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("actorId") UUID actorId);
+
+    @Select("SELECT EXISTS (SELECT 1 FROM asset a WHERE a.workspace_id = #{workspaceId} AND a.id = #{assetId} AND "
+            + OWNED + ")")
+    boolean owned(
+            @Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId, @Param("actorId") UUID actorId);
+
+    @Select("SELECT a.* FROM asset a WHERE a.workspace_id = #{workspaceId} AND " + VISIBLE
+            + " ORDER BY a.created_at DESC, a.id DESC LIMIT #{limit} OFFSET #{offset}")
+    List<AssetEntity> visiblePage(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("actorId") UUID actorId,
+            @Param("offset") long offset,
+            @Param("limit") int limit);
+
     /** 按工作空间分页查询资产，使用创建时间和 ID 保证结果顺序稳定。 */
     @Select(
             """
-            SELECT id, workspace_id, title, status, created_at, created_by, updated_at, updated_by, lock_version
+            SELECT id, workspace_id, title, status, current_version_id, created_at, created_by, updated_at, updated_by, lock_version
             FROM asset
             WHERE workspace_id = #{workspaceId}
             ORDER BY created_at DESC, id DESC

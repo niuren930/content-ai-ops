@@ -2,7 +2,6 @@ package com.contentaiops.platform.domain.workspace;
 
 import com.contentaiops.platform.domain.DomainMessages;
 import java.util.Arrays;
-import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -15,16 +14,10 @@ import java.util.stream.Collectors;
  * 再在对应角色上声明，无需在各应用服务里复制角色集合。
  */
 public enum WorkspaceRole {
-    /** 所有者，拥有工作空间内的全部权限。 */
-    OWNER(EnumSet.allOf(WorkspacePermission.class)),
-    /** 管理员，可管理成员、查看审计并读写资产与文件。 */
-    ADMIN(
-            WorkspacePermission.WORKSPACE_MANAGE_MEMBERS,
-            WorkspacePermission.WORKSPACE_VIEW_AUDIT,
-            WorkspacePermission.ASSET_READ,
-            WorkspacePermission.ASSET_WRITE,
-            WorkspacePermission.FILE_READ,
-            WorkspacePermission.FILE_WRITE),
+    /** 所有者：管理成员和审计元数据，内容权限须另外分配业务角色。 */
+    OWNER(WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, WorkspacePermission.WORKSPACE_VIEW_AUDIT),
+    /** 管理员：管理成员和审计元数据，无默认正文访问权。 */
+    ADMIN(WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, WorkspacePermission.WORKSPACE_VIEW_AUDIT),
     /** 运营人员，可读写资产与文件。 */
     OPERATOR(
             WorkspacePermission.ASSET_READ,
@@ -38,7 +31,15 @@ public enum WorkspaceRole {
             WorkspacePermission.FILE_READ,
             WorkspacePermission.FILE_WRITE),
     /** 审核人员，可读取资产与文件。 */
-    REVIEWER(WorkspacePermission.ASSET_READ, WorkspacePermission.FILE_READ),
+    REVIEWER(WorkspacePermission.ASSET_READ, WorkspacePermission.FILE_READ, WorkspacePermission.ASSET_REVIEW),
+    /** 发布负责人，发布与撤回权限独立于制作权限。 */
+    PUBLISHER(
+            WorkspacePermission.ASSET_READ,
+            WorkspacePermission.FILE_READ,
+            WorkspacePermission.ASSET_PUBLISH,
+            WorkspacePermission.ASSET_WITHDRAW),
+    /** 内容使用者；通过后续受控领取入口访问，不授予后台原文件读取权。 */
+    CONSUMER(),
     /** 只读成员，可读取资产与文件。 */
     VIEWER(WorkspacePermission.ASSET_READ, WorkspacePermission.FILE_READ);
 
@@ -47,11 +48,6 @@ public enum WorkspaceRole {
     /** 使用权限列表构造角色。 */
     WorkspaceRole(WorkspacePermission... permissions) {
         this.permissions = Set.copyOf(Arrays.asList(permissions));
-    }
-
-    /** 使用权限集合构造角色，便于 OWNER 一次性声明全部权限。 */
-    WorkspaceRole(Set<WorkspacePermission> permissions) {
-        this.permissions = Set.copyOf(permissions);
     }
 
     /** 判断该角色是否拥有指定权限。 */

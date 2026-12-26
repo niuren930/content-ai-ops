@@ -1,11 +1,22 @@
 package com.contentaiops.platform.interfaces.rest.workspace.dto;
 
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
+import com.contentaiops.platform.domain.workspace.WorkspacePermission;
+import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 
 /** 工作空间成员响应 DTO。 */
 public record WorkspaceMemberResponse(
-        UUID workspaceId, UUID userId, String username, String displayName, String roleCode, String status) {
+        UUID workspaceId,
+        UUID userId,
+        String username,
+        String displayName,
+        String roleCode,
+        String status,
+        List<String> roles,
+        List<String> permissions,
+        long lockVersion) {
     /** 将领域成员关系转换为 REST 响应 DTO。 */
     public static WorkspaceMemberResponse from(WorkspaceMembership membership) {
         return new WorkspaceMemberResponse(
@@ -14,6 +25,12 @@ public record WorkspaceMemberResponse(
                 membership.username(),
                 membership.displayName(),
                 membership.roleCode().name(),
-                membership.status().name());
+                membership.status().name(),
+                membership.roles().stream().sorted().map(Enum::name).toList(),
+                Arrays.stream(WorkspacePermission.values())
+                        .filter(membership::allows)
+                        .map(Enum::name)
+                        .toList(),
+                membership.lockVersion());
     }
 }

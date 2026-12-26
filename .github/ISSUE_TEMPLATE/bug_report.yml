@@ -1,14 +1,21 @@
+# GitHub 缺陷表单；name/description 用于模板选择页，不是业务运行时配置。
 name: Bug report
+# 模板用途说明。
 description: 报告可复现的缺陷
+# 新建 issue 的默认标题前缀。
 title: "[Bug] "
+# 自动为新 issue 添加缺陷标签。
 labels: [bug]
+# type 控制输入组件，id 是稳定字段标识，attributes 为界面文案，required 控制必填。
 body:
+  # 必填：说明缺陷及影响。
   - type: textarea
     id: summary
     attributes:
       label: 问题描述
     validations:
       required: true
+  # 必填：提供能重复触发问题的步骤与最小输入。
   - type: textarea
     id: reproduce
     attributes:
@@ -16,12 +23,14 @@ body:
       placeholder: 提供最小请求、命令或截图
     validations:
       required: true
+  # 必填：区分期待行为和实际结果。
   - type: textarea
     id: expected
     attributes:
       label: 预期与实际行为
     validations:
       required: true
+  # 必填：定位发生问题的版本或提交。
   - type: input
     id: version
     attributes:

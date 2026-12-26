@@ -2,9 +2,9 @@
 import { ref } from 'vue'
 
 const props = defineProps<{
-  assetCount: number
-  memberCount: number
-  auditCount: number
+  assetCount: number | null
+  memberCount: number | null
+  auditCount: number | null
   busy: boolean
 }>()
 
@@ -32,9 +32,9 @@ function submitWorkspace() {
       </div>
     </div>
     <div class="metric-grid">
-      <article><span>资产数量</span><strong>{{ props.assetCount }}</strong></article>
-      <article><span>工作空间成员</span><strong>{{ props.memberCount }}</strong></article>
-      <article><span>最近审计事件</span><strong>{{ props.auditCount }}</strong></article>
+      <article><span>当前已加载资产</span><strong>{{ props.assetCount ?? '未授权' }}</strong></article>
+      <article><span>当前已加载成员</span><strong>{{ props.memberCount ?? '未授权' }}</strong></article>
+      <article><span>最近已加载审计事件</span><strong>{{ props.auditCount ?? '未授权' }}</strong></article>
     </div>
     <div class="panel">
       <div class="panel-heading"><h3>快速创建工作空间</h3></div>

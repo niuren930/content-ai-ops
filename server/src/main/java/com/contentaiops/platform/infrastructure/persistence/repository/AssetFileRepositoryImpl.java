@@ -21,6 +21,16 @@ import org.springframework.stereotype.Repository;
 public class AssetFileRepositoryImpl implements AssetFileRepository {
     private final AssetFileMapper mapper;
 
+    public boolean hasAccessibleAsset(UUID workspaceId, UUID fileId, UUID actorId) {
+        return mapper.hasAccessibleAsset(workspaceId, fileId, actorId);
+    }
+
+    public List<AssetFile> findVisibleByAsset(UUID workspaceId, UUID assetId, UUID actorId, long offset, int limit) {
+        return mapper.visibleByAsset(workspaceId, assetId, actorId, offset, limit).stream()
+                .map(this::toDomain)
+                .toList();
+    }
+
     /** 创建资产文件持久化适配器并注入 Mapper。 */
     public AssetFileRepositoryImpl(AssetFileMapper mapper) {
         this.mapper = mapper;
@@ -57,6 +67,11 @@ public class AssetFileRepositoryImpl implements AssetFileRepository {
         return mapper.selectPageByAsset(workspaceId, assetId, offset, limit).stream()
                 .map(this::toDomain)
                 .toList();
+    }
+
+    @Override
+    public boolean hasActiveAsset(UUID workspaceId, UUID fileId) {
+        return mapper.hasActiveAsset(workspaceId, fileId);
     }
 
     /** 将联表投影还原为领域关联视图。 */

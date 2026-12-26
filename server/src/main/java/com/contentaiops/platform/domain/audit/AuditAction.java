@@ -20,6 +20,8 @@ public enum AuditAction {
     MEMBERSHIP_LIST,
     /** 添加工作空间成员。 */
     MEMBERSHIP_ADD,
+    /** 修改成员角色或有效状态。 */
+    MEMBERSHIP_UPDATE,
     /** 查询资产列表。 */
     ASSET_LIST,
     /** 创建资产。 */
@@ -32,6 +34,12 @@ public enum AuditAction {
     ASSET_PUBLISH,
     /** 下架资产。 */
     ASSET_WITHDRAW,
+    VERSION_CREATE,
+    VERSION_SUBMIT,
+    VERSION_REVIEW,
+    LICENSE_VERIFY,
+    VERSION_PUBLISH,
+    VERSION_WITHDRAW,
     /** 上传文件并关联到资产。 */
     FILE_UPLOAD,
     /** 查询资产关联文件列表。 */
