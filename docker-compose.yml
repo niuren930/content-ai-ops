@@ -47,6 +47,12 @@ services:
       CONTENT_AI_OPS_MAX_FILE_SIZE: ${CONTENT_AI_OPS_MAX_FILE_SIZE:-25MB}
       # 整个 multipart 请求限制，默认 26MB，须容纳文件及表单开销。
       CONTENT_AI_OPS_MAX_REQUEST_SIZE: ${CONTENT_AI_OPS_MAX_REQUEST_SIZE:-26MB}
+      # HTTP multipart 单文件解析上限，默认 26MB，须不小于 CONTENT_AI_OPS_MAX_FILE_SIZE。
+      CONTENT_AI_OPS_MULTIPART_MAX_FILE_SIZE: ${CONTENT_AI_OPS_MULTIPART_MAX_FILE_SIZE:-26MB}
+      # 上传扩展名白名单，逗号分隔且不含点号，默认常见文档、表格、文本、图片和音视频。
+      CONTENT_AI_OPS_UPLOAD_ALLOWED_EXTENSIONS: ${CONTENT_AI_OPS_UPLOAD_ALLOWED_EXTENSIONS:-pdf,docx,xlsx,pptx,txt,md,csv,png,jpg,jpeg,mp4,mp3}
+      # 单个工作空间文件存储配额，支持 MB/GB 单位，默认 10GB。
+      CONTENT_AI_OPS_UPLOAD_WORKSPACE_QUOTA: ${CONTENT_AI_OPS_UPLOAD_WORKSPACE_QUOTA:-10GB}
       # 默认启用 Outbox 中继和文件处理；false 会保留待处理任务。
       CONTENT_AI_OPS_PROCESSING_ENABLED: ${CONTENT_AI_OPS_PROCESSING_ENABLED:-true}
       # signature 为内置签名检查；clamav 为外部 ClamAV 引擎。

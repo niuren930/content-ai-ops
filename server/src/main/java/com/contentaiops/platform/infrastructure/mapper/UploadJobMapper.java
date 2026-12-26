@@ -1,0 +1,143 @@
+package com.contentaiops.platform.infrastructure.mapper;
+
+import com.contentaiops.platform.infrastructure.persistence.entity.UploadAssetRow;
+import com.contentaiops.platform.infrastructure.persistence.entity.UploadBatchRow;
+import com.contentaiops.platform.infrastructure.persistence.entity.UploadJobRow;
+import java.util.List;
+import java.util.UUID;
+import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
+
+@Mapper
+public interface UploadJobMapper {
+    String JOB_COLUMNS = "id, workspace_id, batch_id, status, original_name, size_bytes, declared_mime_type, "
+            + "detected_mime_type, mime_type, sha256, file_object_id, duplicate_file_id, failure_code, "
+            + "failure_reason, confirm_action, result_asset_id, result_version_id, created_by, created_at, "
+            + "updated_at, lock_version ";
+
+    /** 创建上传批次。 */
+    @Insert(
+            """
+            INSERT INTO upload_batch (id, workspace_id, created_by, created_at)
+            VALUES (#{id}, #{workspaceId}, #{createdBy}, #{createdAt})
+            """)
+    int insertBatch(UploadBatchRow row);
+
+    /** 按工作空间与批次 ID 查询批次。 */
+    @Select(
+            """
+            SELECT id, workspace_id, created_by, created_at
+            FROM upload_batch
+            WHERE workspace_id = #{workspaceId} AND id = #{batchId}
+            """)
+    UploadBatchRow findBatch(@Param("workspaceId") UUID workspaceId, @Param("batchId") UUID batchId);
+
+    /** 创建上传任务。 */
+    @Insert(
+            """
+            INSERT INTO upload_job (
+                id, workspace_id, batch_id, status, original_name, size_bytes, declared_mime_type,
+                detected_mime_type, mime_type, sha256, file_object_id, duplicate_file_id, failure_code,
+                failure_reason, confirm_action, result_asset_id, result_version_id, created_by, created_at,
+                updated_at, lock_version
+            ) VALUES (
+                #{id}, #{workspaceId}, #{batchId}, #{status}, #{originalName}, #{sizeBytes}, #{declaredMimeType},
+                #{detectedMimeType}, #{mimeType}, #{sha256}, #{fileObjectId}, #{duplicateFileId}, #{failureCode},
+                #{failureReason}, #{confirmAction}, #{resultAssetId}, #{resultVersionId}, #{createdBy}, #{createdAt},
+                #{updatedAt}, #{lockVersion}
+            )
+            """)
+    int insertJob(UploadJobRow row);
+
+    /** 以乐观锁更新任务状态与结果字段。 */
+    @Update(
+            """
+            UPDATE upload_job
+            SET status = #{status},
+                size_bytes = #{sizeBytes},
+                detected_mime_type = #{detectedMimeType},
+                mime_type = #{mimeType},
+                sha256 = #{sha256},
+                file_object_id = #{fileObjectId},
+                duplicate_file_id = #{duplicateFileId},
+                failure_code = #{failureCode},
+                failure_reason = #{failureReason},
+                confirm_action = #{confirmAction},
+                result_asset_id = #{resultAssetId},
+                result_version_id = #{resultVersionId},
+                updated_at = #{updatedAt},
+                lock_version = lock_version + 1
+            WHERE workspace_id = #{workspaceId}
+              AND id = #{id}
+              AND lock_version = #{lockVersion}
+            """)
+    int updateJob(UploadJobRow row);
+
+    /** 按工作空间与任务 ID 查询。 */
+    @Select(
+            """
+            SELECT
+            """
+                    + JOB_COLUMNS
+                    + """
+            FROM upload_job
+            WHERE workspace_id = #{workspaceId} AND id = #{jobId}
+            """)
+    UploadJobRow findJob(@Param("workspaceId") UUID workspaceId, @Param("jobId") UUID jobId);
+
+    /** 按工作空间与任务 ID 查询并锁定任务行。 */
+    @Select(
+            """
+            SELECT
+            """
+                    + JOB_COLUMNS
+                    + """
+            FROM upload_job
+            WHERE workspace_id = #{workspaceId} AND id = #{jobId}
+            FOR UPDATE
+            """)
+    UploadJobRow lockJob(@Param("workspaceId") UUID workspaceId, @Param("jobId") UUID jobId);
+
+    /** 按工作空间、上传人、状态与批次分页查询上传任务。 */
+    @Select(
+            """
+            <script>
+            SELECT
+            """
+                    + JOB_COLUMNS
+                    + """
+            FROM upload_job
+            WHERE workspace_id = #{workspaceId}
+              <if test="createdBy != null">AND created_by = #{createdBy}</if>
+              <if test="status != null">AND status = #{status}</if>
+              <if test="batchId != null">AND batch_id = #{batchId}</if>
+            ORDER BY created_at DESC, id DESC
+            LIMIT #{limit} OFFSET #{offset}
+            </script>
+            """)
+    List<UploadJobRow> listJobs(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("createdBy") UUID createdBy,
+            @Param("status") String status,
+            @Param("batchId") UUID batchId,
+            @Param("offset") long offset,
+            @Param("limit") int limit);
+
+    /** 查询重复候选文件已关联的未撤回资产摘要。 */
+    @Select(
+            """
+            SELECT a.id AS asset_id, a.title AS title, a.status AS status
+            FROM asset_file af
+            JOIN asset a ON a.workspace_id = af.workspace_id AND a.id = af.asset_id
+            WHERE af.workspace_id = #{workspaceId}
+              AND af.file_object_id = #{fileObjectId}
+              AND a.status <> 'WITHDRAWN'
+            ORDER BY a.created_at DESC, a.id DESC
+            LIMIT 20
+            """)
+    List<UploadAssetRow> findLinkedAssets(
+            @Param("workspaceId") UUID workspaceId, @Param("fileObjectId") UUID fileObjectId);
+}

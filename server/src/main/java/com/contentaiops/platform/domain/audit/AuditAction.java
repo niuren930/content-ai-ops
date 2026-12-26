@@ -46,6 +46,12 @@ public enum AuditAction {
     FILE_LIST,
     /** 下载文件内容。 */
     FILE_DOWNLOAD,
+    /** 创建独立上传任务并完成服务端预检。 */
+    UPLOAD_JOB_CREATE,
+    /** 确认上传任务并登记为资产、版本关联或跳过。 */
+    UPLOAD_JOB_CONFIRM,
+    /** 取消未确认的上传任务。 */
+    UPLOAD_JOB_CANCEL,
     /** 完成文件恶意内容扫描。 */
     FILE_SECURITY_SCAN,
     /** 创建内容准备计划。 */

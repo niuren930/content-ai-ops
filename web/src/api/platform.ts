@@ -39,6 +39,10 @@ import type {
   FeedbackStatus,
   FeedbackDetail,
   BusinessExport,
+  UploadJob,
+  UploadJobStatus,
+  UploadBatch,
+  UploadConfirmAction,
 } from '../types/api'
 import type { ApiClient } from './client'
 
@@ -122,6 +126,15 @@ export interface ReleasePayload {
   openUntil: string
   timezone?: string
   note: string
+}
+
+/** 确认上传任务的请求体。 */
+export interface UploadJobConfirmPayload {
+  action: UploadConfirmAction
+  assetId?: string
+  title?: string
+  previousVersionId?: string
+  content?: VersionContent
 }
 
 /** 人工渠道回执。 */
@@ -555,5 +568,55 @@ export class PlatformApi {
 
   businessExport(workspaceId: string) {
     return this.client.request<BusinessExport>(`/workspaces/${workspaceId}/exports/business`)
+  }
+
+  /** 创建上传批次，用于归组多个连续上传的文件。 */
+  createUploadBatch(workspaceId: string) {
+    return this.client.request<UploadBatch>(`/workspaces/${workspaceId}/upload-batches`, { method: 'POST' })
+  }
+
+  /** 上传单个文件并返回带服务端预检结果的上传任务。 */
+  uploadJob(workspaceId: string, file: File, batchId = '') {
+    const form = new FormData()
+    form.append('file', file)
+    const query = batchId ? `?batchId=${encodeURIComponent(batchId)}` : ''
+    return this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs${query}`, {
+      method: 'POST',
+      body: form,
+    })
+  }
+
+  /** 分页查询上传任务，支持状态与批次筛选。 */
+  listUploadJobs(
+    workspaceId: string,
+    filters: { status?: UploadJobStatus | ''; batchId?: string; page?: number; size?: number } = {},
+  ) {
+    const page = filters.page ?? 0
+    const size = filters.size ?? 50
+    const status = filters.status ? `&status=${filters.status}` : ''
+    const batch = filters.batchId ? `&batchId=${filters.batchId}` : ''
+    return this.client.request<PageResult<UploadJob>>(
+      `/workspaces/${workspaceId}/upload-jobs?page=${page}&size=${size}${status}${batch}`,
+    )
+  }
+
+  /** 查询单个上传任务详情。 */
+  getUploadJob(workspaceId: string, jobId: string) {
+    return this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${jobId}`)
+  }
+
+  /** 确认上传任务：新建资产、关联已有资产、追加版本或跳过。 */
+  confirmUploadJob(workspaceId: string, jobId: string, payload: UploadJobConfirmPayload) {
+    return this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${jobId}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  }
+
+  /** 取消尚未确认登记的上传任务。 */
+  cancelUploadJob(workspaceId: string, jobId: string) {
+    return this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${jobId}/cancel`, {
+      method: 'POST',
+    })
   }
 }

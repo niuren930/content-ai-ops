@@ -11,6 +11,7 @@ import PlanningPanel from './PlanningPanel.vue'
 import WorkOrdersPanel from './WorkOrdersPanel.vue'
 import DistributionPanel from './DistributionPanel.vue'
 import FeedbackPanel from './FeedbackPanel.vue'
+import UploadsPanel from './UploadsPanel.vue'
 
 const props = defineProps<{
   api?: PlatformApi
@@ -117,6 +118,9 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         <button v-if="can('ASSET_READ')" type="button" :class="{ current: props.page === 'assets' }" @click="emit('setPage', 'assets')">
           内容资产
         </button>
+        <button v-if="can('FILE_WRITE')" type="button" :class="{ current: props.page === 'uploads' }" @click="emit('setPage', 'uploads')">
+          上传与导入
+        </button>
         <button v-if="can('PLAN_READ')" type="button" :class="{ current: props.page === 'planning' }" @click="emit('setPage', 'planning')">
           计划与缺口
         </button>
@@ -178,6 +182,15 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         @upload-asset-file="forwardUploadAssetFile"
         @load-more-asset-files="emit('loadMoreAssetFiles')"
         @download-asset-file="emit('downloadAssetFile', $event)"
+      />
+      <UploadsPanel
+        v-else-if="props.page === 'uploads' && can('FILE_WRITE') && props.api"
+        :key="`uploads/${props.selectedWorkspaceId}`"
+        :api="props.api"
+        :workspace-id="props.selectedWorkspaceId"
+        :assets="props.assets"
+        :permissions="props.permissions"
+        @changed="emit('refreshWorkspace')"
       />
       <PlanningPanel
         v-else-if="props.page === 'planning' && can('PLAN_READ') && props.api"

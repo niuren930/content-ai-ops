@@ -153,6 +153,36 @@ public final class ErrorMessages {
     /** 安全扫描最终失败后禁止下载提示。 */
     public static final String FILE_SCAN_FAILED_BLOCKED = "文件安全扫描未通过，禁止下载";
 
+    /** 上传任务不存在提示。 */
+    public static final String UPLOAD_JOB_NOT_FOUND = "上传任务不存在";
+
+    /** 上传批次不存在提示。 */
+    public static final String UPLOAD_BATCH_NOT_FOUND = "上传批次不存在";
+
+    /** 上传任务状态不可确认提示。 */
+    public static final String UPLOAD_NOT_CONFIRMABLE = "上传任务当前状态不可确认登记";
+
+    /** 上传任务重复确认冲突提示。 */
+    public static final String UPLOAD_CONFIRM_CONFLICT = "上传任务已按其他动作确认，不能重复处理";
+
+    /** 上传任务并发更新冲突提示。 */
+    public static final String UPLOAD_JOB_UPDATE_CONFLICT = "上传任务已被其他请求处理，请刷新后重试";
+
+    /** 上传文件隔离或扫描失败提示。 */
+    public static final String UPLOAD_FILE_BLOCKED = "文件安全检查未通过，不能确认登记";
+
+    /** 新建资产缺少标题提示。 */
+    public static final String UPLOAD_TITLE_REQUIRED = "新建资产时资产标题不能为空";
+
+    /** 关联资产或追加版本缺少资产 ID 提示。 */
+    public static final String UPLOAD_LINK_ASSET_REQUIRED = "关联资产或追加版本时必须指定资产";
+
+    /** 追加版本缺少版本内容提示。 */
+    public static final String UPLOAD_VERSION_CONTENT_REQUIRED = "追加版本时必须提供版本内容";
+
+    /** 追加版本引用文件与当前上传文件不一致提示。 */
+    public static final String UPLOAD_VERSION_FILES_MISMATCH = "追加版本的版本文件必须且只能引用当前上传文件";
+
     /** 用户名重复提示。 */
     public static final String USERNAME_ALREADY_EXISTS = "用户名已存在";
 

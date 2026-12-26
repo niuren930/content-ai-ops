@@ -132,6 +132,38 @@ public class AssetFileApplicationService {
         }
     }
 
+    /** 将已暂存文件关联到草稿资产；供独立上传任务确认复用，保持相同权限、隔离与审计约束。 */
+    @Transactional
+    public AssetFile attachExistingFile(
+            UUID workspaceId, UUID assetId, UUID fileId, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        Asset asset = requireAsset(context.workspaceId(), assetId);
+        if (ContentScope.restrictedWriter(context) != null && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        }
+        if (asset.status() != AssetStatus.DRAFT) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.ASSET_FILES_IMMUTABLE);
+        }
+        ContentFile file = files.findById(context.workspaceId(), fileId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.FILE_NOT_FOUND));
+        if (file.securityStatus() == SecurityStatus.INFECTED) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_QUARANTINED);
+        }
+        if (file.securityStatus() == SecurityStatus.SCAN_FAILED) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_SCAN_FAILED_BLOCKED);
+        }
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        AssetFile attachment =
+                assetFiles.createOrGet(AssetFile.create(context.workspaceId(), assetId, file, context.actorId(), now));
+        outbox.append(OutboxEvent.fileUploaded(context.workspaceId(), file.id(), now));
+        audit.recordSuccess(
+                AuditContext.actor(context.workspaceId(), context.actorId(), request),
+                AuditAction.FILE_UPLOAD,
+                "FileObject",
+                file.id());
+        return attachment;
+    }
+
     /** 分页查询指定资产已关联的文件。 */
     @Transactional(readOnly = true)
     public PageResult<AssetFile> list(

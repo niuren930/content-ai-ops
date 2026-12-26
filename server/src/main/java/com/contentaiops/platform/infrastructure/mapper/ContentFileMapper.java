@@ -15,6 +15,10 @@ public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
             "UPDATE file_object SET upload_status = 'IMPORTED', updated_at = now(), lock_version = lock_version + 1 WHERE workspace_id = #{workspaceId} AND id = #{fileId} AND upload_status = 'UPLOADED'")
     int markImported(@Param("workspaceId") UUID workspaceId, @Param("fileId") UUID fileId);
 
+    /** 汇总工作空间内已存文件对象的字节总数。 */
+    @Select("SELECT COALESCE(SUM(size_bytes), 0) FROM file_object WHERE workspace_id = #{workspaceId}")
+    long sumStoredBytes(@Param("workspaceId") UUID workspaceId);
+
     /** 按工作空间与文件 ID 联合查询，防止跨租户读取。 */
     @Select(
             """

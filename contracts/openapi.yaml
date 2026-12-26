@@ -21,6 +21,8 @@ tags:
     name: "内容资产"
   - description: "候选文件上传、关联查询和授权下载。"
     name: "文件管理"
+  - description: "独立上传批次、上传任务服务端预检、重复候选提示、确认登记与取消。"
+    name: "上传与导入"
   - description: "内容准备计划、需求修订、覆盖批次、排除原因、持续缺口和制作预占。"
     name: "计划与缺口"
   - description: "从缺口创建制作单，执行分派、接单、不可变稿件提交、逐项审核、返工、取消和发布入库。"
@@ -1928,6 +1930,170 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/upload-batches:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    post:
+      summary: "创建上传批次"
+      description: "需要 FILE_WRITE 权限。创建一个空上传批次，用于把多个连续上传的文件归入同一队列分组；批次本身不包含文件，也不会创建资产或版本。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: createUploadBatch
+      responses:
+        '201':
+          description: "上传批次已创建"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseUploadBatch' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/upload-jobs:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "分页查询上传任务"
+      description: "需要 FILE_WRITE 权限。按创建时间倒序返回上传任务，支持按状态与批次筛选；受派范围成员只能看到本人上传的任务。任务状态只表示上传与预检进度，不代表资产已审核或可发布。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: listUploadJobs
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: status
+          in: query
+          required: false
+          description: "按上传任务状态筛选，不传时返回全部状态。"
+          schema: { $ref: '#/components/schemas/UploadJobStatus' }
+        - name: batchId
+          in: query
+          required: false
+          description: "按上传批次标识筛选（UUID），不传时返回全部批次。"
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: "上传任务分页结果"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseUploadJobPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: "上传单个文件并执行服务端预检"
+      description: "需要 FILE_WRITE 权限。使用 multipart/form-data 的 file 字段提交文件，可通过 batchId 归入既有批次，省略时自动创建新批次。服务端重新计算大小与 SHA-256，并执行扩展名白名单、单文件上限、空文件、内容类型一致性、加密文件、工作空间配额、重复候选和存储摘要核对；上传与预检同步执行，不返回排队或上传中间态。待确认返回 READY_FOR_CONFIRM，预检失败返回 FAILED，风险文件返回 QUARANTINED，失败原因同时返回限制值或具体原因；上传与预检通过不代表已登记、已审核或可发布。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: uploadFileJob
+      parameters:
+        - name: batchId
+          in: query
+          required: false
+          description: "可选的既有上传批次标识（UUID）；省略时服务端自动创建新批次，受派范围成员不能向他人创建的批次追加。"
+          schema: { type: string, format: uuid }
+      requestBody:
+        description: "单文件上传表单，file 为待上传的二进制文件；仅支持运行配置白名单内的扩展名。"
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              description: "单文件上传表单，file 为待上传的二进制文件。"
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file:
+                  description: "待上传的单个二进制文件；扩展名决定预检类型，大小同时受 HTTP 请求和应用上传配置限制。"
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: "已创建上传任务并写入预检结果；预检失败或隔离也通过任务状态与原因返回"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseUploadJob' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/UploadJobPathId'
+    get:
+      summary: "查询上传任务详情"
+      description: "需要 FILE_WRITE 权限。返回任务状态、预检与隔离原因、重复候选资产以及关联文件的当前安全状态；受派范围成员只能读取本人上传的任务。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: getUploadJob
+      responses:
+        '200':
+          description: "上传任务详情"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseUploadJob' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/confirm:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/UploadJobPathId'
+    post:
+      summary: "确认上传任务"
+      description: "需要 FILE_WRITE 权限；新建资产、关联资产或追加版本时还需具备资产写入权限与范围。CREATE_ASSET 创建草稿资产并关联当前文件；LINK_EXISTING 将文件关联到指定草稿资产；APPEND_VERSION 关联文件并创建仅引用当前文件的草稿版本；SKIP 跳过且不登记。同一动作的重复确认返回首次结果，已按其他动作处理或当前状态不可确认时返回 409；隔离文件与安全扫描失败文件不能确认登记。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: confirmUploadJob
+      requestBody:
+        description: "确认动作与目标参数；字段约束与中文含义见 UploadJobConfirmRequest。"
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UploadJobConfirmRequest' }
+      responses:
+        '200':
+          description: "上传任务确认结果，重复确认同一动作返回首次结果"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseUploadJob' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/UploadJobPathId'
+    post:
+      summary: "取消上传任务"
+      description: "需要 FILE_WRITE 权限。取消尚未确认登记的上传任务，状态变为 CANCELLED，不删除已存储的文件对象，也不影响已确认入库的资产与版本；已取消任务重复调用保持幂等，已确认登记任务返回 409。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: cancelUploadJob
+      responses:
+        '200':
+          description: "上传任务已取消或保持已取消状态"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseUploadJob' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
     SaToken:
@@ -1987,6 +2153,12 @@ components:
     FilePathId:
       description: "文件标识（UUID），下载时重新校验授权与有效关联。"
       name: fileId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    UploadJobPathId:
+      description: "上传任务标识（UUID），须属于路径指定的工作空间且在当前用户的可见范围内。"
+      name: jobId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -4141,3 +4313,109 @@ components:
           required: [data]
           properties:
             data: { $ref: '#/components/schemas/BusinessExport', description: "接口返回的基础业务导出摘要。" }
+    UploadJobStatus:
+      title: "上传任务状态"
+      description: "上传任务状态枚举：READY_FOR_CONFIRM 待确认、IMPORTED 已确认登记、FAILED 失败、QUARANTINED 隔离待处置、CANCELLED 已取消；上传与预检同步执行，不返回中间态。"
+      type: string
+      enum: [READY_FOR_CONFIRM, IMPORTED, FAILED, QUARANTINED, CANCELLED]
+    UploadBatch:
+      title: "上传批次"
+      description: "一次连续上传动作的分组标识，用于上传队列按批次筛选；批次本身不代表资产或版本。"
+      type: object
+      required: [id, createdBy, createdAt]
+      properties:
+        id: { type: string, format: uuid, description: "上传批次标识（UUID）。" }
+        createdBy: { type: string, format: uuid, description: "创建批次的用户标识（UUID）。" }
+        createdAt: { type: string, format: date-time, description: "批次创建时间，采用带时区的 ISO 8601 格式。" }
+    UploadDuplicateAsset:
+      title: "重复候选资产"
+      description: "同空间同摘要重复候选文件已关联的资产摘要，仅用于提示用户选择关联或追加版本，不自动合并或删除文件。"
+      type: object
+      required: [assetId, title, status]
+      properties:
+        assetId: { type: string, format: uuid, description: "已关联该文件的资产标识（UUID）。" }
+        title: { type: string, description: "已关联该文件的资产标题。" }
+        status: { type: string, enum: [DRAFT, PUBLISHED, WITHDRAWN], description: "资产状态：DRAFT 草稿、PUBLISHED 已发布、WITHDRAWN 已撤回；查询结果不包含已撤回资产。" }
+    UploadJob:
+      title: "上传任务"
+      description: "独立上传任务：记录文件从上传、服务端预检到确认登记或取消的状态、原因和结果对象；任务通过不代表资产已审核或可发布，文件仍受版本、许可、审核与安全扫描约束。"
+      type: object
+      required: [id, batchId, status, originalName, sizeBytes, declaredMimeType, detectedMimeType, mimeType, duplicateAssets, failureCode, failureReason, createdBy, createdAt, updatedAt, lockVersion]
+      properties:
+        id: { type: string, format: uuid, description: "上传任务标识（UUID）。" }
+        batchId: { type: string, format: uuid, description: "所属上传批次标识（UUID）。" }
+        status: { $ref: '#/components/schemas/UploadJobStatus', description: "当前上传任务状态。" }
+        originalName: { type: string, maxLength: 512, description: "规范化后的原始文件名（去除路径与控制字符）。" }
+        sizeBytes: { type: integer, format: int64, minimum: 0, description: "实际暂存的文件字节数；未完成暂存或提前拒绝时为 0。" }
+        declaredMimeType: { type: string, description: "客户端声明的 MIME 类型，仅用于一致性核对；未声明时为空字符串。" }
+        detectedMimeType: { type: string, description: "服务端根据文件内容探测到的 MIME 类型；未完成探测时为空字符串。" }
+        mimeType: { type: string, description: "预检通过后写入文件对象的规范 MIME 类型；未通过时为空字符串。" }
+        sha256: { type: [string, 'null'], pattern: '^[0-9a-f]{64}$', description: "服务端按文件内容计算的 SHA-256 摘要（64 位小写十六进制）；未完成暂存时为空。" }
+        fileId: { type: [string, 'null'], format: uuid, description: "关联的文件对象标识（UUID）；未通过预检时为空。" }
+        fileSecurityStatus: { type: [string, 'null'], enum: [NOT_SCANNED, SCANNING, CLEAN, INFECTED, SCAN_FAILED], description: "关联文件的当前安全扫描状态；没有文件对象时为空。" }
+        duplicateFileId: { type: [string, 'null'], format: uuid, description: "同空间同摘要重复候选文件对象标识（UUID）；无重复时为空。" }
+        duplicateAssets:
+          description: "重复候选文件已关联的未撤回资产列表，供用户选择关联资产或追加版本。"
+          type: array
+          items: { $ref: '#/components/schemas/UploadDuplicateAsset' }
+        failureCode: { type: string, description: "预检失败或隔离原因代码，如 UNSUPPORTED_EXTENSION、FILE_TOO_LARGE、EMPTY_FILE、WORKSPACE_QUOTA_EXCEEDED、MIME_MISMATCH、ENCRYPTED_FILE、STORAGE_VERIFY_FAILED；成功时为空字符串。" }
+        failureReason: { type: string, description: "面向用户的预检失败或隔离原因说明；成功时为空字符串。" }
+        confirmAction: { type: [string, 'null'], enum: [CREATE_ASSET, APPEND_VERSION, LINK_EXISTING, SKIP], description: "确认动作；尚未确认时为空。" }
+        resultAssetId: { type: [string, 'null'], format: uuid, description: "确认后创建或关联的资产标识（UUID）；未确认为空。" }
+        resultVersionId: { type: [string, 'null'], format: uuid, description: "追加版本动作生成的版本标识（UUID）；未追加为空。" }
+        createdBy: { type: string, format: uuid, description: "上传人用户标识（UUID）。" }
+        createdAt: { type: string, format: date-time, description: "任务创建时间，采用带时区的 ISO 8601 格式。" }
+        updatedAt: { type: string, format: date-time, description: "任务最近更新时间，采用带时区的 ISO 8601 格式。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "乐观锁版本号，用于并发确认和取消控制。" }
+    UploadJobPage:
+      title: "上传任务分页"
+      description: "上传任务分页结果，按创建时间倒序排列。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items:
+          description: "当前页的上传任务列表。"
+          type: array
+          items: { $ref: '#/components/schemas/UploadJob' }
+        page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+        size: { type: integer, minimum: 1, maximum: 100, description: "请求的每页条数，范围 1 至 100。" }
+        hasMore: { type: boolean, description: "是否仍有下一页，可据此继续分页。" }
+    UploadJobConfirmRequest:
+      title: "确认上传任务请求"
+      description: "确认上传任务的动作与参数；不同动作所需字段不同，重复提交同一动作返回首次结果。"
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action: { type: string, enum: [CREATE_ASSET, APPEND_VERSION, LINK_EXISTING, SKIP], description: "确认动作：CREATE_ASSET 新建草稿资产、APPEND_VERSION 追加版本、LINK_EXISTING 关联已有草稿资产、SKIP 跳过。" }
+        assetId: { type: [string, 'null'], format: uuid, description: "LINK_EXISTING 或 APPEND_VERSION 时的目标资产标识（UUID），须为当前空间草稿资产。" }
+        title: { type: [string, 'null'], maxLength: 512, description: "CREATE_ASSET 时的资产标题，必填且不能超过 512 个字符。" }
+        previousVersionId: { type: [string, 'null'], format: uuid, description: "APPEND_VERSION 时的前序版本标识（UUID），首稿可省略。" }
+        content: { $ref: '#/components/schemas/VersionContent', description: "APPEND_VERSION 时的不可变版本内容快照，其中 fileIds 必须且只能包含当前上传任务的文件。" }
+    ApiResponseUploadBatch:
+      title: "上传批次响应"
+      description: "统一响应信封，data 为创建的上传批次。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/UploadBatch', description: "接口返回的上传批次。" }
+    ApiResponseUploadJob:
+      title: "上传任务响应"
+      description: "统一响应信封，data 为上传任务详情。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/UploadJob', description: "接口返回的上传任务详情。" }
+    ApiResponseUploadJobPage:
+      title: "上传任务分页响应"
+      description: "统一响应信封，data 为上传任务分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/UploadJobPage', description: "接口返回的上传任务分页。" }

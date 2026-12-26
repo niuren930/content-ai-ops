@@ -28,6 +28,12 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
         this.mapper = mapper;
     }
 
+    /** 汇总工作空间内全部文件对象记录的字节总数。 */
+    @Override
+    public long sumStoredBytes(UUID workspaceId) {
+        return mapper.sumStoredBytes(workspaceId);
+    }
+
     /** 按工作空间与文件 ID 查找文件对象。 */
     @Override
     public Optional<ContentFile> findById(UUID workspaceId, UUID fileId) {

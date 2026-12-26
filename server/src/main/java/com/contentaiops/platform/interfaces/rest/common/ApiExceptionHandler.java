@@ -9,6 +9,7 @@ import com.contentaiops.platform.domain.distribution.ReleaseStateException;
 import com.contentaiops.platform.domain.feedback.FeedbackStateException;
 import com.contentaiops.platform.domain.file.InvalidFileException;
 import com.contentaiops.platform.domain.planning.PlanningStateException;
+import com.contentaiops.platform.domain.upload.UploadJobStateException;
 import com.contentaiops.platform.domain.workorder.WorkOrderStateException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
@@ -16,12 +17,14 @@ import jakarta.validation.ConstraintViolationException;
 import java.util.Comparator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.util.unit.DataSize;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
@@ -37,6 +40,13 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 public class ApiExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
     private static final String TYPE_PREFIX = "https://content-ai-ops.dev/problems/";
+
+    private final long maxUploadBytes;
+
+    /** 读取单文件大小上限配置，使容器层 413 响应也能返回具体限制值。 */
+    public ApiExceptionHandler(@Value("${content-ai-ops.storage.max-file-size:25MB}") DataSize maxFileSize) {
+        this.maxUploadBytes = maxFileSize.toBytes();
+    }
 
     /** 将 Sa-Token 登录校验异常转换为 401 问题响应。 */
     @ExceptionHandler(SaTokenException.class)
@@ -81,7 +91,8 @@ public class ApiExceptionHandler {
         PlanningStateException.class,
         WorkOrderStateException.class,
         ReleaseStateException.class,
-        FeedbackStateException.class
+        FeedbackStateException.class,
+        UploadJobStateException.class
     })
     public ResponseEntity<ApiError> handlePlanningStateConflict(
             RuntimeException exception, HttpServletRequest request) {
@@ -96,11 +107,12 @@ public class ApiExceptionHandler {
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "FILE_STORAGE_ERROR", exception.getMessage(), request);
     }
 
-    /** 将容器层拦截的超大上传转换为 413 问题响应。 */
+    /** 将容器层拦截的超大上传转换为 413 问题响应，并返回具体大小限制。 */
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<ApiError> handleMaxUploadSize(
             MaxUploadSizeExceededException exception, HttpServletRequest request) {
-        return error(HttpStatus.PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", ErrorMessages.FILE_TOO_LARGE, request);
+        return error(
+                HttpStatus.PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", ErrorMessages.fileTooLarge(maxUploadBytes), request);
     }
 
     /** 将参数校验与请求解析异常转换为中文 400 问题响应。 */

@@ -565,6 +565,19 @@ class PlatformFlowIT {
                         .header("satoken", token));
     }
 
+    private org.springframework.test.web.servlet.ResultActions uploadJob(
+            String token, String workspaceId, String batchId, String originalName, String contentType, byte[] content)
+            throws Exception {
+        MockMultipartFile upload = new MockMultipartFile("file", originalName, contentType, content);
+        var request = multipart("/api/v1/workspaces/{workspaceId}/upload-jobs", workspaceId)
+                .file(upload)
+                .header("satoken", token);
+        if (batchId != null && !batchId.isBlank()) {
+            request.param("batchId", batchId);
+        }
+        return mockMvc.perform(request);
+    }
+
     private String createAsset(String token, String workspaceId, String title) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/assets", workspaceId)
                         .header("satoken", token)
@@ -1300,6 +1313,148 @@ class PlatformFlowIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.counts.releases").value(1))
                 .andExpect(jsonPath("$.data.fileManifest[0].sha256").isNotEmpty());
+    }
+
+    @Test
+    void uploadJobsPrecheckDuplicateConfirmAndAppendVersion() throws Exception {
+        String owner = registerAndLogin("upload-owner");
+        String workspaceId = createWorkspace(owner, "Upload workflow");
+        String batchId = dataValue(
+                mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/upload-batches", workspaceId)
+                                .header("satoken", owner))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        byte[] guideContent = "复习指南正文".getBytes(StandardCharsets.UTF_8);
+        MvcResult uploaded = uploadJob(owner, workspaceId, batchId, "guide.txt", "text/plain", guideContent)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.status").value("READY_FOR_CONFIRM"))
+                .andExpect(jsonPath("$.data.batchId").value(batchId))
+                .andExpect(jsonPath("$.data.mimeType").value("text/plain"))
+                .andExpect(jsonPath("$.data.detectedMimeType").value("text/plain"))
+                .andExpect(jsonPath("$.data.sha256").isNotEmpty())
+                .andExpect(jsonPath("$.data.fileId").isNotEmpty())
+                .andReturn();
+        String jobId = dataValue(uploaded, "id");
+        String fileId = dataValue(uploaded, "fileId");
+        processing.runBatch(100);
+
+        MvcResult duplicate = uploadJob(owner, workspaceId, batchId, "guide-copy.txt", "text/plain", guideContent)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.status").value("READY_FOR_CONFIRM"))
+                .andExpect(jsonPath("$.data.fileId").value(fileId))
+                .andExpect(jsonPath("$.data.duplicateFileId").value(fileId))
+                .andReturn();
+        String duplicateJobId = dataValue(duplicate, "id");
+
+        String confirmUrl = "/api/v1/workspaces/" + workspaceId + "/upload-jobs/" + jobId + "/confirm";
+        MvcResult confirmed = mockMvc.perform(post(confirmUrl)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("action", "CREATE_ASSET", "title", "上传复习指南"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("IMPORTED"))
+                .andExpect(jsonPath("$.data.confirmAction").value("CREATE_ASSET"))
+                .andExpect(jsonPath("$.data.resultAssetId").isNotEmpty())
+                .andReturn();
+        String assetId = dataValue(confirmed, "resultAssetId");
+        mockMvc.perform(post(confirmUrl)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("action", "CREATE_ASSET", "title", "上传复习指南"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resultAssetId").value(assetId));
+        mockMvc.perform(post(confirmUrl)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("action", "SKIP"))))
+                .andExpect(status().isConflict());
+
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}", workspaceId, duplicateJobId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.duplicateAssets[0].assetId").value(assetId))
+                .andExpect(jsonPath("$.data.duplicateAssets[0].title").value("上传复习指南"));
+        mockMvc.perform(post(
+                                "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/confirm",
+                                workspaceId,
+                                duplicateJobId)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("action", "SKIP"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CANCELLED"));
+
+        byte[] revisedContent = "复习指南第二版".getBytes(StandardCharsets.UTF_8);
+        MvcResult revised = uploadJob(owner, workspaceId, "", "guide-v2.txt", "text/plain", revisedContent)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.status").value("READY_FOR_CONFIRM"))
+                .andReturn();
+        String revisedJobId = dataValue(revised, "id");
+        String revisedFileId = dataValue(revised, "fileId");
+        processing.runBatch(100);
+        var now = OffsetDateTime.now(clock);
+        var source = new com.contentaiops.platform.domain.asset.SourceLicense(
+                "SELF_AUTHORED",
+                "Synthetic source",
+                "Example team",
+                "Created",
+                now,
+                "Internal source",
+                "Synthetic evidence",
+                java.util.Set.of("EXTERNAL"),
+                java.util.Set.of("advisors"),
+                java.util.Set.of("LOCAL"),
+                java.util.Set.of("CN"),
+                now.minusDays(1),
+                now.plusDays(30));
+        var content = new com.contentaiops.platform.domain.asset.VersionContent(
+                "上传复习指南 v1", "guide", java.util.Set.of(), List.of(UUID.fromString(revisedFileId)), source, null);
+        mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/confirm", workspaceId, revisedJobId)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("action", "APPEND_VERSION", "assetId", assetId, "content", content))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("IMPORTED"))
+                .andExpect(jsonPath("$.data.confirmAction").value("APPEND_VERSION"))
+                .andExpect(jsonPath("$.data.resultVersionId").isNotEmpty());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions", workspaceId, assetId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].content.title").value("上传复习指南 v1"))
+                .andExpect(jsonPath("$.data.items[0].status").value("DRAFT"));
+
+        uploadJob(owner, workspaceId, "", "tool.exe", "application/octet-stream", new byte[] {0x4D, 0x5A})
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.failureCode").value("UNSUPPORTED_EXTENSION"))
+                .andExpect(jsonPath("$.data.failureReason").isNotEmpty());
+        MvcResult quarantined = uploadJob(
+                        owner,
+                        workspaceId,
+                        "",
+                        "fake.pdf",
+                        "application/pdf",
+                        "not a pdf".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.status").value("QUARANTINED"))
+                .andExpect(jsonPath("$.data.failureCode").value("MIME_MISMATCH"))
+                .andReturn();
+        String quarantinedJobId = dataValue(quarantined, "id");
+        mockMvc.perform(post(
+                                "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/confirm",
+                                workspaceId,
+                                quarantinedJobId)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("action", "SKIP"))))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-jobs", workspaceId)
+                        .header("satoken", owner)
+                        .param("status", "IMPORTED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].status").value("IMPORTED"));
     }
 
     private JsonNode currentMembership(String token, String workspaceId) throws Exception {

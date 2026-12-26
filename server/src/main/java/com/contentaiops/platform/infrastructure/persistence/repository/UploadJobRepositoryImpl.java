@@ -1,0 +1,149 @@
+package com.contentaiops.platform.infrastructure.persistence.repository;
+
+import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.error.ErrorMessages;
+import com.contentaiops.platform.application.port.out.upload.UploadJobRepository;
+import com.contentaiops.platform.domain.upload.ConfirmAction;
+import com.contentaiops.platform.domain.upload.DuplicateAsset;
+import com.contentaiops.platform.domain.upload.UploadBatch;
+import com.contentaiops.platform.domain.upload.UploadJob;
+import com.contentaiops.platform.domain.upload.UploadJobStatus;
+import com.contentaiops.platform.infrastructure.mapper.UploadJobMapper;
+import com.contentaiops.platform.infrastructure.persistence.entity.UploadBatchRow;
+import com.contentaiops.platform.infrastructure.persistence.entity.UploadJobRow;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.stereotype.Repository;
+
+/** 上传批次与上传任务持久化适配器，所有读写都限定工作空间。 */
+@Repository
+public class UploadJobRepositoryImpl implements UploadJobRepository {
+    private final UploadJobMapper mapper;
+
+    /** 创建上传任务持久化适配器并注入 Mapper。 */
+    public UploadJobRepositoryImpl(UploadJobMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    /** 创建上传批次。 */
+    @Override
+    public UploadBatch createBatch(UploadBatch batch) {
+        UploadBatchRow row = new UploadBatchRow();
+        row.id = batch.id();
+        row.workspaceId = batch.workspaceId();
+        row.createdBy = batch.createdBy();
+        row.createdAt = batch.createdAt();
+        mapper.insertBatch(row);
+        return batch;
+    }
+
+    /** 按工作空间与批次 ID 查找上传批次。 */
+    @Override
+    public Optional<UploadBatch> findBatch(UUID workspaceId, UUID batchId) {
+        return Optional.ofNullable(mapper.findBatch(workspaceId, batchId))
+                .map(row -> new UploadBatch(row.id, row.workspaceId, row.createdBy, row.createdAt));
+    }
+
+    /** 创建上传任务。 */
+    @Override
+    public UploadJob create(UploadJob job) {
+        mapper.insertJob(toRow(job));
+        return job;
+    }
+
+    /** 使用乐观锁更新上传任务；并发冲突时抛出业务冲突。 */
+    @Override
+    public void update(UploadJob job) {
+        if (mapper.updateJob(toRow(job)) != 1) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.UPLOAD_JOB_UPDATE_CONFLICT);
+        }
+    }
+
+    /** 按工作空间与任务 ID 查询。 */
+    @Override
+    public Optional<UploadJob> findById(UUID workspaceId, UUID jobId) {
+        return Optional.ofNullable(mapper.findJob(workspaceId, jobId)).map(this::toDomain);
+    }
+
+    /** 按工作空间与任务 ID 查询并锁定任务行。 */
+    @Override
+    public Optional<UploadJob> lockById(UUID workspaceId, UUID jobId) {
+        return Optional.ofNullable(mapper.lockJob(workspaceId, jobId)).map(this::toDomain);
+    }
+
+    /** 按筛选条件分页查询上传任务。 */
+    @Override
+    public List<UploadJob> list(
+            UUID workspaceId, UUID createdBy, UploadJobStatus status, UUID batchId, long offset, int limit) {
+        return mapper
+                .listJobs(workspaceId, createdBy, status == null ? null : status.name(), batchId, offset, limit)
+                .stream()
+                .map(this::toDomain)
+                .toList();
+    }
+
+    /** 查询重复候选文件已关联的资产摘要。 */
+    @Override
+    public List<DuplicateAsset> findLinkedAssets(UUID workspaceId, UUID fileObjectId) {
+        return mapper.findLinkedAssets(workspaceId, fileObjectId).stream()
+                .map(row -> new DuplicateAsset(row.assetId, row.title, row.status))
+                .toList();
+    }
+
+    /** 将领域任务转换为持久化行，空枚举值用空字符串表示未设置。 */
+    private UploadJobRow toRow(UploadJob job) {
+        UploadJobRow row = new UploadJobRow();
+        row.id = job.id();
+        row.workspaceId = job.workspaceId();
+        row.batchId = job.batchId();
+        row.status = job.status().name();
+        row.originalName = job.originalName();
+        row.sizeBytes = job.sizeBytes();
+        row.declaredMimeType = job.declaredMimeType();
+        row.detectedMimeType = job.detectedMimeType();
+        row.mimeType = job.mimeType();
+        row.sha256 = job.sha256();
+        row.fileObjectId = job.fileObjectId();
+        row.duplicateFileId = job.duplicateFileId();
+        row.failureCode = job.failureCode();
+        row.failureReason = job.failureReason();
+        row.confirmAction =
+                job.confirmAction() == null ? "" : job.confirmAction().name();
+        row.resultAssetId = job.resultAssetId();
+        row.resultVersionId = job.resultVersionId();
+        row.createdBy = job.createdBy();
+        row.createdAt = job.createdAt();
+        row.updatedAt = job.updatedAt();
+        row.lockVersion = job.lockVersion();
+        return row;
+    }
+
+    /** 将持久化行还原为领域任务。 */
+    private UploadJob toDomain(UploadJobRow row) {
+        return UploadJob.reconstitute(
+                row.id,
+                row.workspaceId,
+                row.batchId,
+                UploadJobStatus.valueOf(row.status),
+                row.originalName,
+                row.sizeBytes,
+                row.declaredMimeType,
+                row.detectedMimeType,
+                row.mimeType,
+                row.sha256,
+                row.fileObjectId,
+                row.duplicateFileId,
+                row.failureCode,
+                row.failureReason,
+                row.confirmAction == null || row.confirmAction.isBlank()
+                        ? null
+                        : ConfirmAction.valueOf(row.confirmAction),
+                row.resultAssetId,
+                row.resultVersionId,
+                row.createdBy,
+                row.createdAt,
+                row.updatedAt,
+                row.lockVersion);
+    }
+}

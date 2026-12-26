@@ -22,5 +22,8 @@ public interface ContentFileRepository {
     /** 使用乐观锁更新文件安全状态与更新时间。 */
     ContentFile updateSecurityStatus(ContentFile file);
 
+    /** 统计工作空间内全部文件对象记录的字节总数，用于上传配额判断。 */
+    long sumStoredBytes(UUID workspaceId);
+
     void markImported(UUID workspaceId, UUID fileId);
 }

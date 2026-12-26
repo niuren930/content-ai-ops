@@ -2,7 +2,7 @@
 export type AuthMode = 'login' | 'register'
 
 /** 主工作区当前展示的页面标识。 */
-export type PageKey = 'overview' | 'assets' | 'planning' | 'work-orders' | 'distribution' | 'feedback' | 'members' | 'audit'
+export type PageKey = 'overview' | 'assets' | 'uploads' | 'planning' | 'work-orders' | 'distribution' | 'feedback' | 'members' | 'audit'
 
 /** 后端统一成功响应外层结构。 */
 export interface ApiResponse<T> {
@@ -603,6 +603,52 @@ export interface BusinessExport {
 export interface MemberUpdate {
   roles: WorkspaceRole[]
   status: Member['status']
+  lockVersion: number
+}
+
+/** 上传任务状态；上传与预检同步执行，不返回中间态。 */
+export type UploadJobStatus = 'READY_FOR_CONFIRM' | 'IMPORTED' | 'FAILED' | 'QUARANTINED' | 'CANCELLED'
+
+/** 上传任务确认动作。 */
+export type UploadConfirmAction = 'CREATE_ASSET' | 'APPEND_VERSION' | 'LINK_EXISTING' | 'SKIP'
+
+/** 上传批次。 */
+export interface UploadBatch {
+  id: string
+  createdBy: string
+  createdAt: string
+}
+
+/** 重复候选文件已关联的资产摘要。 */
+export interface UploadDuplicateAsset {
+  assetId: string
+  title: string
+  status: Asset['status']
+}
+
+/** 独立上传任务及预检结果。 */
+export interface UploadJob {
+  id: string
+  batchId: string
+  status: UploadJobStatus
+  originalName: string
+  sizeBytes: number
+  declaredMimeType: string
+  detectedMimeType: string
+  mimeType: string
+  sha256?: string | null
+  fileId?: string | null
+  fileSecurityStatus?: AssetFile['securityStatus'] | null
+  duplicateFileId?: string | null
+  duplicateAssets: UploadDuplicateAsset[]
+  failureCode: string
+  failureReason: string
+  confirmAction?: UploadConfirmAction | null
+  resultAssetId?: string | null
+  resultVersionId?: string | null
+  createdBy: string
+  createdAt: string
+  updatedAt: string
   lockVersion: number
 }
 

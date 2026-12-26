@@ -109,6 +109,7 @@ export function usePlatform(client = new ApiClient()) {
 
   function canOpenPage(nextPage: PageKey) {
     return nextPage === 'overview' || (nextPage === 'assets' && can('ASSET_READ'))
+      || (nextPage === 'uploads' && can('FILE_WRITE'))
       || (nextPage === 'planning' && can('PLAN_READ'))
       || (nextPage === 'work-orders' && can('WORK_ORDER_READ'))
       || (nextPage === 'distribution' && (can('RELEASE_READ') || can('CLAIM_READ')))

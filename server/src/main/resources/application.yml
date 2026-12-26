@@ -28,8 +28,9 @@ spring:
   servlet:
     # HTTP multipart 限额；反向代理限额须与请求上限配套设置。
     multipart:
-      # 单文件上限，支持 MB 等 DataSize 单位，默认 25MB。
-      max-file-size: ${CONTENT_AI_OPS_MAX_FILE_SIZE:25MB}
+      # 单文件解析上限，支持 MB 等 DataSize 单位，默认 26MB；须不小于 content-ai-ops.storage.max-file-size（默认 25MB），
+      # 使超过业务上限的文件进入服务端并生成 FAILED 上传任务及限制值；超过本上限由容器层返回 413 并提示业务限制值。
+      max-file-size: ${CONTENT_AI_OPS_MULTIPART_MAX_FILE_SIZE:26MB}
       # 整个 multipart 请求上限，默认 26MB，额外空间用于表单与协议开销。
       max-request-size: ${CONTENT_AI_OPS_MAX_REQUEST_SIZE:26MB}
 # 平台自有存储、安全扫描和异步任务参数。
@@ -39,6 +40,12 @@ content-ai-ops:
     root: ${CONTENT_AI_OPS_STORAGE_ROOT:./data/files}
     # 应用层流式上传大小上限，默认 25MB，与 multipart 单文件限制使用同一环境变量。
     max-file-size: ${CONTENT_AI_OPS_MAX_FILE_SIZE:25MB}
+  # 独立上传任务策略：上传与资产登记解耦，先预检再确认。
+  upload:
+    # 允许上传的扩展名白名单，逗号分隔且不含点号；默认覆盖常见文档、表格、演示、文本、图片和音视频，超出白名单的任务进入 FAILED。
+    allowed-extensions: ${CONTENT_AI_OPS_UPLOAD_ALLOWED_EXTENSIONS:pdf,docx,xlsx,pptx,txt,md,csv,png,jpg,jpeg,mp4,mp3}
+    # 单个工作空间已存文件总大小配额，支持 MB/GB 单位，默认 10GB；超限任务进入 FAILED 并返回限制值。
+    workspace-quota: ${CONTENT_AI_OPS_UPLOAD_WORKSPACE_QUOTA:10GB}
   processing:
     # 是否启动进程内 Outbox 中继和文件处理调度器，默认 true；关闭后任务保留待处理。
     scheduling-enabled: ${CONTENT_AI_OPS_PROCESSING_ENABLED:true}
