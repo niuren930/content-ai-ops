@@ -3,6 +3,7 @@ package com.contentaiops.platform.infrastructure.mapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.UploadAssetRow;
 import com.contentaiops.platform.infrastructure.persistence.entity.UploadBatchRow;
 import com.contentaiops.platform.infrastructure.persistence.entity.UploadJobRow;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.apache.ibatis.annotations.Insert;
@@ -16,7 +17,7 @@ public interface UploadJobMapper {
     String JOB_COLUMNS = "id, workspace_id, batch_id, status, original_name, size_bytes, declared_mime_type, "
             + "detected_mime_type, mime_type, sha256, file_object_id, duplicate_file_id, failure_code, "
             + "failure_reason, confirm_action, result_asset_id, result_version_id, created_by, created_at, "
-            + "updated_at, lock_version ";
+            + "updated_at, lock_version, retry_of_job_id ";
 
     /** 创建上传批次。 */
     @Insert(
@@ -42,12 +43,12 @@ public interface UploadJobMapper {
                 id, workspace_id, batch_id, status, original_name, size_bytes, declared_mime_type,
                 detected_mime_type, mime_type, sha256, file_object_id, duplicate_file_id, failure_code,
                 failure_reason, confirm_action, result_asset_id, result_version_id, created_by, created_at,
-                updated_at, lock_version
+                updated_at, lock_version, retry_of_job_id
             ) VALUES (
                 #{id}, #{workspaceId}, #{batchId}, #{status}, #{originalName}, #{sizeBytes}, #{declaredMimeType},
                 #{detectedMimeType}, #{mimeType}, #{sha256}, #{fileObjectId}, #{duplicateFileId}, #{failureCode},
                 #{failureReason}, #{confirmAction}, #{resultAssetId}, #{resultVersionId}, #{createdBy}, #{createdAt},
-                #{updatedAt}, #{lockVersion}
+                #{updatedAt}, #{lockVersion}, #{retryOfJobId}
             )
             """)
     int insertJob(UploadJobRow row);
@@ -101,7 +102,7 @@ public interface UploadJobMapper {
             """)
     UploadJobRow lockJob(@Param("workspaceId") UUID workspaceId, @Param("jobId") UUID jobId);
 
-    /** 按工作空间、上传人、状态与批次分页查询上传任务。 */
+    /** 按工作空间、上传人、状态、批次、扩展名、失败原因与创建时间范围分页查询上传任务。 */
     @Select(
             """
             <script>
@@ -114,6 +115,10 @@ public interface UploadJobMapper {
               <if test="createdBy != null">AND created_by = #{createdBy}</if>
               <if test="status != null">AND status = #{status}</if>
               <if test="batchId != null">AND batch_id = #{batchId}</if>
+              <if test="extension != null">AND lower(original_name) LIKE CONCAT('%.', #{extension})</if>
+              <if test="failureCode != null">AND failure_code = #{failureCode}</if>
+              <if test="createdFrom != null">AND created_at &gt;= #{createdFrom}</if>
+              <if test="createdTo != null">AND created_at &lt;= #{createdTo}</if>
             ORDER BY created_at DESC, id DESC
             LIMIT #{limit} OFFSET #{offset}
             </script>
@@ -123,8 +128,24 @@ public interface UploadJobMapper {
             @Param("createdBy") UUID createdBy,
             @Param("status") String status,
             @Param("batchId") UUID batchId,
+            @Param("extension") String extension,
+            @Param("failureCode") String failureCode,
+            @Param("createdFrom") OffsetDateTime createdFrom,
+            @Param("createdTo") OffsetDateTime createdTo,
             @Param("offset") long offset,
             @Param("limit") int limit);
+
+    /** 判断原上传任务是否已有待确认或已登记的重试任务。 */
+    @Select(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM upload_job
+                WHERE workspace_id = #{workspaceId}
+                  AND retry_of_job_id = #{originalJobId}
+                  AND status IN ('READY_FOR_CONFIRM', 'IMPORTED')
+            )
+            """)
+    boolean hasActiveRetry(@Param("workspaceId") UUID workspaceId, @Param("originalJobId") UUID originalJobId);
 
     /** 查询指定批次内的上传任务，按创建时间升序排列。 */
     @Select(

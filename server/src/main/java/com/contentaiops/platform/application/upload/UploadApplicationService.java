@@ -15,6 +15,7 @@ import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
 import com.contentaiops.platform.application.port.out.file.FileStorage;
 import com.contentaiops.platform.application.port.out.processing.OutboxEventRepository;
+import com.contentaiops.platform.application.port.out.upload.UploadJobFilter;
 import com.contentaiops.platform.application.port.out.upload.UploadJobRepository;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.workspace.ContentScope;
@@ -43,6 +44,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -482,24 +484,181 @@ public class UploadApplicationService {
                 uploadJobs.listBatches(context.workspaceId(), createdBy, page.offset(), page.fetchSize()), page);
     }
 
-    /** 分页查询当前用户可见的上传任务，支持状态与批次筛选。 */
+    /** 查询上传批次详情与当前可见任务的状态汇总数量。 */
+    @Transactional(readOnly = true)
+    public UploadBatchDetail batchDetail(UUID workspaceId, UUID batchId, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        UploadBatch batch = requireVisibleBatch(context, batchId);
+        UUID createdByFilter = ContentScope.restrictedActor(context);
+        List<UploadJob> jobs = uploadJobs.listByBatch(context.workspaceId(), batchId, createdByFilter);
+        return UploadBatchDetail.from(batch, jobs);
+    }
+
+    /** 取消批次内未入库任务；已入库任务保持原状且不删除已登记资产，重复调用保持幂等。 */
+    @Transactional
+    public UploadBatchCancelResult cancelBatch(UUID workspaceId, UUID batchId, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        UploadBatch batch = requireVisibleBatch(context, batchId);
+        UUID createdByFilter = ContentScope.restrictedActor(context);
+        // 按固定顺序逐个锁定批次任务，与单项确认、取消和重试串行化，避免重复取消或状态覆盖。
+        List<UUID> jobIds = uploadJobs.listByBatch(context.workspaceId(), batchId, createdByFilter).stream()
+                .map(UploadJob::id)
+                .sorted(Comparator.comparing(UUID::toString))
+                .toList();
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        int cancelled = 0;
+        int importedKept = 0;
+        int alreadyCancelled = 0;
+        for (UUID jobId : jobIds) {
+            UploadJob job = uploadJobs.lockById(context.workspaceId(), jobId).orElse(null);
+            if (job == null) {
+                continue;
+            }
+            if (job.status() == UploadJobStatus.IMPORTED) {
+                importedKept++;
+                continue;
+            }
+            if (job.status() == UploadJobStatus.CANCELLED) {
+                alreadyCancelled++;
+                continue;
+            }
+            // 待确认、失败和隔离任务均收敛为已取消，避免批次清理后仍残留可写入口。
+            job.cancel(now);
+            uploadJobs.update(job);
+            cancelled++;
+        }
+        audit.recordSuccess(
+                AuditContext.actor(context.workspaceId(), context.actorId(), request),
+                AuditAction.UPLOAD_BATCH_CANCEL,
+                "UploadBatch",
+                batch.id());
+        return new UploadBatchCancelResult(batch.id(), jobIds.size(), cancelled, importedKept, alreadyCancelled);
+    }
+
+    /** 分页查询当前用户可见的上传任务，支持上传人、状态、批次、类型、失败原因和时间范围组合筛选。 */
     @Transactional(readOnly = true)
     public PageResult<UploadJobDetail> list(
-            UUID workspaceId,
-            UploadJobStatus status,
-            UUID batchId,
-            PageRequest page,
-            UUID actorId,
-            RequestMetadata request) {
+            UUID workspaceId, UploadJobFilter filter, PageRequest page, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
-        UUID createdBy = ContentScope.restrictedActor(context);
+        UploadJobFilter requested =
+                filter == null ? new UploadJobFilter(null, null, null, null, null, null, null) : filter;
+        UUID restrictedActor = ContentScope.restrictedActor(context);
+        UUID createdBy;
+        if (restrictedActor != null) {
+            // 受派范围成员只能查看本人上传任务；指定其他上传人时返回空页，避免泄露存在性。
+            if (requested.createdBy() != null && !requested.createdBy().equals(actorId)) {
+                return PageResult.fromFetched(List.of(), page);
+            }
+            createdBy = actorId;
+        } else {
+            createdBy = requested.createdBy();
+        }
+        if (requested.createdFrom() != null
+                && requested.createdTo() != null
+                && requested.createdFrom().isAfter(requested.createdTo())) {
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.UPLOAD_LIST_TIME_RANGE_INVALID);
+        }
+        UploadJobFilter normalized = new UploadJobFilter(
+                createdBy,
+                requested.status(),
+                requested.batchId(),
+                normalizeExtension(requested.extension()),
+                normalizeFailureCode(requested.failureCode()),
+                requested.createdFrom(),
+                requested.createdTo());
         List<UploadJobDetail> fetched =
-                uploadJobs
-                        .list(context.workspaceId(), createdBy, status, batchId, page.offset(), page.fetchSize())
-                        .stream()
+                uploadJobs.list(context.workspaceId(), normalized, page.offset(), page.fetchSize()).stream()
                         .map(this::detail)
                         .toList();
         return PageResult.fromFetched(fetched, page);
+    }
+
+    /** 规范化扩展名筛选：去掉前导点、转小写并限制为字母数字，避免通配符进入模糊匹配。 */
+    private String normalizeExtension(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String value = raw.trim().toLowerCase(Locale.ROOT);
+        if (value.startsWith(".")) {
+            value = value.substring(1);
+        }
+        if (!value.matches("[a-z0-9]{1,16}")) {
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.UPLOAD_LIST_EXTENSION_INVALID);
+        }
+        return value;
+    }
+
+    /** 规范化失败原因代码筛选：去空白、转大写并限制长度，与预检器失败代码保持一致。 */
+    private String normalizeFailureCode(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String value = raw.trim().toUpperCase(Locale.ROOT);
+        if (value.length() > 64) {
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.UPLOAD_LIST_FAILURE_CODE_TOO_LONG);
+        }
+        return value;
+    }
+
+    /** 查询批次并校验当前用户可见范围；受派范围成员只能访问本人创建的批次。 */
+    private UploadBatch requireVisibleBatch(WorkspaceContext context, UUID batchId) {
+        UploadBatch batch = uploadJobs
+                .findBatch(context.workspaceId(), batchId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
+        if (ContentScope.restrictedActor(context) != null && !batch.createdBy().equals(context.actorId())) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
+        }
+        return batch;
+    }
+
+    /** 单项重试失败或隔离任务：使用替换文件自身文件名在同一批次重新预检，原任务保持不变以保留失败历史。 */
+    @Transactional
+    public UploadJobDetail retry(
+            UUID workspaceId, UUID jobId, FileUploadCommand command, UUID actorId, RequestMetadata request) {
+        if (command == null || command.content() == null) {
+            access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.UPLOAD_RETRY_FILE_REQUIRED);
+        }
+        try (InputStream content = command.content()) {
+            return retryWithContent(workspaceId, jobId, command, content, actorId, request);
+        } catch (IOException exception) {
+            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_STORAGE_FAILED, exception);
+        }
+    }
+
+    /** 在调用方持有重试上传流所有权期间锁定原任务、校验状态并生成带来源关联的新任务。 */
+    private UploadJobDetail retryWithContent(
+            UUID workspaceId,
+            UUID jobId,
+            FileUploadCommand command,
+            InputStream content,
+            UUID actorId,
+            RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        UploadJob original = requireVisibleJob(context, jobId, true);
+        if (original.status() != UploadJobStatus.FAILED && original.status() != UploadJobStatus.QUARANTINED) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.UPLOAD_JOB_NOT_RETRYABLE);
+        }
+        if (uploadJobs.hasActiveRetry(context.workspaceId(), original.id())) {
+            throw new ApplicationExceptions.Conflict(ErrorMessages.UPLOAD_JOB_RETRY_ACTIVE);
+        }
+        UploadBatch batch = uploadJobs
+                .findBatch(context.workspaceId(), original.batchId())
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
+        if (ContentScope.restrictedActor(context) != null && !batch.createdBy().equals(actorId)) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
+        }
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        // 使用替换文件自身文件名重新执行完整预检，允许纠正扩展名或内容；来源关系通过 retryOfJobId 保留。
+        UploadJob produced = precheckAndStore(context, batch, command, content, actorId, now);
+        UploadJob retried = produced.withRetryOf(original.id());
+        uploadJobs.create(retried);
+        audit.recordSuccess(
+                AuditContext.actor(context.workspaceId(), context.actorId(), request),
+                AuditAction.UPLOAD_JOB_RETRY,
+                "UploadJob",
+                retried.id());
+        return detail(retried);
     }
 
     /** 查询单个上传任务详情；受派范围用户只能查看本人上传的任务。 */

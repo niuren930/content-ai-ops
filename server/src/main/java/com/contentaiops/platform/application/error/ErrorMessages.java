@@ -183,6 +183,24 @@ public final class ErrorMessages {
     /** 追加版本引用文件与当前上传文件不一致提示。 */
     public static final String UPLOAD_VERSION_FILES_MISMATCH = "追加版本的版本文件必须且只能引用当前上传文件";
 
+    /** 非失败或隔离任务不可重试提示。 */
+    public static final String UPLOAD_JOB_NOT_RETRYABLE = "仅失败或隔离的上传任务可以重试";
+
+    /** 原任务已存在有效重试任务时的冲突提示。 */
+    public static final String UPLOAD_JOB_RETRY_ACTIVE = "该上传任务已有待确认或已登记的重试任务，请先处理现有任务";
+
+    /** 单项重试未提交替换文件提示。 */
+    public static final String UPLOAD_RETRY_FILE_REQUIRED = "请选择用于重试的文件";
+
+    /** 上传队列时间筛选范围非法提示。 */
+    public static final String UPLOAD_LIST_TIME_RANGE_INVALID = "创建时间筛选的开始时间不能晚于结束时间";
+
+    /** 上传队列扩展名筛选格式非法提示。 */
+    public static final String UPLOAD_LIST_EXTENSION_INVALID = "文件类型筛选仅支持 1 至 16 位字母或数字扩展名";
+
+    /** 上传队列失败原因筛选过长提示。 */
+    public static final String UPLOAD_LIST_FAILURE_CODE_TOO_LONG = "失败原因筛选不能超过 64 个字符";
+
     /** 导入任务不存在提示。 */
     public static final String IMPORT_JOB_NOT_FOUND = "导入任务不存在";
 

@@ -589,11 +589,13 @@ class PlatformFlowIT {
     }
 
     private String dataValue(MvcResult result, String field) throws Exception {
+        return dataNode(result).path(field).asText();
+    }
+
+    private JsonNode dataNode(MvcResult result) throws Exception {
         return objectMapper
                 .readTree(result.getResponse().getContentAsString(StandardCharsets.UTF_8))
-                .path("data")
-                .path(field)
-                .asText();
+                .path("data");
     }
 
     @TestConfiguration(proxyBeanMethods = false)
@@ -1455,6 +1457,147 @@ class PlatformFlowIT {
                         .param("status", "IMPORTED"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].status").value("IMPORTED"));
+    }
+
+    @Test
+    void uploadRetryBatchCancelDetailAndFiltersWork() throws Exception {
+        String owner = registerAndLogin("upload-management-owner");
+        String workspaceId = createWorkspace(owner, "Upload management workflow");
+        String batchId = dataValue(
+                mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/upload-batches", workspaceId)
+                                .header("satoken", owner))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        MvcResult goodResult = uploadJob(
+                        owner,
+                        workspaceId,
+                        batchId,
+                        "good.txt",
+                        "text/plain",
+                        "good upload content".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode goodJob = dataNode(goodResult);
+        String goodJobId = goodJob.path("id").asText();
+        String ownerId = goodJob.path("createdBy").asText();
+        String badJobId = dataValue(
+                uploadJob(owner, workspaceId, batchId, "bad.txt", "text/plain", new byte[0])
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        assertThat(uploadJobStatus(workspaceId, badJobId)).isEqualTo("FAILED");
+
+        MvcResult retriedResult = mockMvc.perform(
+                        multipart("/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/retry", workspaceId, badJobId)
+                                .file(new MockMultipartFile(
+                                        "file",
+                                        "renamed.txt",
+                                        "text/plain",
+                                        "fixed retry content".getBytes(StandardCharsets.UTF_8)))
+                                .header("satoken", owner))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.status").value("READY_FOR_CONFIRM"))
+                .andExpect(jsonPath("$.data.originalName").value("renamed.txt"))
+                .andExpect(jsonPath("$.data.retryOfJobId").value(badJobId))
+                .andReturn();
+        String retryJobId = dataValue(retriedResult, "id");
+        assertThat(retryJobId).isNotEqualTo(badJobId);
+        assertThat(uploadJobStatus(workspaceId, badJobId)).isEqualTo("FAILED");
+        mockMvc.perform(multipart("/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/retry", workspaceId, badJobId)
+                        .file(new MockMultipartFile(
+                                "file", "again.txt", "text/plain", "another retry".getBytes(StandardCharsets.UTF_8)))
+                        .header("satoken", owner))
+                .andExpect(status().isConflict());
+
+        String goodAssetId = dataValue(
+                mockMvc.perform(post(
+                                        "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/confirm",
+                                        workspaceId,
+                                        goodJobId)
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(
+                                        Map.of("action", "CREATE_ASSET", "title", "Good asset"))))
+                        .andExpect(status().isOk())
+                        .andReturn(),
+                "resultAssetId");
+        assertThat(uploadJobStatus(workspaceId, goodJobId)).isEqualTo("IMPORTED");
+
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-batches/{batchId}", workspaceId, batchId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(batchId))
+                .andExpect(jsonPath("$.data.totalJobs").value(3))
+                .andExpect(jsonPath("$.data.readyCount").value(1))
+                .andExpect(jsonPath("$.data.importedCount").value(1))
+                .andExpect(jsonPath("$.data.failedCount").value(1))
+                .andExpect(jsonPath("$.data.quarantinedCount").value(0))
+                .andExpect(jsonPath("$.data.cancelledCount").value(0));
+
+        mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/upload-batches/{batchId}/cancel", workspaceId, batchId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalJobs").value(3))
+                .andExpect(jsonPath("$.data.cancelledCount").value(2))
+                .andExpect(jsonPath("$.data.importedKeptCount").value(1))
+                .andExpect(jsonPath("$.data.alreadyCancelledCount").value(0));
+        assertThat(uploadJobStatus(workspaceId, goodJobId)).isEqualTo("IMPORTED");
+        assertThat(uploadJobStatus(workspaceId, badJobId)).isEqualTo("CANCELLED");
+        assertThat(uploadJobStatus(workspaceId, retryJobId)).isEqualTo("CANCELLED");
+        assertThat(countRows("asset", workspaceId)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM asset WHERE workspace_id = ? AND id = ?",
+                        Integer.class,
+                        UUID.fromString(workspaceId),
+                        UUID.fromString(goodAssetId)))
+                .isEqualTo(1);
+
+        mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/upload-batches/{batchId}/cancel", workspaceId, batchId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.cancelledCount").value(0))
+                .andExpect(jsonPath("$.data.importedKeptCount").value(1))
+                .andExpect(jsonPath("$.data.alreadyCancelledCount").value(2));
+        mockMvc.perform(multipart("/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/retry", workspaceId, badJobId)
+                        .file(new MockMultipartFile(
+                                "file",
+                                "again.txt",
+                                "text/plain",
+                                "cancelled cannot retry".getBytes(StandardCharsets.UTF_8)))
+                        .header("satoken", owner))
+                .andExpect(status().isConflict());
+
+        MvcResult filtered = mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-jobs", workspaceId)
+                        .param("batchId", batchId)
+                        .param("status", "CANCELLED")
+                        .param("extension", "txt")
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode filteredItems = dataNode(filtered).path("items");
+        assertThat(filteredItems.size()).isEqualTo(2);
+        assertThat(filteredItems.toString()).contains(badJobId, retryJobId);
+        MvcResult failureFiltered = mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-jobs", workspaceId)
+                        .param("failureCode", "empty_file")
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode failureItems = dataNode(failureFiltered).path("items");
+        assertThat(failureItems.size()).isEqualTo(1);
+        assertThat(failureItems.get(0).path("id").asText()).isEqualTo(badJobId);
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-jobs", workspaceId)
+                        .param("createdBy", ownerId)
+                        .param("createdFrom", "2020-01-01T00:00:00Z")
+                        .param("createdTo", "2030-01-01T00:00:00Z")
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(3));
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-jobs", workspaceId)
+                        .param("createdFrom", "2030-01-01T00:00:00Z")
+                        .param("createdTo", "2020-01-01T00:00:00Z")
+                        .header("satoken", owner))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

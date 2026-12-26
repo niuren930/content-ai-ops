@@ -1970,12 +1970,63 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/upload-batches/{batchId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - name: batchId
+        in: path
+        required: true
+        description: "上传批次标识（UUID），须属于路径工作空间且在当前用户的可见范围内。"
+        schema: { type: string, format: uuid }
+    get:
+      summary: "查询上传批次详情"
+      description: "需要 FILE_WRITE 权限。返回批次信息及当前可见任务按状态汇总的数量（待确认、已登记、失败、隔离、已取消），用于批次详情展示和取消批次前确认；受派范围成员只能查看本人创建的批次与本人上传的任务。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: getUploadBatch
+      responses:
+        '200':
+          description: "上传批次详情与状态汇总数量"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseUploadBatchDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/upload-batches/{batchId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - name: batchId
+        in: path
+        required: true
+        description: "待取消的上传批次标识（UUID），须属于路径工作空间且在当前用户的可见范围内。"
+        schema: { type: string, format: uuid }
+    post:
+      summary: "取消上传批次中的未入库任务"
+      description: "需要 FILE_WRITE 权限。按固定顺序锁定并取消批次内待确认、失败和隔离任务，状态收敛为 CANCELLED；已确认登记（IMPORTED）任务保持原状，不删除已存储文件、已登记资产或版本。重复调用保持幂等并返回本次新取消、保留已入库和原本已取消的任务数量；受派范围成员只能取消本人批次中的本人任务，取消动作写审计。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: cancelUploadBatch
+      responses:
+        '200':
+          description: "批次取消结果与幂等对账数量"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseUploadBatchCancel' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/upload-jobs:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
     get:
       summary: "分页查询上传任务"
-      description: "需要 FILE_WRITE 权限。按创建时间倒序返回上传任务，支持按状态与批次筛选；受派范围成员只能看到本人上传的任务。任务状态只表示上传与预检进度，不代表资产已审核或可发布。"
+      description: "需要 FILE_WRITE 权限。按创建时间倒序返回上传任务，支持按上传人、状态、批次、文件类型（扩展名）、失败原因和创建时间范围组合筛选；受派范围成员只能看到本人上传的任务，指定其他上传人时返回空页。扩展名筛选忽略前导点与大小写，失败原因代码忽略大小写并做精确匹配；任务状态只表示上传与预检进度，不代表资产已审核或可发布。"
       security: [{ SaToken: [] }]
       tags: ["上传与导入"]
       operationId: listUploadJobs
@@ -1992,6 +2043,31 @@ paths:
           required: false
           description: "按上传批次标识筛选（UUID），不传时返回全部批次。"
           schema: { type: string, format: uuid }
+        - name: createdBy
+          in: query
+          required: false
+          description: "按上传人用户标识筛选（UUID）；受派范围成员只能查看本人任务，传其他上传人时返回空页。"
+          schema: { type: string, format: uuid }
+        - name: extension
+          in: query
+          required: false
+          description: "按文件扩展名筛选，忽略前导点与大小写，仅支持 1 至 16 位字母或数字；格式非法返回 400。"
+          schema: { type: string, maxLength: 16 }
+        - name: failureCode
+          in: query
+          required: false
+          description: "按预检失败或隔离原因代码精确筛选，忽略大小写，最长 64 个字符，如 EMPTY_FILE、UNSUPPORTED_EXTENSION。"
+          schema: { type: string, maxLength: 64 }
+        - name: createdFrom
+          in: query
+          required: false
+          description: "按任务创建时间起始筛选（含边界），ISO 8601 带时区时间，如 2026-01-01T00:00:00Z；与 createdTo 同时传入时开始时间不能晚于结束时间。"
+          schema: { type: string, format: date-time }
+        - name: createdTo
+          in: query
+          required: false
+          description: "按任务创建时间结束筛选（含边界），ISO 8601 带时区时间，如 2026-01-02T00:00:00Z。"
+          schema: { type: string, format: date-time }
       responses:
         '200':
           description: "上传任务分页结果"
@@ -2113,6 +2189,44 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/UploadJobPathId'
+    post:
+      summary: "单项重试失败或隔离的上传任务"
+      description: "需要 FILE_WRITE 权限。仅 FAILED 或 QUARANTINED 任务可以重试，原任务保持不变以保留失败历史；已存在待确认或已登记的重试任务时返回 409。使用 multipart/form-data 的 file 字段提交替换文件，服务端使用替换文件自身原始文件名在同一批次重新执行完整预检，生成通过 retryOfJobId 指向原任务的新上传任务并返回 201；新任务可能进入 READY_FOR_CONFIRM、FAILED 或 QUARANTINED。单项重试不会创建资产或版本，不重复写入其他已成功文件。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: retryUploadJob
+      requestBody:
+        description: "单项重试上传表单，file 为替换原失败文件的二进制内容。"
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              description: "单项重试上传表单，file 为用于重新预检的替换文件。"
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                file:
+                  description: "替换原失败或隔离文件的待预检文件；扩展名与预检类型沿用原任务文件名，实际内容重新校验。"
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: "已生成带来源关联的新上传任务及其预检结果"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseUploadJob' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/import-jobs:
     parameters:
@@ -4493,6 +4607,32 @@ components:
         page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
         size: { type: integer, minimum: 1, maximum: 100, description: "请求的每页条数，范围 1 至 100。" }
         hasMore: { type: boolean, description: "是否仍有下一页，可据此继续分页。" }
+    UploadBatchDetail:
+      title: "上传批次详情"
+      description: "上传批次基本信息与当前可见任务按状态汇总的数量，用于批次详情展示和取消前确认。"
+      type: object
+      required: [id, createdBy, createdAt, totalJobs, readyCount, importedCount, failedCount, quarantinedCount, cancelledCount]
+      properties:
+        id: { type: string, format: uuid, description: "上传批次标识（UUID）。" }
+        createdBy: { type: string, format: uuid, description: "创建批次的用户标识（UUID）。" }
+        createdAt: { type: string, format: date-time, description: "批次创建时间，采用带时区的 ISO 8601 格式。" }
+        totalJobs: { type: integer, minimum: 0, description: "当前可见的上传任务总数。" }
+        readyCount: { type: integer, minimum: 0, description: "待确认任务数量。" }
+        importedCount: { type: integer, minimum: 0, description: "已确认登记任务数量。" }
+        failedCount: { type: integer, minimum: 0, description: "预检失败任务数量。" }
+        quarantinedCount: { type: integer, minimum: 0, description: "隔离待处置任务数量。" }
+        cancelledCount: { type: integer, minimum: 0, description: "已取消任务数量。" }
+    UploadBatchCancelResult:
+      title: "上传批次取消结果"
+      description: "批次取消的对账结果：本次新取消数量、保留已入库数量和原本已取消数量之和等于当前可见任务总数。"
+      type: object
+      required: [batchId, totalJobs, cancelledCount, importedKeptCount, alreadyCancelledCount]
+      properties:
+        batchId: { type: string, format: uuid, description: "被取消的上传批次标识（UUID）。" }
+        totalJobs: { type: integer, minimum: 0, description: "当前可见的上传任务总数。" }
+        cancelledCount: { type: integer, minimum: 0, description: "本次新取消的任务数量（原状态为待确认、失败或隔离）。" }
+        importedKeptCount: { type: integer, minimum: 0, description: "保持已确认登记状态且未删除资产的任务数量。" }
+        alreadyCancelledCount: { type: integer, minimum: 0, description: "请求前已处于已取消状态的任务数量。" }
     UploadDuplicateAsset:
       title: "重复候选资产"
       description: "同空间同摘要重复候选文件已关联的资产摘要，仅用于提示用户选择关联或追加版本，不自动合并或删除文件。"
@@ -4529,6 +4669,7 @@ components:
         confirmAction: { type: [string, 'null'], enum: [CREATE_ASSET, APPEND_VERSION, LINK_EXISTING, SKIP], description: "确认动作；尚未确认时为空。" }
         resultAssetId: { type: [string, 'null'], format: uuid, description: "确认后创建或关联的资产标识（UUID）；未确认为空。" }
         resultVersionId: { type: [string, 'null'], format: uuid, description: "追加版本动作生成的版本标识（UUID）；未追加为空。" }
+        retryOfJobId: { type: [string, 'null'], format: uuid, description: "单项重试来源上传任务标识（UUID）；首次上传任务为空。" }
         createdBy: { type: string, format: uuid, description: "上传人用户标识（UUID）。" }
         createdAt: { type: string, format: date-time, description: "任务创建时间，采用带时区的 ISO 8601 格式。" }
         updatedAt: { type: string, format: date-time, description: "任务最近更新时间，采用带时区的 ISO 8601 格式。" }
@@ -4576,6 +4717,24 @@ components:
           required: [data]
           properties:
             data: { $ref: '#/components/schemas/UploadBatchPage', description: "接口返回的上传批次分页。" }
+    ApiResponseUploadBatchDetail:
+      title: "上传批次详情响应"
+      description: "统一响应信封，data 为上传批次详情与状态汇总数量。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/UploadBatchDetail', description: "接口返回的上传批次详情。" }
+    ApiResponseUploadBatchCancel:
+      title: "上传批次取消响应"
+      description: "统一响应信封，data 为批次取消结果与幂等对账数量。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/UploadBatchCancelResult', description: "接口返回的批次取消结果。" }
     ApiResponseUploadJob:
       title: "上传任务响应"
       description: "统一响应信封，data 为上传任务详情。"

@@ -11,10 +11,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.contentaiops.platform.application.pagination.PageRequest;
+import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.in.CurrentUser;
+import com.contentaiops.platform.application.port.out.upload.UploadJobFilter;
 import com.contentaiops.platform.application.upload.UploadApplicationService;
+import com.contentaiops.platform.application.upload.UploadBatchCancelResult;
+import com.contentaiops.platform.application.upload.UploadBatchDetail;
 import com.contentaiops.platform.application.upload.UploadJobDetail;
 import com.contentaiops.platform.domain.upload.ConfirmAction;
+import com.contentaiops.platform.domain.upload.UploadBatch;
 import com.contentaiops.platform.domain.upload.UploadJob;
 import com.contentaiops.platform.domain.upload.UploadJobStatus;
 import java.nio.charset.StandardCharsets;
@@ -142,6 +148,77 @@ class UploadControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].id").value(batch.id().toString()))
                 .andExpect(jsonPath("$.data.hasMore").value(false));
+    }
+
+    @Test
+    void listsUploadJobsWithFiltersAndRetrySource() throws Exception {
+        UUID uploader = UUID.randomUUID();
+        UUID batchId = UUID.randomUUID();
+        OffsetDateTime from = OffsetDateTime.parse("2026-01-01T00:00:00Z");
+        OffsetDateTime to = OffsetDateTime.parse("2026-01-02T00:00:00Z");
+        UploadJob failed = UploadJob.failed(
+                WORKSPACE_ID, batchId, "note.txt", "text/plain", uploader, NOW, "", "EMPTY_FILE", "文件为空");
+        UploadJob retried = failed.withRetryOf(UUID.randomUUID());
+        UploadJobFilter expected =
+                new UploadJobFilter(uploader, UploadJobStatus.FAILED, batchId, ".txt", "empty_file", from, to);
+        when(service.list(eq(WORKSPACE_ID), eq(expected), eq(new PageRequest(0, 20)), eq(ACTOR_ID), any()))
+                .thenReturn(PageResult.fromFetched(
+                        List.of(new UploadJobDetail(retried, null, List.of())), new PageRequest(0, 20)));
+
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-jobs", WORKSPACE_ID)
+                        .param("status", "FAILED")
+                        .param("batchId", batchId.toString())
+                        .param("createdBy", uploader.toString())
+                        .param("extension", ".txt")
+                        .param("failureCode", "empty_file")
+                        .param("createdFrom", "2026-01-01T00:00:00Z")
+                        .param("createdTo", "2026-01-02T00:00:00Z"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].retryOfJobId")
+                        .value(retried.retryOfJobId().toString()))
+                .andExpect(jsonPath("$.data.items[0].failureCode").value("EMPTY_FILE"));
+        verify(service).list(eq(WORKSPACE_ID), eq(expected), eq(new PageRequest(0, 20)), eq(ACTOR_ID), any());
+    }
+
+    @Test
+    void returnsBatchDetailAndCancelsBatch() throws Exception {
+        UploadBatch batch = UploadBatch.create(WORKSPACE_ID, ACTOR_ID, NOW);
+        when(service.batchDetail(eq(WORKSPACE_ID), eq(batch.id()), eq(ACTOR_ID), any()))
+                .thenReturn(new UploadBatchDetail(batch, 3, 1, 1, 1, 0, 0));
+        when(service.cancelBatch(eq(WORKSPACE_ID), eq(batch.id()), eq(ACTOR_ID), any()))
+                .thenReturn(new UploadBatchCancelResult(batch.id(), 3, 2, 1, 0));
+
+        mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/upload-batches/{batchId}", WORKSPACE_ID, batch.id()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(batch.id().toString()))
+                .andExpect(jsonPath("$.data.totalJobs").value(3))
+                .andExpect(jsonPath("$.data.readyCount").value(1))
+                .andExpect(jsonPath("$.data.failedCount").value(1));
+        mockMvc.perform(post(
+                        "/api/v1/workspaces/{workspaceId}/upload-batches/{batchId}/cancel", WORKSPACE_ID, batch.id()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.cancelledCount").value(2))
+                .andExpect(jsonPath("$.data.importedKeptCount").value(1));
+    }
+
+    @Test
+    void retriesFailedJobWithReplacementFile() throws Exception {
+        UploadJob original = UploadJob.failed(
+                WORKSPACE_ID, UUID.randomUUID(), "note.txt", "text/plain", ACTOR_ID, NOW, "", "EMPTY_FILE", "文件为空");
+        UploadJob retried = readyJob().withRetryOf(original.id());
+        when(service.retry(eq(WORKSPACE_ID), eq(original.id()), any(), eq(ACTOR_ID), any()))
+                .thenReturn(new UploadJobDetail(retried, "NOT_SCANNED", List.of()));
+        MockMultipartFile file =
+                new MockMultipartFile("file", "fixed.txt", "text/plain", "hello".getBytes(StandardCharsets.UTF_8));
+
+        mockMvc.perform(multipart(
+                                "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/retry",
+                                WORKSPACE_ID,
+                                original.id())
+                        .file(file))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.retryOfJobId").value(original.id().toString()))
+                .andExpect(jsonPath("$.data.originalName").value("guide.txt"));
     }
 
     @Test

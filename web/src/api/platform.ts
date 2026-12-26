@@ -42,6 +42,8 @@ import type {
   UploadJob,
   UploadJobStatus,
   UploadBatch,
+  UploadBatchCancelResult,
+  UploadBatchDetail,
   UploadConfirmAction,
   ImportJobSummary,
   ImportJobDetail,
@@ -598,17 +600,34 @@ export class PlatformApi {
     })
   }
 
-  /** 分页查询上传任务，支持状态与批次筛选。 */
+  /** 分页查询上传任务，支持上传人、状态、批次、类型、失败原因与创建时间范围组合筛选。 */
   listUploadJobs(
     workspaceId: string,
-    filters: { status?: UploadJobStatus | ''; batchId?: string; page?: number; size?: number } = {},
+    filters: {
+      status?: UploadJobStatus | ''
+      batchId?: string
+      createdBy?: string
+      extension?: string
+      failureCode?: string
+      createdFrom?: string
+      createdTo?: string
+      page?: number
+      size?: number
+    } = {},
   ) {
-    const page = filters.page ?? 0
-    const size = filters.size ?? 50
-    const status = filters.status ? `&status=${filters.status}` : ''
-    const batch = filters.batchId ? `&batchId=${filters.batchId}` : ''
+    const params = new URLSearchParams({
+      page: String(filters.page ?? 0),
+      size: String(filters.size ?? 50),
+    })
+    if (filters.status) params.set('status', filters.status)
+    if (filters.batchId) params.set('batchId', filters.batchId)
+    if (filters.createdBy) params.set('createdBy', filters.createdBy)
+    if (filters.extension?.trim()) params.set('extension', filters.extension.trim())
+    if (filters.failureCode?.trim()) params.set('failureCode', filters.failureCode.trim())
+    if (filters.createdFrom) params.set('createdFrom', filters.createdFrom)
+    if (filters.createdTo) params.set('createdTo', filters.createdTo)
     return this.client.request<PageResult<UploadJob>>(
-      `/workspaces/${workspaceId}/upload-jobs?page=${page}&size=${size}${status}${batch}`,
+      `/workspaces/${workspaceId}/upload-jobs?${params.toString()}`,
     )
   }
 
@@ -632,11 +651,33 @@ export class PlatformApi {
     })
   }
 
+  /** 单项重试失败或隔离的上传任务：用替换文件重新预检并返回新任务。 */
+  retryUploadJob(workspaceId: string, jobId: string, file: File) {
+    const form = new FormData()
+    form.append('file', file)
+    return this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${jobId}/retry`, {
+      method: 'POST',
+      body: form,
+    })
+  }
+
   /** 分页查询上传批次，用于上传队列筛选和 CSV 导入选择目标批次。 */
   listUploadBatches(workspaceId: string, page = 0, size = 20) {
     return this.client.request<PageResult<UploadBatch>>(
       `/workspaces/${workspaceId}/upload-batches?page=${page}&size=${size}`,
     )
+  }
+
+  /** 查询上传批次详情与任务状态汇总数量。 */
+  getUploadBatch(workspaceId: string, batchId: string) {
+    return this.client.request<UploadBatchDetail>(`/workspaces/${workspaceId}/upload-batches/${batchId}`)
+  }
+
+  /** 取消上传批次内未入库任务，保留已入库任务与资产。 */
+  cancelUploadBatch(workspaceId: string, batchId: string) {
+    return this.client.request<UploadBatchCancelResult>(`/workspaces/${workspaceId}/upload-batches/${batchId}/cancel`, {
+      method: 'POST',
+    })
   }
 
   /** 上传 UTF-8 CSV 并生成逐行导入预览；可选字段映射为目标字段到 CSV 列名的对象。 */

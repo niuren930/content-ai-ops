@@ -9,6 +9,7 @@ import type {
   ImportRowResult,
   ImportSuggestion,
   UploadBatch,
+  UploadBatchDetail,
   UploadJob,
   UploadJobStatus,
   WorkspacePermission,
@@ -34,6 +35,13 @@ const error = ref('')
 const notice = ref('')
 const progress = ref('')
 const statusFilter = ref<UploadJobStatus | ''>('')
+const batchFilter = ref('')
+const extensionFilter = ref('')
+const failureCodeFilter = ref('')
+const createdFromFilter = ref('')
+const createdToFilter = ref('')
+const batchDetail = ref<UploadBatchDetail | null>(null)
+const retryFiles = reactive<Record<string, File | null>>({})
 const selectedFiles = ref<File[]>([])
 const titleDrafts = reactive<Record<string, string>>({})
 const linkAssetDrafts = reactive<Record<string, string>>({})
@@ -60,12 +68,14 @@ const importError = ref('')
 const importNotice = ref('')
 let jobsRequestSequence = 0
 let batchesRequestSequence = 0
+let batchDetailRequestSequence = 0
 let live = true
 
 onBeforeUnmount(() => {
   live = false
   jobsRequestSequence += 1
   batchesRequestSequence += 1
+  batchDetailRequestSequence += 1
 })
 
 const canWrite = computed(() => props.permissions.includes('FILE_WRITE'))
@@ -174,26 +184,127 @@ function replaceJob(updated: UploadJob) {
   ensureDrafts(updated)
 }
 
-/** 加载当前工作空间的上传任务列表；忽略筛选切换后的过期响应。 */
+/** 将浏览器本地日期时间输入转换为 UTC ISO 字符串，空值或非法值返回 undefined。 */
+function toIsoDateTime(value: string) {
+  if (!value) return undefined
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
+}
+
+/** 加载当前工作空间的上传任务列表；支持组合筛选并忽略过期响应。 */
 async function loadJobs() {
   const requestId = ++jobsRequestSequence
+  const workspaceId = props.workspaceId
   loading.value = true
   error.value = ''
   try {
-    const result = await props.api.listUploadJobs(props.workspaceId, {
+    const result = await props.api.listUploadJobs(workspaceId, {
       status: statusFilter.value,
+      batchId: batchFilter.value || undefined,
+      extension: extensionFilter.value || undefined,
+      failureCode: failureCodeFilter.value || undefined,
+      createdFrom: toIsoDateTime(createdFromFilter.value),
+      createdTo: toIsoDateTime(createdToFilter.value),
       page: 0,
       size: 50,
     })
-    if (!live || requestId !== jobsRequestSequence) return
+    if (!live || requestId !== jobsRequestSequence || props.workspaceId !== workspaceId) return
     jobs.value = result.items
     hasMore.value = result.hasMore
     jobs.value.forEach(ensureDrafts)
   } catch (cause) {
-    if (!live || requestId !== jobsRequestSequence) return
+    if (!live || requestId !== jobsRequestSequence || props.workspaceId !== workspaceId) return
     error.value = messageOf(cause)
   } finally {
-    if (live && requestId === jobsRequestSequence) loading.value = false
+    if (live && requestId === jobsRequestSequence && props.workspaceId === workspaceId) loading.value = false
+  }
+}
+
+/** 按当前批次筛选加载批次详情；清空批次时同步清理详情。 */
+async function loadBatchDetail(batchId = batchFilter.value) {
+  const requestId = ++batchDetailRequestSequence
+  const workspaceId = props.workspaceId
+  if (!batchId) {
+    batchDetail.value = null
+    return
+  }
+  try {
+    const detail = await props.api.getUploadBatch(workspaceId, batchId)
+    if (!live || requestId !== batchDetailRequestSequence || props.workspaceId !== workspaceId) return
+    if (batchFilter.value === batchId) batchDetail.value = detail
+  } catch (cause) {
+    if (!live || requestId !== batchDetailRequestSequence || props.workspaceId !== workspaceId) return
+    error.value = messageOf(cause)
+  }
+}
+
+/** 应用当前筛选条件并同步刷新选中批次的详情汇总。 */
+async function applyFilters() {
+  await Promise.all([loadJobs(), loadBatchDetail()])
+}
+
+/** 取消当前选中批次中尚未入库的任务，保留已确认登记的资产与任务。 */
+async function cancelCurrentBatch() {
+  const detail = batchDetail.value
+  if (!detail || busy.value) return
+  const workspaceId = props.workspaceId
+  const batchId = detail.id
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const result = await props.api.cancelUploadBatch(workspaceId, batchId)
+    if (!live || props.workspaceId !== workspaceId) return
+    notice.value = `批次 ${batchId.slice(0, 8)} 已取消 ${result.cancelledCount} 个任务，保留 ${result.importedKeptCount} 个已入库任务${result.alreadyCancelledCount ? `，${result.alreadyCancelledCount} 个原本已取消` : ''}`
+    await Promise.all([loadJobs(), loadBatchDetail(batchId)])
+  } catch (cause) {
+    if (!live || props.workspaceId !== workspaceId) return
+    error.value = messageOf(cause)
+  } finally {
+    if (live && props.workspaceId === workspaceId) busy.value = false
+  }
+}
+
+/** 记录失败或隔离任务单项重试时选择的替换文件。 */
+function onRetryFileChange(jobId: string, event: Event) {
+  const files = Array.from((event.target as HTMLInputElement).files ?? [])
+  retryFiles[jobId] = files.length ? files[0] : null
+}
+
+/** 判断原任务是否已有待确认或已登记的重试子任务，避免页面上重复触发单项重试。 */
+function hasActiveRetry(jobId: string) {
+  return jobs.value.some(
+    (item) =>
+      item.retryOfJobId === jobId &&
+      (item.status === 'READY_FOR_CONFIRM' || item.status === 'IMPORTED'),
+  )
+}
+
+/** 对失败或隔离任务提交替换文件，由服务端使用替换文件自身文件名重新预检并生成带来源的新任务。 */
+async function retryJob(job: UploadJob) {
+  const file = retryFiles[job.id]
+  if (!file) {
+    error.value = '请选择用于重试的文件'
+    return
+  }
+  const workspaceId = props.workspaceId
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const retried = await props.api.retryUploadJob(workspaceId, job.id, file)
+    if (!live || props.workspaceId !== workspaceId) return
+    delete retryFiles[job.id]
+    notice.value =
+      retried.status === 'READY_FOR_CONFIRM'
+        ? `${retried.originalName} 重试预检通过，已进入待确认`
+        : `${retried.originalName} 重试后仍需处理：${retried.failureReason || retried.failureCode}`
+    await Promise.all([loadJobs(), batchFilter.value ? loadBatchDetail(batchFilter.value) : Promise.resolve()])
+  } catch (cause) {
+    if (!live || props.workspaceId !== workspaceId) return
+    error.value = messageOf(cause)
+  } finally {
+    if (live && props.workspaceId === workspaceId) busy.value = false
   }
 }
 
@@ -469,9 +580,26 @@ onMounted(() => {
         <p class="muted">文件先独立上传并执行服务端预检，再确认新建资产、关联资产或跳过；CSV 批量导入先生成逐行预览再确认；上传成功不代表已审核或可发布。</p>
       </div>
       <div class="inline-form">
-        <select v-model="statusFilter" aria-label="按状态筛选上传任务" @change="loadJobs">
+        <select v-model="statusFilter" aria-label="按状态筛选上传任务" @change="applyFilters">
           <option v-for="option in statusFilterOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
+        <select v-model="batchFilter" aria-label="按批次筛选上传任务" @change="applyFilters">
+          <option value="">全部批次</option>
+          <option v-for="batch in batches" :key="batch.id" :value="batch.id">
+            批次 {{ batch.id.slice(0, 8) }}
+          </option>
+        </select>
+        <input v-model="extensionFilter" placeholder="扩展名 如 pdf" aria-label="按文件类型筛选上传任务" />
+        <input v-model="failureCodeFilter" placeholder="失败代码 如 EMPTY_FILE" aria-label="按失败原因筛选上传任务" />
+        <label>
+          开始时间
+          <input v-model="createdFromFilter" type="datetime-local" aria-label="按创建时间开始筛选" />
+        </label>
+        <label>
+          结束时间
+          <input v-model="createdToFilter" type="datetime-local" aria-label="按创建时间结束筛选" />
+        </label>
+        <button class="secondary" type="button" :disabled="loading" @click="applyFilters">应用筛选</button>
         <button class="secondary" type="button" :disabled="loading" @click="loadJobs">刷新队列</button>
         <button class="secondary" type="button" :disabled="loading" @click="loadBatches">刷新批次</button>
       </div>
@@ -508,6 +636,19 @@ onMounted(() => {
 
     <div class="panel table-panel">
       <h2>上传队列</h2>
+      <div v-if="batchDetail" class="inline-form">
+        <span class="muted">
+          批次 {{ batchDetail.id.slice(0, 8) }}：共 {{ batchDetail.totalJobs }} 个任务（待确认 {{ batchDetail.readyCount }}、已登记 {{ batchDetail.importedCount }}、失败 {{ batchDetail.failedCount }}、隔离 {{ batchDetail.quarantinedCount }}、已取消 {{ batchDetail.cancelledCount }}）
+        </span>
+        <button
+          class="secondary"
+          type="button"
+          :disabled="busy || batchDetail.readyCount + batchDetail.failedCount + batchDetail.quarantinedCount === 0"
+          @click="cancelCurrentBatch"
+        >
+          取消批次
+        </button>
+      </div>
       <p v-if="loading" role="status">正在加载上传任务…</p>
       <table v-else>
         <thead>
@@ -517,7 +658,10 @@ onMounted(() => {
         </thead>
         <tbody>
           <tr v-for="job in jobs" :key="job.id">
-            <td>{{ job.originalName }}</td>
+            <td>
+              <div>{{ job.originalName }}</div>
+              <div v-if="job.retryOfJobId" class="muted">重试自 {{ job.retryOfJobId.slice(0, 8) }}</div>
+            </td>
             <td>
               <span class="status-tag" :class="statusClass(job)">{{ statusLabels[job.status] }}</span>
             </td>
@@ -562,6 +706,28 @@ onMounted(() => {
                 <button v-if="job.fileId" class="secondary" type="button" :disabled="busy" @click="refreshJob(job)">刷新安全状态</button>
               </div>
               <div v-else-if="['FAILED', 'QUARANTINED', 'CANCELLED'].includes(job.status)" class="inline-form">
+                <template v-if="(job.status === 'FAILED' || job.status === 'QUARANTINED') && !hasActiveRetry(job.id)">
+                  <input
+                    class="retry-file-input"
+                    type="file"
+                    :aria-label="`选择 ${job.originalName} 的重试文件`"
+                    @change="onRetryFileChange(job.id, $event)"
+                  />
+                  <button
+                    class="secondary"
+                    type="button"
+                    :disabled="busy || !retryFiles[job.id]"
+                    @click="retryJob(job)"
+                  >
+                    重试失败项
+                  </button>
+                </template>
+                <span
+                  v-else-if="(job.status === 'FAILED' || job.status === 'QUARANTINED') && hasActiveRetry(job.id)"
+                  class="muted"
+                >
+                  已有重试任务
+                </span>
                 <button v-if="job.fileId" class="secondary" type="button" :disabled="busy" @click="refreshJob(job)">刷新安全状态</button>
                 <button v-if="job.status !== 'CANCELLED'" class="secondary" type="button" :disabled="busy" @click="cancelJob(job)">取消</button>
               </div>

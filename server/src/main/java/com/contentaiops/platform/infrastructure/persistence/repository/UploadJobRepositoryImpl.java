@@ -2,6 +2,7 @@ package com.contentaiops.platform.infrastructure.persistence.repository;
 
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
+import com.contentaiops.platform.application.port.out.upload.UploadJobFilter;
 import com.contentaiops.platform.application.port.out.upload.UploadJobRepository;
 import com.contentaiops.platform.domain.upload.ConfirmAction;
 import com.contentaiops.platform.domain.upload.DuplicateAsset;
@@ -74,10 +75,19 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
 
     /** 按筛选条件分页查询上传任务。 */
     @Override
-    public List<UploadJob> list(
-            UUID workspaceId, UUID createdBy, UploadJobStatus status, UUID batchId, long offset, int limit) {
+    public List<UploadJob> list(UUID workspaceId, UploadJobFilter filter, long offset, int limit) {
         return mapper
-                .listJobs(workspaceId, createdBy, status == null ? null : status.name(), batchId, offset, limit)
+                .listJobs(
+                        workspaceId,
+                        filter.createdBy(),
+                        filter.status() == null ? null : filter.status().name(),
+                        filter.batchId(),
+                        filter.extension(),
+                        filter.failureCode(),
+                        filter.createdFrom(),
+                        filter.createdTo(),
+                        offset,
+                        limit)
                 .stream()
                 .map(this::toDomain)
                 .toList();
@@ -97,6 +107,12 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
         return mapper.listJobsByBatch(workspaceId, batchId, createdBy).stream()
                 .map(this::toDomain)
                 .toList();
+    }
+
+    /** 判断原上传任务是否已有待确认或已登记的重试任务。 */
+    @Override
+    public boolean hasActiveRetry(UUID workspaceId, UUID originalJobId) {
+        return mapper.hasActiveRetry(workspaceId, originalJobId);
     }
 
     /** 分页查询工作空间内的上传批次。 */
@@ -133,6 +149,7 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
         row.createdAt = job.createdAt();
         row.updatedAt = job.updatedAt();
         row.lockVersion = job.lockVersion();
+        row.retryOfJobId = job.retryOfJobId();
         return row;
     }
 
@@ -162,6 +179,7 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
                 row.createdBy,
                 row.createdAt,
                 row.updatedAt,
-                row.lockVersion);
+                row.lockVersion,
+                row.retryOfJobId);
     }
 }

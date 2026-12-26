@@ -26,4 +26,5 @@ public class UploadJobRow {
     public OffsetDateTime createdAt;
     public OffsetDateTime updatedAt;
     public long lockVersion;
+    public UUID retryOfJobId;
 }

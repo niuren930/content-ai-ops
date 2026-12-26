@@ -50,6 +50,9 @@ function api(overrides: Partial<Record<keyof PlatformApi, unknown>>) {
     listUploadBatches: vi.fn(async () =>
       page([{ id: 'batch-1', createdBy: 'user-1', createdAt: '2026-01-01T00:00:00Z' }]),
     ),
+    getUploadBatch: vi.fn(),
+    cancelUploadBatch: vi.fn(),
+    retryUploadJob: vi.fn(),
     createImportJob: vi.fn(),
     listImportJobs: vi.fn(async () => page([])),
     getImportJob: vi.fn(),
@@ -219,6 +222,105 @@ describe('UploadsPanel', () => {
     expect(wrapper.text()).toContain('1 个待确认')
     expect(wrapper.text()).toContain('second.txt')
     expect(wrapper.text()).toContain('网络中断')
+  })
+
+  it('filters upload jobs, shows batch detail and cancels the selected batch', async () => {
+    const failed: UploadJob = {
+      ...readyJob,
+      id: 'job-2',
+      status: 'FAILED',
+      fileId: null,
+      fileSecurityStatus: null,
+      failureCode: 'EMPTY_FILE',
+      failureReason: '文件内容不能为空',
+    }
+    const listUploadJobs = vi.fn(async () => page([readyJob, failed]))
+    const getUploadBatch = vi.fn(async () => ({
+      id: 'batch-1',
+      createdBy: 'user-1',
+      createdAt: '2026-01-01T00:00:00Z',
+      totalJobs: 2,
+      readyCount: 1,
+      importedCount: 0,
+      failedCount: 1,
+      quarantinedCount: 0,
+      cancelledCount: 0,
+    }))
+    const cancelUploadBatch = vi.fn(async () => ({
+      batchId: 'batch-1',
+      totalJobs: 2,
+      cancelledCount: 2,
+      importedKeptCount: 0,
+      alreadyCancelledCount: 0,
+    }))
+    const client = api({ listUploadJobs, getUploadBatch, cancelUploadBatch })
+    const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+
+    await wrapper.get('select[aria-label="按批次筛选上传任务"]').setValue('batch-1')
+    await wrapper.get('input[aria-label="按文件类型筛选上传任务"]').setValue('txt')
+    await wrapper.get('input[aria-label="按失败原因筛选上传任务"]').setValue('empty_file')
+    await wrapper.findAll('button').find((button) => button.text() === '应用筛选')!.trigger('click')
+    await flushPromises()
+
+    expect(listUploadJobs).toHaveBeenLastCalledWith(
+      'workspace-1',
+      expect.objectContaining({
+        batchId: 'batch-1',
+        extension: 'txt',
+        failureCode: 'empty_file',
+      }),
+    )
+    expect(getUploadBatch).toHaveBeenCalledWith('workspace-1', 'batch-1')
+    expect(wrapper.text()).toContain('共 2 个任务')
+    expect(wrapper.text()).toContain('待确认 1')
+    expect(wrapper.text()).toContain('失败 1')
+    await wrapper.findAll('button').find((button) => button.text() === '取消批次')!.trigger('click')
+    await flushPromises()
+
+    expect(cancelUploadBatch).toHaveBeenCalledWith('workspace-1', 'batch-1')
+    expect(wrapper.text()).toContain('已取消 2 个任务')
+  })
+
+  it('retries a failed job with a replacement file and shows retry linkage', async () => {
+    const failed: UploadJob = {
+      ...readyJob,
+      id: 'job-2',
+      status: 'FAILED',
+      fileId: null,
+      fileSecurityStatus: null,
+      failureCode: 'EMPTY_FILE',
+      failureReason: '文件内容不能为空',
+    }
+    const retried: UploadJob = {
+      ...readyJob,
+      id: 'job-3',
+      status: 'READY_FOR_CONFIRM',
+      retryOfJobId: 'job-2',
+      originalName: failed.originalName,
+    }
+    const retryUploadJob = vi.fn(async () => retried)
+    const listUploadJobs = vi
+      .fn()
+      .mockResolvedValueOnce(page([failed]))
+      .mockResolvedValue(page([retried, failed]))
+    const client = api({
+      listUploadJobs,
+      retryUploadJob,
+    })
+    const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+
+    const retryInput = wrapper.get('input.retry-file-input')
+    const replacement = new File(['fixed'], 'fixed.txt', { type: 'text/plain' })
+    Object.defineProperty(retryInput.element, 'files', { value: [replacement], configurable: true })
+    await retryInput.trigger('change')
+    await wrapper.findAll('button').find((button) => button.text() === '重试失败项')!.trigger('click')
+    await flushPromises()
+
+    expect(retryUploadJob).toHaveBeenCalledWith('workspace-1', 'job-2', replacement)
+    expect(wrapper.text()).toContain('重试预检通过')
+    expect(wrapper.text()).toContain('重试自 job-2')
   })
 
   it('previews CSV mapping and confirms chosen actions with per-row decisions', async () => {

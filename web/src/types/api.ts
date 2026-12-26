@@ -619,6 +619,25 @@ export interface UploadBatch {
   createdAt: string
 }
 
+/** 上传批次详情：批次信息与当前可见任务按状态汇总的数量。 */
+export interface UploadBatchDetail extends UploadBatch {
+  totalJobs: number
+  readyCount: number
+  importedCount: number
+  failedCount: number
+  quarantinedCount: number
+  cancelledCount: number
+}
+
+/** 批次取消结果：本次取消、保留已入库和原本已取消的任务数量。 */
+export interface UploadBatchCancelResult {
+  batchId: string
+  totalJobs: number
+  cancelledCount: number
+  importedKeptCount: number
+  alreadyCancelledCount: number
+}
+
 /** 重复候选文件已关联的资产摘要。 */
 export interface UploadDuplicateAsset {
   assetId: string
@@ -646,6 +665,7 @@ export interface UploadJob {
   confirmAction?: UploadConfirmAction | null
   resultAssetId?: string | null
   resultVersionId?: string | null
+  retryOfJobId?: string | null
   createdBy: string
   createdAt: string
   updatedAt: string

@@ -52,6 +52,10 @@ public enum AuditAction {
     UPLOAD_JOB_CONFIRM,
     /** 取消未确认的上传任务。 */
     UPLOAD_JOB_CANCEL,
+    /** 对失败或隔离上传任务提交替换文件进行单项重试。 */
+    UPLOAD_JOB_RETRY,
+    /** 取消整个上传批次中未入库的任务。 */
+    UPLOAD_BATCH_CANCEL,
     /** 创建 CSV 批量导入任务并生成逐行预览。 */
     IMPORT_JOB_CREATE,
     /** 确认 CSV 批量导入任务并写入逐行结果。 */

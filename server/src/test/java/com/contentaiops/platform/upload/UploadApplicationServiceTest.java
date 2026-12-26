@@ -28,9 +28,12 @@ import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
 import com.contentaiops.platform.application.port.out.file.FileStorage;
 import com.contentaiops.platform.application.port.out.processing.OutboxEventRepository;
+import com.contentaiops.platform.application.port.out.upload.UploadJobFilter;
 import com.contentaiops.platform.application.port.out.upload.UploadJobRepository;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.upload.UploadApplicationService;
+import com.contentaiops.platform.application.upload.UploadBatchCancelResult;
+import com.contentaiops.platform.application.upload.UploadBatchDetail;
 import com.contentaiops.platform.application.upload.UploadJobDetail;
 import com.contentaiops.platform.application.upload.UploadPolicy;
 import com.contentaiops.platform.application.upload.UploadPrechecker;
@@ -537,10 +540,15 @@ class UploadApplicationServiceTest {
                 .thenReturn(producerContext);
         UploadJob own = UploadJob.failed(
                 workspaceId, batchId, "own.txt", "text/plain", actorId, NOW, "", "EMPTY_FILE", "文件内容不能为空");
-        when(uploadJobs.list(workspaceId, actorId, null, null, 0, 21)).thenReturn(List.of(own));
+        UploadJobFilter expectedFilter = new UploadJobFilter(actorId, null, null, null, null, null, null);
+        when(uploadJobs.list(workspaceId, expectedFilter, 0, 21)).thenReturn(List.of(own));
 
-        PageResult<UploadJobDetail> page =
-                service.list(workspaceId, null, null, new PageRequest(0, 20), actorId, REQUEST);
+        PageResult<UploadJobDetail> page = service.list(
+                workspaceId,
+                new UploadJobFilter(null, null, null, null, null, null, null),
+                new PageRequest(0, 20),
+                actorId,
+                REQUEST);
         assertEquals(1, page.items().size());
         assertEquals(own.id(), page.items().get(0).job().id());
 
@@ -549,6 +557,240 @@ class UploadApplicationServiceTest {
         when(uploadJobs.findById(workspaceId, foreign.id())).thenReturn(Optional.of(foreign));
         assertThrows(
                 ApplicationExceptions.NotFound.class, () -> service.get(workspaceId, foreign.id(), actorId, REQUEST));
+    }
+
+    @Test
+    void listNormalizesOperatorFiltersAndValidatesInput() {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, REQUEST))
+                .thenReturn(operatorContext);
+        UUID uploader = UUID.randomUUID();
+        OffsetDateTime from = NOW.minusDays(1);
+        OffsetDateTime to = NOW.plusDays(1);
+        UploadJobFilter expected =
+                new UploadJobFilter(uploader, UploadJobStatus.FAILED, batchId, "txt", "EMPTY_FILE", from, to);
+        when(uploadJobs.list(workspaceId, expected, 0, 21)).thenReturn(List.of());
+
+        PageResult<UploadJobDetail> page = service.list(
+                workspaceId,
+                new UploadJobFilter(uploader, UploadJobStatus.FAILED, batchId, ".TXT", " empty_file ", from, to),
+                new PageRequest(0, 20),
+                actorId,
+                REQUEST);
+        assertTrue(page.items().isEmpty());
+        verify(uploadJobs).list(workspaceId, expected, 0, 21);
+
+        assertThrows(
+                ApplicationExceptions.BadRequest.class,
+                () -> service.list(
+                        workspaceId,
+                        new UploadJobFilter(null, null, null, "bad*ext", null, null, null),
+                        new PageRequest(0, 20),
+                        actorId,
+                        REQUEST));
+        assertThrows(
+                ApplicationExceptions.BadRequest.class,
+                () -> service.list(
+                        workspaceId,
+                        new UploadJobFilter(null, null, null, null, "X".repeat(65), null, null),
+                        new PageRequest(0, 20),
+                        actorId,
+                        REQUEST));
+        assertThrows(
+                ApplicationExceptions.BadRequest.class,
+                () -> service.list(
+                        workspaceId,
+                        new UploadJobFilter(null, null, null, null, null, to, from),
+                        new PageRequest(0, 20),
+                        actorId,
+                        REQUEST));
+    }
+
+    @Test
+    void listReturnsEmptyWhenRestrictedActorRequestsOtherUploader() {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, REQUEST))
+                .thenReturn(producerContext);
+
+        PageResult<UploadJobDetail> page = service.list(
+                workspaceId,
+                new UploadJobFilter(UUID.randomUUID(), null, null, null, null, null, null),
+                new PageRequest(0, 20),
+                actorId,
+                REQUEST);
+        assertTrue(page.items().isEmpty());
+        verify(uploadJobs, never()).list(eq(workspaceId), any(UploadJobFilter.class), eq(0L), eq(21));
+    }
+
+    @Test
+    void retryFailedJobCreatesNewReadyJobWithOriginalNameAndSourceLink() throws Exception {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, REQUEST))
+                .thenReturn(operatorContext);
+        UploadBatch batch = UploadBatch.create(workspaceId, actorId, NOW);
+        UploadJob original = UploadJob.failed(
+                workspaceId, batch.id(), "note.txt", "text/plain", actorId, NOW, "", "EMPTY_FILE", "文件为空");
+        when(uploadJobs.lockById(workspaceId, original.id())).thenReturn(Optional.of(original));
+        when(uploadJobs.hasActiveRetry(workspaceId, original.id())).thenReturn(false);
+        when(uploadJobs.findBatch(workspaceId, batch.id())).thenReturn(Optional.of(batch));
+        when(files.findBySha256(eq(workspaceId), anyString())).thenReturn(Optional.empty());
+        when(files.sumStoredBytes(workspaceId)).thenReturn(0L);
+        when(storage.open(anyString())).thenAnswer(invocation -> new ByteArrayInputStream(HELLO));
+        when(files.createOrGet(any(ContentFile.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(uploadJobs.create(any(UploadJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(files.findById(eq(workspaceId), any(UUID.class))).thenReturn(Optional.empty());
+
+        UploadJobDetail detail = service.retry(
+                workspaceId,
+                original.id(),
+                command("different-name.txt", "text/plain", HELLO.length, HELLO),
+                actorId,
+                REQUEST);
+
+        UploadJob retried = detail.job();
+        assertEquals(UploadJobStatus.READY_FOR_CONFIRM, retried.status());
+        assertEquals("different-name.txt", retried.originalName());
+        assertEquals(original.id(), retried.retryOfJobId());
+        assertEquals(UploadJobStatus.FAILED, original.status());
+        verify(uploadJobs).create(any(UploadJob.class));
+        verify(audit)
+                .recordSuccess(
+                        any(AuditContext.class), eq(AuditAction.UPLOAD_JOB_RETRY), eq("UploadJob"), eq(retried.id()));
+    }
+
+    @Test
+    void retryRejectsNonRetryableStatusAndActiveRetryAndMissingFile() {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, REQUEST))
+                .thenReturn(operatorContext);
+        UploadJob ready = readyJob(storedFile(UUID.randomUUID(), SecurityStatus.CLEAN));
+        when(uploadJobs.lockById(workspaceId, ready.id())).thenReturn(Optional.of(ready));
+        assertThrows(
+                ApplicationExceptions.Conflict.class,
+                () -> service.retry(
+                        workspaceId,
+                        ready.id(),
+                        command("note.txt", "text/plain", HELLO.length, HELLO),
+                        actorId,
+                        REQUEST));
+        verifyNoInteractions(storage);
+
+        UploadJob failed = UploadJob.failed(
+                workspaceId, batchId, "note.txt", "text/plain", actorId, NOW, "", "EMPTY_FILE", "文件为空");
+        when(uploadJobs.lockById(workspaceId, failed.id())).thenReturn(Optional.of(failed));
+        when(uploadJobs.hasActiveRetry(workspaceId, failed.id())).thenReturn(true);
+        assertThrows(
+                ApplicationExceptions.Conflict.class,
+                () -> service.retry(
+                        workspaceId,
+                        failed.id(),
+                        command("note.txt", "text/plain", HELLO.length, HELLO),
+                        actorId,
+                        REQUEST));
+        verifyNoInteractions(storage);
+
+        assertThrows(
+                ApplicationExceptions.BadRequest.class,
+                () -> service.retry(workspaceId, failed.id(), null, actorId, REQUEST));
+    }
+
+    @Test
+    void cancelBatchCancelsPendingAndFailedJobsButKeepsImported() {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, REQUEST))
+                .thenReturn(operatorContext);
+        UploadBatch batch = UploadBatch.create(workspaceId, actorId, NOW);
+        when(uploadJobs.findBatch(workspaceId, batch.id())).thenReturn(Optional.of(batch));
+        UploadJob ready = UploadJob.ready(
+                workspaceId,
+                batch.id(),
+                "ready.txt",
+                "text/plain",
+                actorId,
+                NOW,
+                UUID.randomUUID(),
+                HELLO.length,
+                "text/plain",
+                "text/plain",
+                "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                null);
+        UploadJob failed = UploadJob.failed(
+                workspaceId, batch.id(), "failed.txt", "text/plain", actorId, NOW, "", "EMPTY_FILE", "文件为空");
+        UploadJob imported = UploadJob.ready(
+                workspaceId,
+                batch.id(),
+                "imported.txt",
+                "text/plain",
+                actorId,
+                NOW,
+                UUID.randomUUID(),
+                HELLO.length,
+                "text/plain",
+                "text/plain",
+                "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                null);
+        imported.confirm(ConfirmAction.CREATE_ASSET, UUID.randomUUID(), null, NOW);
+        UploadJob cancelled = UploadJob.failed(
+                workspaceId, batch.id(), "cancelled.txt", "text/plain", actorId, NOW, "", "EMPTY_FILE", "文件为空");
+        cancelled.cancel(NOW);
+        List<UploadJob> jobs = List.of(ready, failed, imported, cancelled);
+        when(uploadJobs.listByBatch(workspaceId, batch.id(), null)).thenReturn(jobs);
+        for (UploadJob job : jobs) {
+            when(uploadJobs.lockById(workspaceId, job.id())).thenReturn(Optional.of(job));
+        }
+
+        UploadBatchCancelResult result = service.cancelBatch(workspaceId, batch.id(), actorId, REQUEST);
+
+        assertEquals(4, result.totalJobs());
+        assertEquals(2, result.cancelledCount());
+        assertEquals(1, result.importedKeptCount());
+        assertEquals(1, result.alreadyCancelledCount());
+        assertEquals(UploadJobStatus.CANCELLED, ready.status());
+        assertEquals(UploadJobStatus.CANCELLED, failed.status());
+        assertEquals(UploadJobStatus.IMPORTED, imported.status());
+        assertEquals(UploadJobStatus.CANCELLED, cancelled.status());
+        verify(uploadJobs).update(ready);
+        verify(uploadJobs).update(failed);
+        verify(uploadJobs, never()).update(imported);
+        verify(uploadJobs, never()).update(cancelled);
+        verify(audit)
+                .recordSuccess(
+                        any(AuditContext.class),
+                        eq(AuditAction.UPLOAD_BATCH_CANCEL),
+                        eq("UploadBatch"),
+                        eq(batch.id()));
+    }
+
+    @Test
+    void batchDetailSummarizesVisibleJobsAndHidesForeignBatch() {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, REQUEST))
+                .thenReturn(producerContext);
+        UploadBatch ownBatch = UploadBatch.create(workspaceId, actorId, NOW);
+        when(uploadJobs.findBatch(workspaceId, ownBatch.id())).thenReturn(Optional.of(ownBatch));
+        UploadJob ready = UploadJob.ready(
+                workspaceId,
+                ownBatch.id(),
+                "ready.txt",
+                "text/plain",
+                actorId,
+                NOW,
+                UUID.randomUUID(),
+                HELLO.length,
+                "text/plain",
+                "text/plain",
+                "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                null);
+        UploadJob failed = UploadJob.failed(
+                workspaceId, ownBatch.id(), "failed.txt", "text/plain", actorId, NOW, "", "EMPTY_FILE", "文件为空");
+        when(uploadJobs.listByBatch(workspaceId, ownBatch.id(), actorId)).thenReturn(List.of(ready, failed));
+
+        UploadBatchDetail detail = service.batchDetail(workspaceId, ownBatch.id(), actorId, REQUEST);
+
+        assertEquals(2, detail.totalJobs());
+        assertEquals(1, detail.readyCount());
+        assertEquals(1, detail.failedCount());
+        assertEquals(0, detail.importedCount());
+
+        UploadBatch foreignBatch = UploadBatch.create(workspaceId, UUID.randomUUID(), NOW);
+        when(uploadJobs.findBatch(workspaceId, foreignBatch.id())).thenReturn(Optional.of(foreignBatch));
+        assertThrows(
+                ApplicationExceptions.NotFound.class,
+                () -> service.batchDetail(workspaceId, foreignBatch.id(), actorId, REQUEST));
     }
 
     @Test

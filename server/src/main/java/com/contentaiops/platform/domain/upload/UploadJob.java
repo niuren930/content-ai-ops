@@ -35,6 +35,7 @@ public final class UploadJob {
     private final OffsetDateTime createdAt;
     private OffsetDateTime updatedAt;
     private final long lockVersion;
+    private final UUID retryOfJobId;
 
     /** 仅通过工厂或持久化重建入口创建任务，确保字段经过统一校验。 */
     private UploadJob(
@@ -58,7 +59,8 @@ public final class UploadJob {
             UUID createdBy,
             OffsetDateTime createdAt,
             OffsetDateTime updatedAt,
-            long lockVersion) {
+            long lockVersion,
+            UUID retryOfJobId) {
         this.id = Objects.requireNonNull(id, "id");
         this.workspaceId = Objects.requireNonNull(workspaceId, "workspaceId");
         this.batchId = Objects.requireNonNull(batchId, "batchId");
@@ -86,6 +88,10 @@ public final class UploadJob {
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt");
         this.updatedAt = Objects.requireNonNull(updatedAt, "updatedAt");
         this.lockVersion = lockVersion;
+        if (retryOfJobId != null && retryOfJobId.equals(id)) {
+            throw new IllegalArgumentException("重试任务不能指向自身");
+        }
+        this.retryOfJobId = retryOfJobId;
     }
 
     /** 创建预检通过、等待用户确认的上传任务。 */
@@ -127,7 +133,8 @@ public final class UploadJob {
                 createdBy,
                 now,
                 now,
-                0L);
+                0L,
+                null);
     }
 
     /** 创建预检失败的上传任务，记录失败代码与面向用户的原因。 */
@@ -214,7 +221,8 @@ public final class UploadJob {
                 createdBy,
                 now,
                 now,
-                0L);
+                0L,
+                null);
     }
 
     /** 从持久化数据重建上传任务。 */
@@ -240,6 +248,55 @@ public final class UploadJob {
             OffsetDateTime createdAt,
             OffsetDateTime updatedAt,
             long lockVersion) {
+        return reconstitute(
+                id,
+                workspaceId,
+                batchId,
+                status,
+                originalName,
+                sizeBytes,
+                declaredMimeType,
+                detectedMimeType,
+                mimeType,
+                sha256,
+                fileObjectId,
+                duplicateFileId,
+                failureCode,
+                failureReason,
+                confirmAction,
+                resultAssetId,
+                resultVersionId,
+                createdBy,
+                createdAt,
+                updatedAt,
+                lockVersion,
+                null);
+    }
+
+    /** 从持久化数据重建上传任务，并保留单项重试来源任务标识。 */
+    public static UploadJob reconstitute(
+            UUID id,
+            UUID workspaceId,
+            UUID batchId,
+            UploadJobStatus status,
+            String originalName,
+            long sizeBytes,
+            String declaredMimeType,
+            String detectedMimeType,
+            String mimeType,
+            String sha256,
+            UUID fileObjectId,
+            UUID duplicateFileId,
+            String failureCode,
+            String failureReason,
+            ConfirmAction confirmAction,
+            UUID resultAssetId,
+            UUID resultVersionId,
+            UUID createdBy,
+            OffsetDateTime createdAt,
+            OffsetDateTime updatedAt,
+            long lockVersion,
+            UUID retryOfJobId) {
         return new UploadJob(
                 id,
                 workspaceId,
@@ -261,7 +318,36 @@ public final class UploadJob {
                 createdBy,
                 createdAt,
                 updatedAt,
-                lockVersion);
+                lockVersion,
+                retryOfJobId);
+    }
+
+    /** 返回指向原失败或隔离任务的副本，供单项重试落库前记录来源关系；不修改原对象。 */
+    public UploadJob withRetryOf(UUID originalJobId) {
+        Objects.requireNonNull(originalJobId, "originalJobId");
+        return new UploadJob(
+                id,
+                workspaceId,
+                batchId,
+                status,
+                originalName,
+                sizeBytes,
+                declaredMimeType,
+                detectedMimeType,
+                mimeType,
+                sha256,
+                fileObjectId,
+                duplicateFileId,
+                failureCode,
+                failureReason,
+                confirmAction,
+                resultAssetId,
+                resultVersionId,
+                createdBy,
+                createdAt,
+                updatedAt,
+                lockVersion,
+                originalJobId);
     }
 
     /** 按用户选择确认任务；跳过进入取消，其余动作进入已登记并记录结果对象。 */
@@ -404,5 +490,10 @@ public final class UploadJob {
     /** 返回乐观锁版本号。 */
     public long lockVersion() {
         return lockVersion;
+    }
+
+    /** 返回单项重试来源任务 ID；首次上传的任务为空。 */
+    public UUID retryOfJobId() {
+        return retryOfJobId;
     }
 }
