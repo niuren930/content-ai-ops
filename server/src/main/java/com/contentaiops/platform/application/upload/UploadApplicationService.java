@@ -9,12 +9,9 @@ import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.file.AssetFileApplicationService;
 import com.contentaiops.platform.application.file.FileUploadCommand;
-import com.contentaiops.platform.application.file.FileUploadPolicy;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
-import com.contentaiops.platform.application.port.out.file.FileStorage;
-import com.contentaiops.platform.application.port.out.processing.OutboxEventRepository;
 import com.contentaiops.platform.application.port.out.upload.UploadJobFilter;
 import com.contentaiops.platform.application.port.out.upload.UploadJobRepository;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
@@ -27,7 +24,6 @@ import com.contentaiops.platform.domain.asset.VersionContent;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.file.SecurityStatus;
-import com.contentaiops.platform.domain.processing.OutboxEvent;
 import com.contentaiops.platform.domain.upload.ConfirmAction;
 import com.contentaiops.platform.domain.upload.DuplicateAsset;
 import com.contentaiops.platform.domain.upload.UploadBatch;
@@ -36,24 +32,15 @@ import com.contentaiops.platform.domain.upload.UploadJobStatus;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.Comparator;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
-import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * 编排独立上传任务用例：上传暂存、服务端预检、重复候选提示、幂等确认登记与取消。
@@ -62,53 +49,40 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  */
 @Service
 public class UploadApplicationService {
-    private static final int COPY_BUFFER_SIZE = 8192;
 
     private final UploadJobRepository uploadJobs;
     private final ContentFileRepository files;
-    private final OutboxEventRepository outbox;
     private final WorkspaceRepository workspaces;
-    private final FileStorage storage;
     private final WorkspaceAccessService access;
     private final AuditService audit;
-    private final FileUploadPolicy policy;
-    private final UploadPolicy uploadPolicy;
-    private final UploadPrechecker prechecker;
     private final AssetApplicationService assetService;
     private final AssetVersionApplicationService versionService;
     private final AssetFileApplicationService fileService;
     private final Clock clock;
+    private final com.contentaiops.platform.application.file.FileIntakeService intake;
 
     /** 注入上传任务所需仓储、存储、权限、审计、上传策略和资产用例依赖。 */
     public UploadApplicationService(
             UploadJobRepository uploadJobs,
             ContentFileRepository files,
-            OutboxEventRepository outbox,
             WorkspaceRepository workspaces,
-            FileStorage storage,
             WorkspaceAccessService access,
             AuditService audit,
-            FileUploadPolicy policy,
-            UploadPolicy uploadPolicy,
-            UploadPrechecker prechecker,
             AssetApplicationService assetService,
             AssetVersionApplicationService versionService,
             AssetFileApplicationService fileService,
-            Clock clock) {
+            Clock clock,
+            com.contentaiops.platform.application.file.FileIntakeService intake) {
         this.uploadJobs = uploadJobs;
         this.files = files;
-        this.outbox = outbox;
         this.workspaces = workspaces;
-        this.storage = storage;
         this.access = access;
         this.audit = audit;
-        this.policy = policy;
-        this.uploadPolicy = uploadPolicy;
-        this.prechecker = prechecker;
         this.assetService = assetService;
         this.versionService = versionService;
         this.fileService = fileService;
         this.clock = clock;
+        this.intake = intake;
     }
 
     /** 创建新的空上传批次，用于将多个文件归入同一队列分组。 */
@@ -139,6 +113,7 @@ public class UploadApplicationService {
             UUID actorId,
             RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        workspaces.lockQualification(workspaceId);
         OffsetDateTime now = OffsetDateTime.now(clock);
         UploadBatch batch = resolveBatch(context, batchId, actorId, now);
         UploadJob job = precheckAndStore(context, batch, command, content, actorId, now);
@@ -148,10 +123,10 @@ public class UploadApplicationService {
                 AuditAction.UPLOAD_JOB_CREATE,
                 "UploadJob",
                 job.id());
-        return detail(job);
+        return detail(context, job);
     }
 
-    /** 执行扩展名、大小、空文件、内容预检、配额、去重与存储摘要核对，并返回待确认或失败任务。 */
+    /** 所有兼容入口均复用统一预检与存储，业务确认仍由上传任务控制。 */
     private UploadJob precheckAndStore(
             WorkspaceContext context,
             UploadBatch batch,
@@ -159,222 +134,57 @@ public class UploadApplicationService {
             InputStream content,
             UUID actorId,
             OffsetDateTime now) {
-        String originalName = ContentFile.normalizeOriginalName(command.originalName());
-        String declaredMime = normalizeDeclaredMime(command.contentType());
-        String extension = extensionOf(originalName);
-        // 扩展名必须同时在策略白名单和内置预检支持范围内，否则不进入暂存阶段。
-        if (extension.isEmpty() || !uploadPolicy.allowsExtension(extension) || !prechecker.supports(extension)) {
-            return failed(
-                    context,
-                    batch,
-                    originalName,
-                    declaredMime,
-                    actorId,
-                    now,
-                    "",
-                    "UNSUPPORTED_EXTENSION",
-                    "不支持的文件扩展名："
-                            + (extension.isEmpty() ? "无扩展名" : extension)
-                            + "（允许："
-                            + effectiveAllowedExtensionText()
-                            + "）");
-        }
-        // 先按声明大小快速拒绝，真实字节数仍会在流式暂存时按上限再次检查。
-        if (command.declaredSizeBytes() > policy.maxFileSizeBytes()) {
-            return failed(
-                    context,
-                    batch,
-                    originalName,
-                    declaredMime,
-                    actorId,
-                    now,
-                    "",
-                    "FILE_TOO_LARGE",
-                    ErrorMessages.fileTooLarge(policy.maxFileSizeBytes()));
-        }
-        Path temporaryFile = null;
-        try {
-            // 暂存到运行时临时文件并同步计算大小与 SHA-256，避免大文件常驻内存。
-            temporaryFile = Files.createTempFile("content-ai-ops-upload-job-", ".tmp");
-            StageOutcome stageOutcome = stage(content, temporaryFile);
-            if (stageOutcome.failureCode() != null) {
-                return failed(
-                        context,
-                        batch,
-                        originalName,
-                        declaredMime,
-                        actorId,
-                        now,
-                        "",
-                        stageOutcome.failureCode(),
-                        stageOutcome.failureReason());
-            }
-            StagedFile staged = stageOutcome.staged();
-            // 内容探测区分隔离与确定性失败：隔离保留风险原因并拒绝后续确认登记。
-            UploadPrechecker.Result result = prechecker.check(extension, declaredMime, temporaryFile);
-            if (result.outcome() == UploadPrechecker.Outcome.QUARANTINED) {
-                return UploadJob.quarantined(
+        try (var staged = intake.inspect(context.workspaceId(), command, phase -> {}, () -> false)) {
+            if (!staged.passed())
+                return staged.quarantined()
+                        ? UploadJob.quarantined(
+                                context.workspaceId(),
+                                batch.id(),
+                                staged.originalName(),
+                                staged.declaredMime(),
+                                actorId,
+                                now,
+                                staged.detectedMimeType(),
+                                staged.failureCode(),
+                                staged.failureReason())
+                        : UploadJob.failed(
+                                context.workspaceId(),
+                                batch.id(),
+                                staged.originalName(),
+                                staged.declaredMime(),
+                                actorId,
+                                now,
+                                staged.detectedMimeType(),
+                                staged.failureCode(),
+                                staged.failureReason());
+            try {
+                var stored = intake.store(context.workspaceId(), staged);
+                return UploadJob.ready(
                         context.workspaceId(),
                         batch.id(),
-                        originalName,
-                        declaredMime,
+                        staged.originalName(),
+                        staged.declaredMime(),
                         actorId,
                         now,
-                        result.detectedMimeType(),
-                        result.failureCode(),
-                        result.failureReason());
-            }
-            if (result.outcome() == UploadPrechecker.Outcome.FAILED) {
-                return failed(
-                        context,
-                        batch,
-                        originalName,
-                        declaredMime,
+                        stored.file().id(),
+                        staged.sizeBytes(),
+                        staged.detectedMimeType(),
+                        staged.mimeType(),
+                        staged.sha256(),
+                        stored.duplicateFileId());
+            } catch (ApplicationExceptions.BadRequest failure) {
+                return UploadJob.failed(
+                        context.workspaceId(),
+                        batch.id(),
+                        staged.originalName(),
+                        staged.declaredMime(),
                         actorId,
                         now,
-                        result.detectedMimeType(),
-                        result.failureCode(),
-                        result.failureReason());
+                        staged.detectedMimeType(),
+                        failure.getMessage().contains("配额") ? "WORKSPACE_QUOTA_EXCEEDED" : "STORAGE_VERIFY_FAILED",
+                        failure.getMessage());
             }
-            // 配额检查与同摘要复用登记需要串行化，避免并发上传同时通过配额校验。
-            workspaces.lockQualification(context.workspaceId());
-            ContentFile existing =
-                    files.findBySha256(context.workspaceId(), staged.sha256()).orElse(null);
-            // 已有同摘要文件对象时复用存储，不重复计入工作空间配额。
-            if (existing == null) {
-                long usage = files.sumStoredBytes(context.workspaceId());
-                if (usage + staged.sizeBytes() > uploadPolicy.workspaceQuotaBytes()) {
-                    return failed(
-                            context,
-                            batch,
-                            originalName,
-                            declaredMime,
-                            actorId,
-                            now,
-                            result.detectedMimeType(),
-                            "WORKSPACE_QUOTA_EXCEEDED",
-                            "工作空间存储配额不足：配额 "
-                                    + formatBytes(uploadPolicy.workspaceQuotaBytes())
-                                    + "，已使用 "
-                                    + formatBytes(usage)
-                                    + "，本次 "
-                                    + formatBytes(staged.sizeBytes()));
-                }
-            }
-            StoredOutcome stored =
-                    storeAndVerify(context.workspaceId(), originalName, staged, result, existing, temporaryFile, now);
-            if (stored.failureCode() != null) {
-                return failed(
-                        context,
-                        batch,
-                        originalName,
-                        declaredMime,
-                        actorId,
-                        now,
-                        result.detectedMimeType(),
-                        stored.failureCode(),
-                        stored.failureReason());
-            }
-            ContentFile file = stored.file();
-            // 登记文件上传事件供异步扫描消费，并返回等待用户确认登记的任务。
-            outbox.append(OutboxEvent.fileUploaded(context.workspaceId(), file.id(), now));
-            return UploadJob.ready(
-                    context.workspaceId(),
-                    batch.id(),
-                    originalName,
-                    declaredMime,
-                    actorId,
-                    now,
-                    file.id(),
-                    staged.sizeBytes(),
-                    result.detectedMimeType(),
-                    result.canonicalMimeType(),
-                    staged.sha256(),
-                    stored.duplicateFileId());
-        } catch (IOException exception) {
-            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_STORAGE_FAILED, exception);
-        } finally {
-            deleteQuietly(temporaryFile);
         }
-    }
-
-    /** 将上传流写入临时文件并同步计算摘要；超限或空文件返回失败原因而非抛出异常。 */
-    private StageOutcome stage(InputStream content, Path temporaryFile) {
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException("当前 Java 运行时不支持 SHA-256", exception);
-        }
-        long totalBytes = 0;
-        try (OutputStream output = Files.newOutputStream(temporaryFile)) {
-            byte[] buffer = new byte[COPY_BUFFER_SIZE];
-            int read;
-            // 边写临时文件边累计大小与摘要；超过上限立即中止并返回失败原因。
-            while ((read = content.read(buffer)) != -1) {
-                totalBytes += read;
-                if (totalBytes > policy.maxFileSizeBytes()) {
-                    return StageOutcome.failed("FILE_TOO_LARGE", ErrorMessages.fileTooLarge(policy.maxFileSizeBytes()));
-                }
-                output.write(buffer, 0, read);
-                digest.update(buffer, 0, read);
-            }
-        } catch (IOException exception) {
-            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_READ_FAILED, exception);
-        }
-        if (totalBytes == 0) {
-            return StageOutcome.failed("EMPTY_FILE", ErrorMessages.FILE_EMPTY);
-        }
-        return StageOutcome.staged(new StagedFile(totalBytes, HexFormat.of().formatHex(digest.digest())));
-    }
-
-    /** 写入或复用文件对象并核对存储摘要；失败时返回失败原因。 */
-    private StoredOutcome storeAndVerify(
-            UUID workspaceId,
-            String originalName,
-            StagedFile staged,
-            UploadPrechecker.Result precheck,
-            ContentFile existing,
-            Path temporaryFile,
-            OffsetDateTime now)
-            throws IOException {
-        // 复用已有文件对象前核对存储摘要；对象缺失时用本次同摘要内容补写并再次校验。
-        if (existing != null) {
-            ensureStored(existing, temporaryFile);
-            if (!matchesStored(existing.objectKey(), staged.sha256())) {
-                return StoredOutcome.failed("STORAGE_VERIFY_FAILED", "文件写入存储后摘要核对失败，请重新上传");
-            }
-            return StoredOutcome.stored(existing, existing.id());
-        }
-        // 新文件先写入带租户前缀的对象键并回读核对摘要，再登记文件对象；
-        // 若并发上传已登记同摘要对象，则清理本次候选对象后改用已有对象。
-        UUID fileId = UUID.randomUUID();
-        String objectKey = objectKey(workspaceId, fileId);
-        ContentFile candidate = ContentFile.create(
-                fileId,
-                workspaceId,
-                originalName,
-                staged.sizeBytes(),
-                precheck.canonicalMimeType(),
-                staged.sha256(),
-                objectKey,
-                now);
-        storage.put(objectKey, temporaryFile);
-        registerRollbackCleanup(objectKey);
-        if (!matchesStored(objectKey, staged.sha256())) {
-            deleteObjectQuietly(objectKey);
-            return StoredOutcome.failed("STORAGE_VERIFY_FAILED", "文件写入存储后摘要核对失败，请重新上传");
-        }
-        ContentFile resolved = files.createOrGet(candidate);
-        if (!resolved.id().equals(fileId)) {
-            deleteObjectQuietly(objectKey);
-            ensureStored(resolved, temporaryFile);
-            if (!matchesStored(resolved.objectKey(), staged.sha256())) {
-                return StoredOutcome.failed("STORAGE_VERIFY_FAILED", "文件写入存储后摘要核对失败，请重新上传");
-            }
-            return StoredOutcome.stored(resolved, resolved.id());
-        }
-        return StoredOutcome.stored(resolved, null);
     }
 
     /** 用户确认上传任务：按动作创建资产、关联资产、追加版本或跳过；重复提交返回首次结果。 */
@@ -390,6 +200,7 @@ public class UploadApplicationService {
             UUID actorId,
             RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        workspaces.lockQualification(workspaceId);
         UploadJob job = requireVisibleJob(context, jobId, true);
         if (action == null) {
             throw new ApplicationExceptions.BadRequest("确认动作不能为空");
@@ -398,10 +209,12 @@ public class UploadApplicationService {
         if (job.confirmAction() != null
                 && (job.status() == UploadJobStatus.IMPORTED || job.status() == UploadJobStatus.CANCELLED)) {
             if (job.confirmAction() == action) {
-                return detail(job);
+                return detail(context, job);
             }
             throw new ApplicationExceptions.Conflict(ErrorMessages.UPLOAD_CONFIRM_CONFLICT);
         }
+        if (uploadJobs.batchClosed(workspaceId, job.batchId()))
+            throw new ApplicationExceptions.Conflict("批次已经取消，不能继续确认登记");
         // 只有预检通过且仍待确认的任务可以写入资产关联或版本。
         if (job.status() != UploadJobStatus.READY_FOR_CONFIRM) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.UPLOAD_NOT_CONFIRMABLE);
@@ -456,13 +269,14 @@ public class UploadApplicationService {
                 AuditAction.UPLOAD_JOB_CONFIRM,
                 "UploadJob",
                 job.id());
-        return detail(job);
+        return detail(context, job);
     }
 
     /** 取消未确认的上传任务；已取消任务保持幂等，已登记任务拒绝取消。 */
     @Transactional
     public UploadJobDetail cancel(UUID workspaceId, UUID jobId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        workspaces.lockQualification(workspaceId);
         UploadJob job = requireVisibleJob(context, jobId, true);
         job.cancel(OffsetDateTime.now(clock));
         uploadJobs.update(job);
@@ -471,7 +285,7 @@ public class UploadApplicationService {
                 AuditAction.UPLOAD_JOB_CANCEL,
                 "UploadJob",
                 job.id());
-        return detail(job);
+        return detail(context, job);
     }
 
     /** 分页查询当前用户可见的上传批次，按创建时间倒序。 */
@@ -499,7 +313,11 @@ public class UploadApplicationService {
     public UploadBatchCancelResult cancelBatch(UUID workspaceId, UUID batchId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
         UploadBatch batch = requireVisibleBatch(context, batchId);
-        UUID createdByFilter = ContentScope.restrictedActor(context);
+        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId))
+            throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
+        UUID createdByFilter = ContentScope.restrictedWriter(context);
+        uploadJobs.lockBatch(workspaceId, batchId);
+        uploadJobs.closeBatch(workspaceId, batchId);
         // 按固定顺序逐个锁定批次任务，与单项确认、取消和重试串行化，避免重复取消或状态覆盖。
         List<UUID> jobIds = uploadJobs.listByBatch(context.workspaceId(), batchId, createdByFilter).stream()
                 .map(UploadJob::id)
@@ -522,7 +340,7 @@ public class UploadApplicationService {
                 alreadyCancelled++;
                 continue;
             }
-            // 待确认、失败和隔离任务均收敛为已取消，避免批次清理后仍残留可写入口。
+            // 进行中、待确认、失败和隔离任务均收敛为已取消，避免批次清理后仍残留可写入口。
             job.cancel(now);
             uploadJobs.update(job);
             cancelled++;
@@ -568,7 +386,7 @@ public class UploadApplicationService {
                 requested.createdTo());
         List<UploadJobDetail> fetched =
                 uploadJobs.list(context.workspaceId(), normalized, page.offset(), page.fetchSize()).stream()
-                        .map(this::detail)
+                        .map(job -> detail(context, job))
                         .toList();
         return PageResult.fromFetched(fetched, page);
     }
@@ -635,6 +453,7 @@ public class UploadApplicationService {
             UUID actorId,
             RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        workspaces.lockQualification(workspaceId);
         UploadJob original = requireVisibleJob(context, jobId, true);
         if (original.status() != UploadJobStatus.FAILED && original.status() != UploadJobStatus.QUARANTINED) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.UPLOAD_JOB_NOT_RETRYABLE);
@@ -645,10 +464,11 @@ public class UploadApplicationService {
         UploadBatch batch = uploadJobs
                 .findBatch(context.workspaceId(), original.batchId())
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
-        if (ContentScope.restrictedActor(context) != null && !batch.createdBy().equals(actorId)) {
+        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
         }
         OffsetDateTime now = OffsetDateTime.now(clock);
+        if (uploadJobs.batchClosed(workspaceId, batch.id())) throw new ApplicationExceptions.Conflict("已取消的批次不能重试");
         // 使用替换文件自身文件名重新执行完整预检，允许纠正扩展名或内容；来源关系通过 retryOfJobId 保留。
         UploadJob produced = precheckAndStore(context, batch, command, content, actorId, now);
         UploadJob retried = produced.withRetryOf(original.id());
@@ -658,14 +478,14 @@ public class UploadApplicationService {
                 AuditAction.UPLOAD_JOB_RETRY,
                 "UploadJob",
                 retried.id());
-        return detail(retried);
+        return detail(context, retried);
     }
 
     /** 查询单个上传任务详情；受派范围用户只能查看本人上传的任务。 */
     @Transactional(readOnly = true)
     public UploadJobDetail get(UUID workspaceId, UUID jobId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
-        return detail(requireVisibleJob(context, jobId, false));
+        return detail(context, requireVisibleJob(context, jobId, false));
     }
 
     /** 构造预检失败任务，集中传递工作空间与批次上下文。 */
@@ -699,26 +519,36 @@ public class UploadApplicationService {
         UploadBatch batch = uploadJobs
                 .findBatch(context.workspaceId(), batchId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
-        if (ContentScope.restrictedActor(context) != null && !batch.createdBy().equals(actorId)) {
+        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
         }
+        uploadJobs.lockBatch(context.workspaceId(), batch.id());
+        if (uploadJobs.batchClosed(context.workspaceId(), batch.id()))
+            throw new ApplicationExceptions.Conflict("已取消的批次不能继续上传");
         return batch;
     }
 
     /** 查询任务并校验当前用户可见范围；加锁版本用于确认和取消的串行化。 */
     private UploadJob requireVisibleJob(WorkspaceContext context, UUID jobId, boolean lock) {
+        if (lock) {
+            var snapshot = uploadJobs
+                    .findById(context.workspaceId(), jobId)
+                    .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_JOB_NOT_FOUND));
+            uploadJobs.lockBatch(context.workspaceId(), snapshot.batchId());
+        }
         UploadJob job = (lock
                         ? uploadJobs.lockById(context.workspaceId(), jobId)
                         : uploadJobs.findById(context.workspaceId(), jobId))
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_JOB_NOT_FOUND));
-        if (ContentScope.restrictedActor(context) != null && !job.createdBy().equals(context.actorId())) {
+        if ((lock ? ContentScope.restrictedWriter(context) : ContentScope.restrictedActor(context)) != null
+                && !job.createdBy().equals(context.actorId())) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_JOB_NOT_FOUND);
         }
         return job;
     }
 
     /** 组装任务详情：补充关联文件安全状态和重复候选资产摘要。 */
-    private UploadJobDetail detail(UploadJob job) {
+    private UploadJobDetail detail(WorkspaceContext context, UploadJob job) {
         String securityStatus = null;
         if (job.fileObjectId() != null) {
             securityStatus = files.findById(job.workspaceId(), job.fileObjectId())
@@ -727,136 +557,8 @@ public class UploadApplicationService {
         }
         List<DuplicateAsset> duplicates = job.duplicateFileId() == null
                 ? List.of()
-                : uploadJobs.findLinkedAssets(job.workspaceId(), job.duplicateFileId());
+                : uploadJobs.findLinkedAssets(
+                        job.workspaceId(), job.duplicateFileId(), ContentScope.restrictedActor(context));
         return new UploadJobDetail(job, securityStatus, duplicates);
-    }
-
-    /** 规范化客户端声明 MIME，空白时返回空字符串。 */
-    private String normalizeDeclaredMime(String contentType) {
-        if (contentType == null || contentType.isBlank()) {
-            return "";
-        }
-        return ContentFile.normalizeMimeType(contentType);
-    }
-
-    /** 提取规范化文件名后的扩展名，不含点号并转为小写。 */
-    private String extensionOf(String originalName) {
-        int dot = originalName.lastIndexOf('.');
-        if (dot < 0 || dot == originalName.length() - 1) {
-            return "";
-        }
-        return originalName.substring(dot + 1).toLowerCase(Locale.ROOT);
-    }
-
-    /** 返回策略白名单与预检器实际支持扩展名的交集文案。 */
-    private String effectiveAllowedExtensionText() {
-        return uploadPolicy.allowedExtensions().stream()
-                .filter(prechecker::supports)
-                .sorted()
-                .collect(Collectors.joining("、"));
-    }
-
-    /** 若已有文件对象但存储内容缺失，使用本次同摘要内容补写。 */
-    private void ensureStored(ContentFile file, Path temporaryFile) throws IOException {
-        if (!storage.exists(file.objectKey())) {
-            storage.put(file.objectKey(), temporaryFile);
-        }
-    }
-
-    /** 读取存储对象重新计算摘要并与预期比对，保障写入后可读且内容一致。 */
-    private boolean matchesStored(String objectKey, String expectedSha256) {
-        try (InputStream stored = storage.open(objectKey)) {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] buffer = new byte[COPY_BUFFER_SIZE];
-            int read;
-            while ((read = stored.read(buffer)) != -1) {
-                digest.update(buffer, 0, read);
-            }
-            return HexFormat.of().formatHex(digest.digest()).equals(expectedSha256);
-        } catch (IOException | NoSuchAlgorithmException exception) {
-            return false;
-        }
-    }
-
-    /** 为候选文件生成不可预测且带租户前缀的对象键。 */
-    private String objectKey(UUID workspaceId, UUID fileId) {
-        return "workspaces/" + workspaceId + "/objects/" + fileId + ".bin";
-    }
-
-    /** 事务回滚时移除本次唯一写入的候选对象。 */
-    private void registerRollbackCleanup(String objectKey) {
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            return;
-        }
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            /** 仅在事务未成功提交时删除候选对象。 */
-            @Override
-            public void afterCompletion(int status) {
-                if (status != STATUS_COMMITTED) {
-                    deleteObjectQuietly(objectKey);
-                }
-            }
-        });
-    }
-
-    /** 删除对象失败不覆盖原始业务异常。 */
-    private void deleteObjectQuietly(String objectKey) {
-        try {
-            storage.delete(objectKey);
-        } catch (IOException ignored) {
-            // 清理失败保留原始业务结果，孤立对象可由后续巡检处理。
-        }
-    }
-
-    /** 删除本地临时文件失败不影响响应。 */
-    private void deleteQuietly(Path path) {
-        if (path == null) {
-            return;
-        }
-        try {
-            Files.deleteIfExists(path);
-        } catch (IOException ignored) {
-            // 临时目录由运行时管理，忽略清理失败。
-        }
-    }
-
-    /** 将字节数格式化为便于阅读的容量提示。 */
-    private String formatBytes(long bytes) {
-        long kibibyte = 1024L;
-        long mebibyte = kibibyte * 1024L;
-        long gibibyte = mebibyte * 1024L;
-        if (bytes >= gibibyte && bytes % gibibyte == 0) {
-            return (bytes / gibibyte) + " GB";
-        }
-        if (bytes >= mebibyte && bytes % mebibyte == 0) {
-            return (bytes / mebibyte) + " MB";
-        }
-        return bytes + " 字节";
-    }
-
-    private record StagedFile(long sizeBytes, String sha256) {}
-
-    private record StageOutcome(StagedFile staged, String failureCode, String failureReason) {
-        /** 构造暂存成功结果。 */
-        static StageOutcome staged(StagedFile staged) {
-            return new StageOutcome(staged, null, null);
-        }
-
-        /** 构造暂存失败结果。 */
-        static StageOutcome failed(String failureCode, String failureReason) {
-            return new StageOutcome(null, failureCode, failureReason);
-        }
-    }
-
-    private record StoredOutcome(ContentFile file, UUID duplicateFileId, String failureCode, String failureReason) {
-        /** 构造存储与摘要核对成功结果。 */
-        static StoredOutcome stored(ContentFile file, UUID duplicateFileId) {
-            return new StoredOutcome(file, duplicateFileId, null, null);
-        }
-
-        /** 构造存储摘要核对失败结果。 */
-        static StoredOutcome failed(String failureCode, String failureReason) {
-            return new StoredOutcome(null, null, failureCode, failureReason);
-        }
     }
 }

@@ -18,11 +18,42 @@ import org.springframework.stereotype.Repository;
 public class PlanningRepositoryImpl implements PlanningRepository {
     private final PlanningMapper mapper;
     private final ObjectMapper json;
+    private final com.contentaiops.platform.infrastructure.mapper.PlanningHistoryMapper history;
 
     /** 创建计划仓储并注入 Mapper 与 ObjectMapper，禁用日期时间戳序列化。 */
-    public PlanningRepositoryImpl(PlanningMapper mapper, ObjectMapper json) {
+    public PlanningRepositoryImpl(
+            PlanningMapper mapper,
+            ObjectMapper json,
+            com.contentaiops.platform.infrastructure.mapper.PlanningHistoryMapper history) {
         this.mapper = mapper;
+        this.history = history;
         this.json = json.copy().disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    }
+
+    /** 查询当前输入水位。 */
+    @Override
+    public long inputEpoch(UUID workspaceId) {
+        return history.epoch(workspaceId);
+    }
+    /** 登记不可变的需求基线。 */
+    @Override
+    public void registerDeadlines(UUID workspaceId, UUID planId, boolean afterBaseline) {
+        history.register(workspaceId, planId, afterBaseline);
+    }
+    /** 完成到期项留档。 */
+    @Override
+    public void freezeDeadlines(UUID workspaceId, UUID planId) {
+        history.freeze(workspaceId, planId, CoverageCalculator.RULES_VERSION);
+    }
+    /** 读取需求履约证据。 */
+    @Override
+    public List<DeadlineSnapshot> deadlines(UUID workspaceId, UUID planId) {
+        return history.deadlines(workspaceId, planId);
+    }
+    /** 跨空间调度只返回工作空间与计划身份，后续按空间加锁处理。 */
+    @Override
+    public List<PreparationPlan> dueDeadlinePlans() {
+        return mapper.dueDeadlineRows().stream().map(this::plan).toList();
     }
 
     /** 锁定计划行，计划不存在时抛出未找到异常。 */

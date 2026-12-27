@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { Member, MemberAudienceUpdate, MemberUpdate, WorkspaceRole } from '../types/api'
+import type { Member, MemberAudienceUpdate, MemberUpdate, WorkspaceRole, WorkspacePermission } from '../types/api'
 
 const props = defineProps<{ members: Member[]; denied: boolean; busy: boolean }>()
 const emit = defineEmits<{
@@ -24,6 +24,7 @@ const editing = ref<Member | null>(null)
 const editRoles = ref<WorkspaceRole[]>([])
 const editStatus = ref<Member['status']>('ACTIVE')
 const editAudiences = ref('')
+const editDenials = ref('')
 const selectedImpacts = computed(() => roleOptions.filter((role) => editRoles.value.includes(role.value)))
 
 function edit(member: Member) {
@@ -31,6 +32,7 @@ function edit(member: Member) {
   editRoles.value = [...member.roles]
   editStatus.value = member.status
   editAudiences.value = member.audienceGroups.join(', ')
+  editDenials.value = (member.deniedPermissions ?? []).join(', ')
 }
 
 watch(() => props.members, (members) => {
@@ -45,6 +47,7 @@ function add() {
 function save() {
   if (!editing.value || !editRoles.value.length) return
   emit('updateMember', editing.value.userId, {
+    deniedPermissions: editDenials.value.split(',').map(value => value.trim()).filter(Boolean) as WorkspacePermission[],
     roles: [...editRoles.value], status: editStatus.value, lockVersion: editing.value.lockVersion,
   })
 }
@@ -104,6 +107,10 @@ function saveAudiences() {
             </label>
           </div>
         </fieldset>
+        <label>明确禁止的操作权限
+          <input v-model="editDenials" :disabled="props.busy" placeholder="例如 FILE_READ, EXPORT_DATA" />
+        </label>
+        <p class="muted">填写权限代码并以逗号分隔。拒绝优先于全部角色授权，清空后恢复角色原有权限。禁止移除最后一名有效管理员的管理能力。</p>
         <label>成员状态<select v-model="editStatus" :disabled="props.busy"><option value="ACTIVE">有效</option><option value="DISABLED">停用</option></select></label>
         <label>
           内容受众组

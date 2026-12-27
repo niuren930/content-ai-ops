@@ -106,9 +106,40 @@ class AssetFileApplicationServiceTest {
             0L);
 
     @BeforeEach
-    void createService() {
+    void createService() throws Exception {
+        org.mockito.Mockito.lenient()
+                .when(storage.open(anyString()))
+                .thenAnswer(invocation -> new ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8)));
         service = new AssetFileApplicationService(
-                files, assetFiles, outbox, assets, storage, access, audit, new FileUploadPolicy(1024), CLOCK);
+                files,
+                assetFiles,
+                outbox,
+                assets,
+                storage,
+                access,
+                audit,
+                CLOCK,
+                new com.contentaiops.platform.application.file.FileIntakeService(
+                        files,
+                        storage,
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository.class),
+                        new com.contentaiops.platform.application.file.WorkspaceUploadPolicyService(
+                                org.mockito.Mockito.mock(
+                                        com.contentaiops.platform.application.port.out.file
+                                                .WorkspaceUploadPolicyRepository.class),
+                                org.mockito.Mockito.mock(
+                                        com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository
+                                                .class),
+                                access,
+                                audit,
+                                new FileUploadPolicy(1024),
+                                new com.contentaiops.platform.application.file.UploadPolicy(
+                                        java.util.Set.of("txt"), 4096),
+                                new com.contentaiops.platform.application.file.UploadPrechecker()),
+                        new com.contentaiops.platform.application.file.UploadPrechecker(),
+                        outbox,
+                        CLOCK));
     }
 
     @Test

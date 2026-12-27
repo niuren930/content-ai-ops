@@ -104,7 +104,7 @@ class PlanningApplicationServiceTest {
         verify(planning).createRun(run.capture(), lines.capture());
         assertEquals(2, run.getValue().runNumber());
         assertEquals(plan.revisionNo(), run.getValue().planRevisionNo());
-        assertEquals("CORE-COVERAGE-2", run.getValue().rulesVersion());
+        assertEquals("CORE-COVERAGE-3", run.getValue().rulesVersion());
         assertEquals("READY", run.getValue().channelReadinessStatus());
         assertEquals(1, run.getValue().summary().missingQuantity());
         assertEquals(1, lines.getValue().get(0).missingQuantity());

@@ -60,6 +60,12 @@ public interface WorkspaceRepository {
     WorkspaceMembership updateMember(
             UUID workspaceId, UUID userId, Set<WorkspaceRole> roles, MembershipStatus status, long expectedVersion);
 
+    /** 在调用方成员配置事务内替换显式拒绝集合；配置版本由同一事务的 updateMember 递增。 */
+    void replaceDeniedPermissions(
+            UUID workspaceId,
+            UUID userId,
+            Set<com.contentaiops.platform.domain.workspace.WorkspacePermission> permissions);
+
     /** 原子替换成员显式受众组并递增成员配置版本。 */
     WorkspaceMembership updateAudiences(UUID workspaceId, UUID userId, Set<String> audiences, long expectedVersion);
 

@@ -94,6 +94,102 @@ public final class UploadJob {
         this.retryOfJobId = retryOfJobId;
     }
 
+    /** 创建可在网络传输前持久化的队列项，实际字节与摘要在服务端完成暂存后填写。 */
+    public static UploadJob queued(
+            UUID workspaceId, UUID batchId, String name, String mime, UUID actorId, OffsetDateTime now, UUID retryOf) {
+        return new UploadJob(
+                UUID.randomUUID(),
+                workspaceId,
+                batchId,
+                retryOf == null ? UploadJobStatus.QUEUED : UploadJobStatus.RETRYING,
+                name,
+                0,
+                mime,
+                "",
+                "",
+                null,
+                null,
+                null,
+                "",
+                "",
+                null,
+                null,
+                null,
+                actorId,
+                now,
+                now,
+                0,
+                retryOf);
+    }
+    /** 仅允许正常阶段按顺序推进，取消或终态不允许迟到请求复活。 */
+    public void advance(UploadJobStatus next, OffsetDateTime now) {
+        boolean allowed = (next == UploadJobStatus.UPLOADING
+                        && (status == UploadJobStatus.QUEUED || status == UploadJobStatus.RETRYING))
+                || (next == UploadJobStatus.UPLOADED && status == UploadJobStatus.UPLOADING)
+                || (next == UploadJobStatus.CHECKING && status == UploadJobStatus.UPLOADED);
+        if (!allowed) throw new UploadJobStateException("上传阶段已变化，请刷新队列");
+        status = next;
+        updatedAt = now;
+    }
+    /** 将预检结果写回原任务身份，锁版本来自当前加载值；禁止取消后迟到入库。 */
+    public UploadJob completeWith(UploadJob outcome, OffsetDateTime now) {
+        if (status != UploadJobStatus.CHECKING
+                && status != UploadJobStatus.UPLOADING
+                && status != UploadJobStatus.UPLOADED
+                && !(outcome.status == UploadJobStatus.FAILED
+                        && (status == UploadJobStatus.QUEUED || status == UploadJobStatus.RETRYING)))
+            throw new UploadJobStateException("上传任务已结束，不能写回文件");
+        return new UploadJob(
+                id,
+                workspaceId,
+                batchId,
+                outcome.status,
+                originalName,
+                outcome.sizeBytes,
+                declaredMimeType,
+                outcome.detectedMimeType,
+                outcome.mimeType,
+                outcome.sha256,
+                outcome.fileObjectId,
+                outcome.duplicateFileId,
+                outcome.failureCode,
+                outcome.failureReason,
+                null,
+                null,
+                null,
+                createdBy,
+                createdAt,
+                now,
+                lockVersion,
+                retryOfJobId);
+    }
+
+    /** 幂等队列使用调用方规范化后的稳定任务身份。 */
+    public UploadJob withIdentity(UUID jobId) {
+        return new UploadJob(
+                jobId,
+                workspaceId,
+                batchId,
+                status,
+                originalName,
+                sizeBytes,
+                declaredMimeType,
+                detectedMimeType,
+                mimeType,
+                sha256,
+                fileObjectId,
+                duplicateFileId,
+                failureCode,
+                failureReason,
+                confirmAction,
+                resultAssetId,
+                resultVersionId,
+                createdBy,
+                createdAt,
+                updatedAt,
+                lockVersion,
+                retryOfJobId);
+    }
     /** 创建预检通过、等待用户确认的上传任务。 */
     public static UploadJob ready(
             UUID workspaceId,

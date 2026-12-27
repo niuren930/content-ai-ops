@@ -1,3 +1,4 @@
+import type { WorkspaceUploadPolicy, UploadTransferOptions } from '../types/api'
 import type {
   Asset,
   AssetFile,
@@ -590,7 +591,8 @@ export class PlatformApi {
   }
 
   /** 上传单个文件并返回带服务端预检结果的上传任务。 */
-  uploadJob(workspaceId: string, file: File, batchId = '') {
+  uploadJob(workspaceId: string, file: File, batchId = '', options?: UploadTransferOptions) {
+    if (options) return this.managedUpload(workspaceId, file, batchId, options)
     const form = new FormData()
     form.append('file', file)
     const query = batchId ? `?batchId=${encodeURIComponent(batchId)}` : ''
@@ -598,6 +600,45 @@ export class PlatformApi {
       method: 'POST',
       body: form,
     })
+  }
+
+  /** 上传前可见的实际空间限制。 */
+  uploadPolicy(workspaceId: string) {
+    return this.client.request<WorkspaceUploadPolicy>(`/workspaces/${workspaceId}/upload-policy`)
+  }
+
+  /** 管理员替换完整限制，使用读取到的版本防止并发覆盖。 */
+  updateUploadPolicy(workspaceId: string, policy: WorkspaceUploadPolicy) {
+    return this.client.request<WorkspaceUploadPolicy>(`/workspaces/${workspaceId}/upload-policy`, { method: 'PUT', body: JSON.stringify(policy) })
+  }
+
+  /** 先登记任务，再开始网络传输；失败与取消仍可按稳定任务身份查询。 */
+  private async managedUpload(workspaceId: string, file: File, batchId: string, options: UploadTransferOptions): Promise<UploadJob> {
+    const job = await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/prepare`, {
+      method: 'POST', signal: options.signal,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: JSON.stringify({ batchId, originalName: file.name, declaredMimeType: file.type, declaredSizeBytes: file.size, retryOfJobId: options.retryOfJobId }),
+    })
+    options.onPrepared?.(job)
+    if (job.status === 'FAILED' || job.status === 'QUARANTINED') return job
+    if (options.signal?.aborted) {
+      await this.cancelUploadJob(workspaceId, job.id)
+      throw new DOMException('上传已取消', 'AbortError')
+    }
+    try {
+    await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/start`, { method: 'POST', signal: options.signal })
+    const form = new FormData()
+    form.append('file', file)
+    return await this.client.upload<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/content`, form, options)
+    } catch (error) {
+      try {
+        const updated = await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/${options.signal?.aborted ? 'cancel' : 'interrupt'}`, { method: 'POST' })
+        options.onStatus?.(updated)
+        // 服务端可能已提交，只有响应丢失；以已核实的成功结果结束当前尝试。
+        if (!options.signal?.aborted && ['READY_FOR_CONFIRM', 'IMPORTED'].includes(updated.status)) return updated
+      } catch { /* 原始网络或权限错误保留；无法报告时由后台超时恢复。 */ }
+      throw error
+    }
   }
 
   /** 分页查询上传任务，支持上传人、状态、批次、类型、失败原因与创建时间范围组合筛选。 */
@@ -652,7 +693,8 @@ export class PlatformApi {
   }
 
   /** 单项重试失败或隔离的上传任务：用替换文件重新预检并返回新任务。 */
-  retryUploadJob(workspaceId: string, jobId: string, file: File) {
+  retryUploadJob(workspaceId: string, jobId: string, file: File, options?: UploadTransferOptions & { batchId: string }) {
+    if (options) return this.managedUpload(workspaceId, file, options.batchId, { ...options, retryOfJobId: jobId })
     const form = new FormData()
     form.append('file', file)
     return this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${jobId}/retry`, {

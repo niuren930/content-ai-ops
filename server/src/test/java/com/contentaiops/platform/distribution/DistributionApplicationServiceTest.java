@@ -86,6 +86,9 @@ class DistributionApplicationServiceTest {
     @Mock
     AuditService audit;
 
+    @Mock
+    com.contentaiops.platform.application.port.out.planning.PlanningCandidateRepository candidates;
+
     ReleaseApplicationService releases;
     ClaimApplicationService claims;
     ReleaseInvalidationService invalidations;
@@ -97,7 +100,7 @@ class DistributionApplicationServiceTest {
         Clock clock = Clock.fixed(NOW.toInstant(), ZoneOffset.UTC);
         ReleaseLookup lookup = new ReleaseLookup(distribution);
         ReleaseEligibility eligibility = new ReleaseEligibility(assets, versions, files);
-        queries = new ReleaseQueryService(distribution, lookup, eligibility, access, clock);
+        queries = new ReleaseQueryService(distribution, lookup, eligibility, access, clock, planning, candidates);
         releases = new ReleaseApplicationService(
                 distribution, planning, workspaces, versions, lookup, eligibility, queries, access, audit, clock);
         invalidations = new ReleaseInvalidationService(distribution, workspaces, lookup, queries, access, audit, clock);
@@ -365,6 +368,98 @@ class DistributionApplicationServiceTest {
                 () -> claims.downloadClaimFile(WORKSPACE, claim.id(), UUID.randomUUID(), ACTOR, REQUEST));
         verifyNoInteractions(storage, versions, files);
         verify(distribution, never()).appendClaimEvent(any());
+    }
+
+    /** 已领取也必须在取用时复核受众与窗口，失败不得产生使用事件或打开文件。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void existingClaimCannotBypassAudienceOrWindow(boolean audienceRevoked) {
+        var release = openRelease();
+        var original = revision(release, "consultants");
+        var revision = audienceRevoked
+                ? original
+                : new ReleaseRevision(
+                        original.id(),
+                        WORKSPACE,
+                        release.id(),
+                        original.revisionNo(),
+                        original.title(),
+                        original.purpose(),
+                        original.audience(),
+                        original.channel(),
+                        original.region(),
+                        original.timezone(),
+                        original.useFrom(),
+                        original.useUntil(),
+                        NOW.minusDays(2),
+                        NOW,
+                        original.note(),
+                        ACTOR,
+                        NOW.minusDays(3));
+        var claim = Claim.create(
+                WORKSPACE,
+                release.id(),
+                revision.id(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "consultants",
+                ACTOR,
+                UUID.randomUUID(),
+                NOW.minusDays(1));
+        when(access.require(WORKSPACE, ACTOR, WorkspacePermission.CLAIM_USE, REQUEST))
+                .thenReturn(context(
+                        Set.of(WorkspaceRole.CONSUMER, WorkspaceRole.VIEWER),
+                        audienceRevoked ? Set.of() : Set.of("consultants")));
+        when(distribution.findClaim(WORKSPACE, claim.id())).thenReturn(java.util.Optional.of(claim));
+        when(distribution.findRelease(WORKSPACE, release.id())).thenReturn(java.util.Optional.of(release));
+        when(distribution.findRevision(WORKSPACE, release.id(), release.currentRevisionNo()))
+                .thenReturn(java.util.Optional.of(revision));
+        assertThrows(
+                ApplicationExceptions.Forbidden.class,
+                () -> claims.downloadClaimFile(WORKSPACE, claim.id(), UUID.randomUUID(), ACTOR, REQUEST));
+        assertThrows(
+                ApplicationExceptions.Forbidden.class, () -> claims.recordView(WORKSPACE, claim.id(), ACTOR, REQUEST));
+        assertThrows(
+                ApplicationExceptions.Forbidden.class,
+                () -> claims.confirmUse(WORKSPACE, claim.id(), "已使用", ACTOR, REQUEST));
+        verifyNoInteractions(storage);
+        verify(distribution, never()).appendClaimEvent(any());
+    }
+
+    /** 每项回执齐全仍须满足整包必需数量，零内容也不能开放。 */
+    @Test
+    void openingRejectsMissingRequiredPackage() {
+        var release =
+                Release.create(WORKSPACE, PLAN, UUID.randomUUID(), ACTOR, NOW).lock(ACTOR, NOW);
+        var revision = revision(release, "consultants");
+        var plan = plan();
+        var req =
+                com.contentaiops.platform.domain.planning.PlanRequirement.create(WORKSPACE, PLAN, "guide", ACTOR, NOW);
+        var snapshot = new com.contentaiops.platform.domain.planning.RequirementSnapshot(
+                req,
+                com.contentaiops.platform.domain.planning.RequirementRevision.create(
+                        WORKSPACE,
+                        req.id(),
+                        1,
+                        "指南",
+                        "guide",
+                        2,
+                        true,
+                        NOW.plusHours(1),
+                        List.of("CONTENT_CORRECT"),
+                        "首次",
+                        ACTOR,
+                        NOW));
+        when(distribution.findRelease(WORKSPACE, release.id())).thenReturn(java.util.Optional.of(release));
+        when(distribution.findRevision(WORKSPACE, release.id(), release.currentRevisionNo()))
+                .thenReturn(java.util.Optional.of(revision));
+        when(planning.findPlan(WORKSPACE, PLAN)).thenReturn(java.util.Optional.of(plan));
+        when(planning.listSnapshots(WORKSPACE, plan.id(), false)).thenReturn(List.of(snapshot));
+        var failure = assertThrows(
+                ApplicationExceptions.Conflict.class,
+                () -> releases.open(WORKSPACE, release.id(), release.lockVersion(), ACTOR, REQUEST));
+        assertTrue(failure.getMessage().contains("缺少 2 份"));
+        verify(distribution, never()).updateRelease(any());
     }
 
     private WorkspaceContext context(Set<WorkspaceRole> roles, Set<String> audiences) {

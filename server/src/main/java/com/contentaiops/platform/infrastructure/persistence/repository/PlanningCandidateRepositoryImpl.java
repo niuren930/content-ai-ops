@@ -27,8 +27,19 @@ public class PlanningCandidateRepositoryImpl implements PlanningCandidateReposit
     /** 查询覆盖候选资产版本，过滤缺少版本或内容的记录，并反序列化版本内容供覆盖计算使用。 */
     @Override
     public List<CoverageCandidate> list(UUID workspaceId) {
-        // 过滤缺少可用版本或内容快照的资产后映射为领域候选对象
-        return mapper.list(workspaceId).stream()
+        return convert(mapper.list(workspaceId));
+    }
+
+    /** 查询清单锁定的具体版本，空集合不访问数据库。 */
+    @Override
+    public List<CoverageCandidate> forVersions(UUID workspaceId, java.util.Set<UUID> versionIds) {
+        return versionIds.isEmpty() ? List.of() : convert(mapper.forVersions(workspaceId, versionIds));
+    }
+
+    /** 持久化投影统一转为纯领域候选。 */
+    private List<CoverageCandidate> convert(
+            List<com.contentaiops.platform.infrastructure.persistence.entity.PlanningCandidateRow> rows) {
+        return rows.stream()
                 .filter(row -> row.versionId != null && row.content != null)
                 .map(row -> new CoverageCandidate(
                         row.assetId,

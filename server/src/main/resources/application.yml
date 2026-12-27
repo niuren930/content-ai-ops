@@ -42,16 +42,16 @@ content-ai-ops:
     max-file-size: ${CONTENT_AI_OPS_MAX_FILE_SIZE:25MB}
   # 独立上传任务策略：上传与资产登记解耦，先预检再确认。
   upload:
-    # 允许上传的扩展名白名单，逗号分隔且不含点号；默认覆盖常见文档、表格、演示、文本、图片和音视频，超出白名单的任务进入 FAILED。
+    # 部署允许类型上限，通过 CONTENT_AI_OPS_UPLOAD_ALLOWED_EXTENSIONS 覆盖，默认覆盖常见文档、文本、图片和媒体；逗号分隔且不含点号，空间管理员只能在支持的类型内收紧白名单。
     allowed-extensions: ${CONTENT_AI_OPS_UPLOAD_ALLOWED_EXTENSIONS:pdf,docx,xlsx,pptx,txt,md,csv,png,jpg,jpeg,mp4,mp3}
-    # 单个工作空间已存文件总大小配额，支持 MB/GB 单位，默认 10GB；超限任务进入 FAILED 并返回限制值。
+    # 空间存储配额默认值及部署上限，通过 CONTENT_AI_OPS_UPLOAD_WORKSPACE_QUOTA 覆盖，支持 MB/GB，默认 10GB，必须为正数；空间配置不能超过此值，去重文件不重复计量。
     workspace-quota: ${CONTENT_AI_OPS_UPLOAD_WORKSPACE_QUOTA:10GB}
   # CSV 批量导入策略：仅接受 UTF-8 CSV，file_key 只匹配指定上传批次内的文件。
   import:
     # 单次导入允许的最大数据行数（不含表头与空白行），超过时拒绝整份 CSV，取值范围为正整数，默认 1000。
     max-rows: ${CONTENT_AI_OPS_IMPORT_MAX_ROWS:1000}
   processing:
-    # 是否启动进程内 Outbox 中继和文件处理调度器，默认 true；关闭后任务保留待处理。
+    # 是否启动 Outbox、文件扫描、截止留档与上传超时恢复调度器，通过 CONTENT_AI_OPS_PROCESSING_ENABLED 覆盖，默认 true；false 时保留任务供手动处理。
     scheduling-enabled: ${CONTENT_AI_OPS_PROCESSING_ENABLED:true}
     # 调度轮询间隔，单位毫秒，默认 1000。
     poll-interval-ms: ${CONTENT_AI_OPS_PROCESSING_POLL_INTERVAL_MS:1000}

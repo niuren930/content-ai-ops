@@ -105,6 +105,17 @@ class WorkOrderApplicationServiceTest {
         when(planning.findGap(WORKSPACE, GAP)).thenReturn(Optional.of(gap));
         when(planning.lockGap(WORKSPACE, GAP)).thenReturn(Optional.of(gap));
         when(planning.findPlan(WORKSPACE, PLAN)).thenReturn(Optional.of(plan));
+        when(planning.findRun(WORKSPACE, PLAN, gap.latestRunId()))
+                .thenReturn(Optional.of(CoverageRun.completed(
+                        WORKSPACE,
+                        plan,
+                        1,
+                        "CORE-COVERAGE-3",
+                        NOW,
+                        Map.of("inputEpoch", 0L),
+                        CoverageSummary.empty("NO_REQUIRED_ITEMS"),
+                        UUID.randomUUID(),
+                        OPERATOR)));
         when(planning.findCurrentSnapshot(WORKSPACE, PLAN, REQUIREMENT)).thenReturn(Optional.of(requirement));
         when(workspaces.findMembership(WORKSPACE, REVIEWER))
                 .thenReturn(Optional.of(membership(REVIEWER, "reviewer", WorkspaceRole.REVIEWER)));
@@ -158,6 +169,49 @@ class WorkOrderApplicationServiceTest {
         ArgumentCaptor<Gap> updated = ArgumentCaptor.forClass(Gap.class);
         verify(planning, times(1)).updateGap(updated.capture());
         assertEquals(1, updated.getValue().reservedQuantity());
+    }
+
+    /** 输入已变时不能直接调用服务端继续占用旧缺口。 */
+    @Test
+    void staleCoverageCannotReserveAnotherWorkOrder() {
+        context(OPERATOR, WorkspaceRole.OPERATOR, WorkspacePermission.WORK_ORDER_CREATE);
+        var plan = activePlan();
+        var gap = gap(2);
+        when(planning.findGap(WORKSPACE, GAP)).thenReturn(Optional.of(gap));
+        when(planning.findPlan(WORKSPACE, PLAN)).thenReturn(Optional.of(plan));
+        when(planning.findRun(WORKSPACE, PLAN, gap.latestRunId()))
+                .thenReturn(Optional.of(CoverageRun.completed(
+                        WORKSPACE,
+                        plan,
+                        1,
+                        CoverageCalculator.RULES_VERSION,
+                        NOW,
+                        Map.of("inputEpoch", 0),
+                        CoverageSummary.empty("NO_REQUIRED_ITEMS"),
+                        UUID.randomUUID(),
+                        OPERATOR)));
+        when(planning.inputEpoch(WORKSPACE)).thenReturn(1L);
+        var failure = assertThrows(
+                ApplicationExceptions.Conflict.class,
+                () -> service.create(
+                        WORKSPACE,
+                        GAP,
+                        REVISION,
+                        WorkOrderPath.CREATE,
+                        "补充资料",
+                        "PDF",
+                        1,
+                        null,
+                        REVIEWER,
+                        NOW.plusDays(2),
+                        null,
+                        UUID.randomUUID(),
+                        OPERATOR,
+                        request));
+        assertTrue(failure.getMessage().contains("过时"));
+        verify(planning, never()).updateGap(any());
+        verify(orders, never()).create(any());
+        verifyNoInteractions(assets);
     }
 
     @Test

@@ -41,6 +41,7 @@ const draftAsset: Asset = {
 
 function api(overrides: Partial<Record<keyof PlatformApi, unknown>>) {
   return {
+    uploadPolicy: vi.fn(async () => ({ allowedExtensions: ['txt','pdf','png'], maxFileSizeBytes: 26214400, workspaceQuotaBytes: 10737418240, lockVersion: 0 })),
     listUploadJobs: vi.fn(async () => page([])),
     createUploadBatch: vi.fn(async () => ({ id: 'batch-1', createdBy: 'user-1', createdAt: '2026-01-01T00:00:00Z' })),
     uploadJob: vi.fn(),
@@ -82,7 +83,7 @@ describe('UploadsPanel', () => {
     }
     const confirmUploadJob = vi.fn(async () => imported)
     const client = api({
-      listUploadJobs: vi.fn(async () => page([readyJob])),
+    listUploadJobs: vi.fn(async () => page([readyJob])),
       confirmUploadJob,
     })
     const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
@@ -115,7 +116,7 @@ describe('UploadsPanel', () => {
     const cancelled: UploadJob = { ...failed, status: 'CANCELLED' }
     const cancelUploadJob = vi.fn(async () => cancelled)
     const client = api({
-      listUploadJobs: vi.fn(async () => page([failed])),
+    listUploadJobs: vi.fn(async () => page([failed])),
       cancelUploadJob,
     })
     const wrapper = mountPanel(client, ['FILE_WRITE'])
@@ -138,7 +139,7 @@ describe('UploadsPanel', () => {
     }
     const confirmUploadJob = vi.fn(async () => linked)
     const client = api({
-      listUploadJobs: vi.fn(async () => page([readyJob])),
+    listUploadJobs: vi.fn(async () => page([readyJob])),
       confirmUploadJob,
     })
     const wrapper = mountPanel(client, ['FILE_WRITE'])
@@ -162,7 +163,7 @@ describe('UploadsPanel', () => {
       .mockImplementationOnce(() => new Promise<UploadJob>((resolve) => { resolveFirst = resolve }))
       .mockResolvedValue({ ...readyJob, id: 'job-second' })
     const client = api({
-      listUploadJobs: vi.fn(async () => page([])),
+    listUploadJobs: vi.fn(async () => page([])),
       uploadJob,
     })
     const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
@@ -183,7 +184,7 @@ describe('UploadsPanel', () => {
     const refreshed: UploadJob = { ...readyJob, fileSecurityStatus: 'CLEAN' }
     const getUploadJob = vi.fn(async () => refreshed)
     const client = api({
-      listUploadJobs: vi.fn(async () => page([{ ...readyJob, fileSecurityStatus: 'NOT_SCANNED' }])),
+    listUploadJobs: vi.fn(async () => page([{ ...readyJob, fileSecurityStatus: 'NOT_SCANNED' }])),
       getUploadJob,
     })
     const wrapper = mountPanel(client, ['FILE_WRITE'])
@@ -202,7 +203,7 @@ describe('UploadsPanel', () => {
       .mockResolvedValueOnce(uploaded)
       .mockRejectedValueOnce(new Error('网络中断'))
     const client = api({
-      listUploadJobs: vi.fn(async () => page([])),
+    listUploadJobs: vi.fn(async () => page([])),
       uploadJob,
     })
     const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
@@ -216,8 +217,8 @@ describe('UploadsPanel', () => {
     await flushPromises()
 
     expect(client.createUploadBatch).toHaveBeenCalledWith('workspace-1')
-    expect(uploadJob).toHaveBeenNthCalledWith(1, 'workspace-1', files[0], 'batch-1')
-    expect(uploadJob).toHaveBeenNthCalledWith(2, 'workspace-1', files[1], 'batch-1')
+    expect(uploadJob).toHaveBeenNthCalledWith(1, 'workspace-1', files[0], 'batch-1', expect.objectContaining({ onProgress: expect.any(Function), onPrepared: expect.any(Function) }))
+    expect(uploadJob).toHaveBeenNthCalledWith(2, 'workspace-1', files[1], 'batch-1', expect.any(Object))
     expect(wrapper.text()).toContain('first.txt')
     expect(wrapper.text()).toContain('1 个待确认')
     expect(wrapper.text()).toContain('second.txt')
@@ -318,7 +319,7 @@ describe('UploadsPanel', () => {
     await wrapper.findAll('button').find((button) => button.text() === '重试失败项')!.trigger('click')
     await flushPromises()
 
-    expect(retryUploadJob).toHaveBeenCalledWith('workspace-1', 'job-2', replacement)
+    expect(retryUploadJob).toHaveBeenCalledWith('workspace-1', 'job-2', replacement, expect.objectContaining({ batchId: 'batch-1' }))
     expect(wrapper.text()).toContain('重试预检通过')
     expect(wrapper.text()).toContain('重试自 job-2')
   })
@@ -429,6 +430,162 @@ describe('UploadsPanel', () => {
     })
     expect(wrapper.text()).toContain('已创建草稿资产与草稿版本，待补来源或许可证据')
   })
+  it('shows byte progress and cancels only the current transfer', async () => {
+    const cancelled = { ...readyJob, status: 'CANCELLED' as const }
+    const cancelUploadJob = vi.fn(async () => cancelled)
+    const uploadJob = vi.fn((_workspace: string, _file: File, _batch: string, options: import('../types/api').UploadTransferOptions) =>
+      new Promise<UploadJob>((_resolve, reject) => {
+        options.onPrepared?.({ ...readyJob, status: 'UPLOADING' })
+        options.onProgress?.(5, 10)
+        options.signal?.addEventListener('abort', () => reject(new DOMException('取消', 'AbortError')), { once: true })
+      }))
+    const wrapper = mountPanel(api({ uploadJob, cancelUploadJob }), ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+    const input = wrapper.get('input.file-picker')
+    Object.defineProperty(input.element, 'files', { value: [new File(['hello'], 'guide.txt')], configurable: true })
+    await input.trigger('change')
+    await wrapper.findAll('button').find(button => button.text() === '开始上传并预检')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('50%')
+    await wrapper.findAll('button').find(button => button.text() === '取消该文件')!.trigger('click')
+    await flushPromises()
+    expect(cancelUploadJob).toHaveBeenCalledWith('workspace-1', 'job-1')
+    expect(wrapper.text()).toContain('已取消')
+    expect(uploadJob).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('creates a separate draft version from a ready file without bypassing missing license evidence', async () => {
+    const confirmUploadJob = vi.fn(async () => ({ ...readyJob, status: 'IMPORTED', resultAssetId: 'asset-1', resultVersionId: 'version-2' }))
+    const wrapper = mountPanel(api({ listUploadJobs: vi.fn(async () => page([readyJob])), confirmUploadJob }), ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+    await wrapper.get('select[aria-label="选择要关联的草稿资产"]').setValue('asset-1')
+    await wrapper.get('input[aria-label="追加版本资料类型"]').setValue('guide')
+    await wrapper.findAll('button').find(button => button.text() === '追加新版本')!.trigger('click')
+    await flushPromises()
+    expect(confirmUploadJob).toHaveBeenCalledWith('workspace-1', 'job-1', expect.objectContaining({
+      action: 'APPEND_VERSION', assetId: 'asset-1',
+      content: expect.objectContaining({ typeCode: 'guide', fileIds: ['file-1'], sourceLicense: expect.objectContaining({ evidence: '', purposes: [] }) }),
+    }))
+    wrapper.unmount()
+  })
+
+  it('pauses after the current file and skips a cancelled queued item on resume', async () => {
+    let resolveFirst: (value: UploadJob) => void = () => {}
+    const uploadJob = vi.fn()
+      .mockImplementationOnce(() => new Promise<UploadJob>(resolve => { resolveFirst = resolve }))
+      .mockResolvedValue({ ...readyJob, id: 'third' })
+    const wrapper = mountPanel(api({ uploadJob }), ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+    const input = wrapper.get('input.file-picker')
+    const files = ['first.txt', 'second.txt', 'third.txt'].map(name => new File(['x'], name))
+    Object.defineProperty(input.element, 'files', { value: files, configurable: true })
+    await input.trigger('change')
+    await wrapper.findAll('button').find(button => button.text() === '开始上传并预检')!.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '暂停队列')!.trigger('click')
+    resolveFirst(readyJob)
+    await flushPromises()
+    expect(uploadJob).toHaveBeenCalledTimes(1)
+    const queuedRow = wrapper.findAll('tr').find(row => row.text().includes('second.txt'))!
+    await queuedRow.get('button').trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '继续队列')!.trigger('click')
+    await flushPromises()
+    expect(uploadJob).toHaveBeenCalledTimes(2)
+    expect(uploadJob).toHaveBeenLastCalledWith('workspace-1', files[2], 'batch-1', expect.any(Object))
+    wrapper.unmount()
+  })
+
+  it('preserves paused queue items when a different failed task can be retried', async () => {
+    let finish: (job: UploadJob) => void = () => {}
+    const failed = { ...readyJob, id: 'failed-job', status: 'FAILED' as const }
+    const uploadJob = vi.fn().mockImplementationOnce(() => new Promise<UploadJob>(resolve => { finish = resolve }))
+      .mockResolvedValue({ ...readyJob, id: 'second-job' })
+    const retryUploadJob = vi.fn()
+    const wrapper = mountPanel(api({ uploadJob, retryUploadJob, listUploadJobs: vi.fn(async () => page([failed])) }), ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+    const input = wrapper.get('input.file-picker')
+    const files = ['first.txt', 'second.txt'].map(name => new File(['x'], name))
+    Object.defineProperty(input.element, 'files', { value: files, configurable: true })
+    await input.trigger('change')
+    const replacement = wrapper.get('input.retry-file-input')
+    Object.defineProperty(replacement.element, 'files', { value: [new File(['x'], 'retry.txt')], configurable: true })
+    await replacement.trigger('change')
+    await wrapper.findAll('button').find(button => button.text() === '开始上传并预检')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '暂停队列')!.trigger('click')
+    finish(readyJob)
+    await flushPromises()
+    const retry = wrapper.findAll('button').find(button => button.text() === '重试失败项')!
+    expect(retry.attributes('disabled')).toBeDefined()
+    await retry.trigger('click')
+    expect(retryUploadJob).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(button => button.text() === '继续队列')!.trigger('click')
+    await flushPromises()
+    expect(uploadJob).toHaveBeenLastCalledWith('workspace-1', files[1], 'batch-1', expect.any(Object))
+    wrapper.unmount()
+  })
+
+  it('keeps transmission busy when cancelling a different persistent upload task', async () => {
+    let finish: (job: UploadJob) => void = () => {}
+    const other = { ...readyJob, id: 'other', originalName: 'other.txt', status: 'UPLOADING' as const }
+    const uploadJob = vi.fn((_ws: string, _file: File, _batch: string, options: import('../types/api').UploadTransferOptions) =>
+      new Promise<UploadJob>(resolve => { finish = resolve; options.onPrepared?.({ ...readyJob, status: 'UPLOADING' }) }))
+    const client = api({
+      uploadJob, listUploadJobs: vi.fn(async () => page([other])),
+      cancelUploadJob: vi.fn(async () => ({ ...other, status: 'CANCELLED', lockVersion: 1 })),
+    })
+    const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+    const input = wrapper.get('input.file-picker')
+    Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'active.txt')], configurable: true })
+    await input.trigger('change')
+    const start = wrapper.findAll('button').find(button => button.text() === '开始上传并预检')!
+    await start.trigger('click')
+    await flushPromises()
+    const row = wrapper.findAll('tr').find(row => row.text().includes('other.txt'))!
+    await row.findAll('button').find(button => button.text() === '取消上传')!.trigger('click')
+    await flushPromises()
+    expect(start.attributes('disabled')).toBeDefined()
+    expect(uploadJob).toHaveBeenCalledTimes(1)
+    finish(readyJob)
+    await flushPromises()
+    wrapper.unmount()
+  })
+
+  it('does not revive a skipped upload when a stale list response arrives', async () => {
+    let finish: (result: ReturnType<typeof page<UploadJob>>) => void = () => {}
+    const listUploadJobs = vi.fn().mockResolvedValueOnce(page([readyJob]))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    let confirm: (job: UploadJob) => void = () => {}
+    const client = api({ listUploadJobs, confirmUploadJob: vi.fn(() => new Promise<UploadJob>(resolve => { confirm = resolve })) })
+    const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '跳过')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '刷新队列')!.trigger('click')
+    confirm({ ...readyJob, status: 'CANCELLED', lockVersion: 1 })
+    await flushPromises()
+    finish(page([readyJob]))
+    await flushPromises()
+    expect(wrapper.findAll('button').some(button => button.text() === '新建资产')).toBe(false)
+    expect(wrapper.text()).toContain('已取消')
+    wrapper.unmount()
+  })
+
+  it('settles a failed replacement transfer instead of leaving its progress row uploading', async () => {
+    const failed = { ...readyJob, status: 'FAILED' as const, failureCode: 'EMPTY_FILE', failureReason: '空文件' }
+    const client = api({ listUploadJobs: vi.fn(async () => page([failed])), retryUploadJob: vi.fn(async () => { throw new Error('network failed') }) })
+    const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+    const input = wrapper.get('input.retry-file-input')
+    Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'replacement.txt')], configurable: true })
+    await input.trigger('change')
+    await wrapper.findAll('button').find(button => button.text() === '重试失败项')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('button').some(button => button.text() === '取消该文件')).toBe(false)
+    expect(wrapper.text()).toContain('network failed')
+    wrapper.unmount()
+  })
+
 })
 
 const baseImportRow: ImportRow = {

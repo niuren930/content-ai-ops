@@ -98,6 +98,21 @@ class PlatformFlowIT {
     private Clock clock;
 
     @Autowired
+    private com.contentaiops.platform.application.upload.UploadTransferService uploadTransfers;
+
+    @Autowired
+    private com.contentaiops.platform.application.upload.UploadSessionService uploadSessions;
+
+    @Autowired
+    private com.contentaiops.platform.application.port.out.upload.UploadJobRepository uploadJobsForRecovery;
+
+    /** 测试以固定入口手动驱动恢复，不启用后台扫描调度。 */
+    private com.contentaiops.platform.application.upload.UploadRecoveryScheduler uploadRecovery() {
+        return new com.contentaiops.platform.application.upload.UploadRecoveryScheduler(
+                uploadJobsForRecovery, uploadSessions, clock);
+    }
+
+    @Autowired
     private Flyway flyway;
 
     @AfterAll
@@ -646,6 +661,648 @@ class PlatformFlowIT {
 
     private String dataValue(MvcResult result, String field) throws Exception {
         return dataNode(result).path(field).asText();
+    }
+
+    /** 最后管理员保护包含显式拒绝，拒绝生效后旧会话立即失去操作权。 */
+    @Test
+    void explicitDenialsPersistAndProtectTheLastAdministrator() throws Exception {
+        String owner = registerAndLogin("denials-owner");
+        String workspace = createWorkspace(owner, "拒绝策略");
+        String user = currentMembership(owner, workspace).path("userId").asText();
+        String root = "/api/v1/workspaces/" + workspace;
+        mockMvc.perform(put(root + "/members/" + user)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "roles",
+                                List.of("OWNER", "OPERATOR", "PUBLISHER"),
+                                "status",
+                                "ACTIVE",
+                                "lockVersion",
+                                1,
+                                "deniedPermissions",
+                                List.of("WORKSPACE_MANAGE_MEMBERS")))))
+                .andExpect(status().isConflict());
+        mockMvc.perform(put(root + "/members/" + user)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "roles",
+                                List.of("OWNER", "OPERATOR", "PUBLISHER"),
+                                "status",
+                                "ACTIVE",
+                                "lockVersion",
+                                1,
+                                "deniedPermissions",
+                                List.of("ASSET_WRITE")))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.deniedPermissions[0]").value("ASSET_WRITE"));
+        mockMvc.perform(post(root + "/assets")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"禁止新建\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(root + "/members/me").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lockVersion").value(2));
+    }
+
+    /** 同空间重复候选和管理员叠加制作角色的导出不得泄露其他人的对象。 */
+    @Test
+    void duplicateHintsAndExportRespectTheSameObjectScope() throws Exception {
+        String owner = registerAndLogin("scoped-owner");
+        String producer = registerAndLogin("scoped-producer");
+        String workspace = createWorkspace(owner, "对象范围");
+        addMember(owner, workspace, producer, List.of("ADMIN", "PRODUCER"));
+        String root = "/api/v1/workspaces/" + workspace;
+        String asset = dataNode(mockMvc.perform(post(root + "/assets")
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"title\":\"不应透露的资产标题\"}"))
+                        .andExpect(status().isCreated())
+                        .andReturn())
+                .path("id")
+                .asText();
+        byte[] bytes = "same synthetic text".getBytes(StandardCharsets.UTF_8);
+        mockMvc.perform(multipart(root + "/assets/" + asset + "/files")
+                        .file(new MockMultipartFile("file", "secret.txt", "text/plain", bytes))
+                        .header("satoken", owner))
+                .andExpect(status().isCreated());
+        mockMvc.perform(multipart(root + "/upload-jobs")
+                        .file(new MockMultipartFile("file", "mine.txt", "text/plain", bytes))
+                        .header("satoken", producer))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.duplicateAssets").isEmpty());
+        mockMvc.perform(get(root + "/exports/business").header("satoken", producer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.counts.assets").value(0))
+                .andExpect(jsonPath("$.data.counts.assetVersions").value(0))
+                .andExpect(jsonPath("$.data.fileManifest").isEmpty());
+    }
+
+    /** 相同数量下的资格变更也标过时，冻结截止结果不被迟到补录或后增需求改写。 */
+    @Test
+    void coverageEpochAndDeadlineEvidenceRemainTraceable() throws Exception {
+        String owner = registerAndLogin("history-owner");
+        String workspace = createWorkspace(owner, "截止留档");
+        String root = "/api/v1/workspaces/" + workspace;
+        var now = OffsetDateTime.now(clock);
+        String plan = dataNode(mockMvc.perform(post(root + "/plans")
+                                .header("satoken", owner)
+                                .header("Idempotency-Key", UUID.randomUUID())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(Map.ofEntries(
+                                        Map.entry("title", "留档计划"),
+                                        Map.entry("purpose", "EXTERNAL"),
+                                        Map.entry("audience", "group"),
+                                        Map.entry("channel", "LOCAL"),
+                                        Map.entry("region", "CN"),
+                                        Map.entry("timezone", "UTC"),
+                                        Map.entry("useFrom", now.plusDays(3)),
+                                        Map.entry("useUntil", now.plusDays(4)),
+                                        Map.entry("preparationDeadline", now.plusDays(1))))))
+                        .andExpect(status().isCreated())
+                        .andReturn())
+                .path("id")
+                .asText();
+        String planRoot = root + "/plans/" + plan;
+        Map<String, Object> requirement = Map.of(
+                "stableKey",
+                "guide",
+                "title",
+                "指南",
+                "typeCode",
+                "guide",
+                "quantity",
+                1,
+                "required",
+                true,
+                "deadlineAt",
+                now.plusDays(1),
+                "acceptanceItems",
+                List.of("CONTENT_CORRECT"),
+                "changeReason",
+                "首次登记");
+        mockMvc.perform(post(planRoot + "/requirements")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(requirement)))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post(planRoot + "/activate")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"lockVersion\":1}"))
+                .andExpect(status().isOk());
+        JsonNode initial = dataNode(mockMvc.perform(post(planRoot + "/coverage/recalculate")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stale").value(false))
+                .andReturn());
+        String run = initial.path("run").path("id").asText();
+        // 固定测试时序，使既有批次成为截止前证据；生产不会修改历史批次。
+        jdbcTemplate.update(
+                "UPDATE coverage_run SET as_of=? WHERE workspace_id=? AND id=?",
+                now.minusMinutes(2),
+                UUID.fromString(workspace),
+                UUID.fromString(run));
+        jdbcTemplate.update(
+                "UPDATE coverage_deadline_snapshot SET deadline_at=? WHERE workspace_id=? AND plan_id=?",
+                now.minusMinutes(1),
+                UUID.fromString(workspace),
+                UUID.fromString(plan));
+        JsonNode frozen = dataNode(mockMvc.perform(get(planRoot + "/coverage").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.deadlines[0].status").value("VERIFIED"))
+                .andExpect(jsonPath("$.data.deadlines[0].readyQuantity").value(0))
+                .andReturn());
+        String asset = dataNode(mockMvc.perform(post(root + "/assets")
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"title\":\"新增资格输入\"}"))
+                        .andExpect(status().isCreated())
+                        .andReturn())
+                .path("id")
+                .asText();
+        mockMvc.perform(get(planRoot + "/coverage").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stale").value(true))
+                .andExpect(jsonPath("$.data.deadlines[0].frozenAt")
+                        .value(frozen.path("deadlines").get(0).path("frozenAt").asText()));
+        mockMvc.perform(post(planRoot + "/coverage/recalculate")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stale").value(false));
+        jdbcTemplate.update(
+                "UPDATE asset SET title='相同候选数量但内容改变' WHERE workspace_id=? AND id=?",
+                UUID.fromString(workspace),
+                UUID.fromString(asset));
+        mockMvc.perform(get(planRoot + "/coverage").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.stale").value(true));
+        Map<String, Object> added = new java.util.HashMap<>(requirement);
+        added.put("stableKey", "added");
+        mockMvc.perform(post(planRoot + "/requirements")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(added)))
+                .andExpect(status().isCreated());
+        mockMvc.perform(get(planRoot + "/coverage").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.deadlines[0].afterBaseline").value(false))
+                .andExpect(jsonPath("$.data.deadlines[1].afterBaseline").value(true));
+        // 新增需求缺少截止前同修订计算证据，不能用之后的库存回填达标。
+        jdbcTemplate.update(
+                "UPDATE coverage_deadline_snapshot SET deadline_at=? WHERE workspace_id=? AND plan_id=? AND after_baseline",
+                now.minusSeconds(1),
+                UUID.fromString(workspace),
+                UUID.fromString(plan));
+        mockMvc.perform(get(planRoot + "/coverage").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.deadlines[1].status").value("UNVERIFIED"))
+                .andExpect(jsonPath("$.data.deadlines[1].readyQuantity").doesNotExist());
+    }
+
+    /** 准备、开始与实际文件请求之间的状态可独立读取，重复内容不能覆盖成功结果。 */
+    @Test
+    void preparedUploadsPersistPhasesAndRejectDuplicateContent() throws Exception {
+        String token = registerAndLogin("prepared-owner");
+        String workspace = createWorkspace(token, "持久化上传");
+        String root = "/api/v1/workspaces/" + workspace;
+        String batch = createUploadBatchForTest(token, root);
+        UUID key = UUID.randomUUID();
+        JsonNode queued = prepareUploadForTest(token, root, batch, "guide.txt", 5, null, key);
+        String job = queued.path("id").asText();
+        assertThat(queued.path("status").asText()).isEqualTo("QUEUED");
+        assertThat(prepareUploadForTest(token, root, batch, "guide.txt", 5, null, key)
+                        .path("id")
+                        .asText())
+                .isEqualTo(job);
+        String jobRoot = root + "/upload-jobs/" + job;
+        mockMvc.perform(post(jobRoot + "/start").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("UPLOADING"));
+        mockMvc.perform(get(jobRoot + "/phases").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].status").value("QUEUED"))
+                .andExpect(jsonPath("$.data[1].status").value("UPLOADING"));
+        mockMvc.perform(multipart(jobRoot + "/content")
+                        .file(new MockMultipartFile(
+                                "file", "guide.txt", "text/plain", "hello".getBytes(StandardCharsets.UTF_8)))
+                        .header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("READY_FOR_CONFIRM"));
+        mockMvc.perform(get(jobRoot + "/phases").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[2].status").value("UPLOADED"))
+                .andExpect(jsonPath("$.data[3].status").value("CHECKING"))
+                .andExpect(jsonPath("$.data[4].status").value("READY_FOR_CONFIRM"));
+        mockMvc.perform(multipart(jobRoot + "/content")
+                        .file(new MockMultipartFile(
+                                "file", "guide.txt", "text/plain", "other".getBytes(StandardCharsets.UTF_8)))
+                        .header("satoken", token))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(jobRoot).header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("READY_FOR_CONFIRM"));
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_object WHERE workspace_id=?",
+                        Long.class,
+                        UUID.fromString(workspace)))
+                .isEqualTo(1);
+        // 只取消待确认项，批次随后封闭；新准备请求不得再进入。
+        mockMvc.perform(post(root + "/upload-batches/" + batch + "/cancel").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.cancelledCount").value(1));
+        mockMvc.perform(post(root + "/upload-jobs/prepare")
+                        .header("satoken", token)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("batchId", batch, "originalName", "new.txt", "declaredSizeBytes", 1))))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post(jobRoot + "/start").header("satoken", token)).andExpect(status().isConflict());
+    }
+
+    /** 空间限制同时约束旧资产上传、独立队列与制作暂存附件，服务器拒绝伪造类型和配额超限。 */
+    @Test
+    void workspacePolicyConstrainsEveryUploadEntry() throws Exception {
+        String owner = registerAndLogin("upload-policy-owner");
+        String producer = registerAndLogin("upload-policy-producer");
+        String workspace = createWorkspace(owner, "上传策略");
+        addMember(owner, workspace, producer, List.of("PRODUCER"));
+        String root = "/api/v1/workspaces/" + workspace;
+        Map<String, Object> limits = Map.of(
+                "allowedExtensions",
+                List.of("txt"),
+                "maxFileSizeBytes",
+                8,
+                "workspaceQuotaBytes",
+                10,
+                "lockVersion",
+                0);
+        mockMvc.perform(put(root + "/upload-policy")
+                        .header("satoken", producer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(limits)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put(root + "/upload-policy")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(limits)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lockVersion").value(1));
+        mockMvc.perform(put(root + "/upload-policy")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(limits)))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(root + "/upload-policy").header("satoken", producer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.maxFileSizeBytes").value(8))
+                .andExpect(jsonPath("$.data.workspaceQuotaBytes").value(10));
+        String asset = createAsset(owner, workspace, "一致性附件");
+        uploadFile(owner, workspace, asset, "forbidden.pdf", "application/pdf", "%PDF".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isBadRequest());
+        uploadFile(owner, workspace, asset, "fake.txt", "image/png", new byte[] {(byte) 137, 80, 78, 71, 13, 10, 26, 10
+                })
+                .andExpect(status().isBadRequest());
+        uploadFile(owner, workspace, asset, "first.txt", "text/plain", "123456".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated());
+        // 同摘要复用不额外计入空间配额。
+        uploadFile(owner, workspace, asset, "same.txt", "text/plain", "123456".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated());
+        uploadFile(owner, workspace, asset, "next.txt", "text/plain", "abcdef".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isBadRequest());
+        String batch = createUploadBatchForTest(owner, root);
+        JsonNode oversized = prepareUploadForTest(owner, root, batch, "large.txt", 9, null, UUID.randomUUID());
+        assertThat(oversized.path("status").asText()).isEqualTo("FAILED");
+        assertThat(oversized.path("failureCode").asText()).isEqualTo("FILE_TOO_LARGE");
+        JsonNode queued = prepareUploadForTest(owner, root, batch, "queued.txt", 6, null, UUID.randomUUID());
+        String jobRoot = root + "/upload-jobs/" + queued.path("id").asText();
+        mockMvc.perform(post(jobRoot + "/start").header("satoken", owner)).andExpect(status().isOk());
+        mockMvc.perform(multipart(jobRoot + "/content")
+                        .file(new MockMultipartFile(
+                                "file", "queued.txt", "text/plain", "qwerty".getBytes(StandardCharsets.UTF_8)))
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.failureCode").value("WORKSPACE_QUOTA_EXCEEDED"));
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_object WHERE workspace_id=?",
+                        Long.class,
+                        UUID.fromString(workspace)))
+                .isEqualTo(1);
+    }
+
+    /** 重试创建独立 RETRYING 记录，原失败历史保留，断网超时项可再次选择文件。 */
+    @Test
+    void preparedRetryPreservesOriginalFailureAndTimeoutRecovery() throws Exception {
+        String token = registerAndLogin("prepared-retry");
+        String workspace = createWorkspace(token, "重试记录");
+        String root = "/api/v1/workspaces/" + workspace;
+        String batch = createUploadBatchForTest(token, root);
+        String original = prepareUploadForTest(token, root, batch, "empty.txt", 0, null, UUID.randomUUID())
+                .path("id")
+                .asText();
+        mockMvc.perform(post(root + "/upload-jobs/" + original + "/start").header("satoken", token))
+                .andExpect(status().isOk());
+        mockMvc.perform(multipart(root + "/upload-jobs/" + original + "/content")
+                        .file(new MockMultipartFile("file", "empty.txt", "text/plain", new byte[0]))
+                        .header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"));
+        JsonNode retried = prepareUploadForTest(token, root, batch, "replacement.txt", 5, original, UUID.randomUUID());
+        assertThat(retried.path("status").asText()).isEqualTo("RETRYING");
+        assertThat(retried.path("retryOfJobId").asText()).isEqualTo(original);
+        mockMvc.perform(post(root + "/upload-jobs/prepare")
+                        .header("satoken", token)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("batchId", batch, "originalName", "replacement.txt", "retryOfJobId", original))))
+                .andExpect(status().isConflict());
+        String retriedId = retried.path("id").asText();
+        jdbcTemplate.update(
+                "UPDATE upload_job SET updated_at=clock_timestamp()-interval '31 minutes' WHERE workspace_id=? AND id=?",
+                UUID.fromString(workspace),
+                UUID.fromString(retriedId));
+        uploadRecovery().recover();
+        mockMvc.perform(get(root + "/upload-jobs/" + retriedId).header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.failureCode").value("UPLOAD_TIMEOUT"));
+        mockMvc.perform(get(root + "/upload-jobs/" + original).header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"));
+    }
+
+    /** 取消与接收并发时，迟到的字节和预检结果不能产生文件或复活任务。 */
+    @Test
+    void cancellationDuringReceiveNeverRevivesTheTask() throws Exception {
+        String token = registerAndLogin("cancel-receive");
+        String workspace = createWorkspace(token, "取消传输");
+        String root = "/api/v1/workspaces/" + workspace;
+        String batch = createUploadBatchForTest(token, root);
+        String job = prepareUploadForTest(token, root, batch, "slow.txt", 5, null, UUID.randomUUID())
+                .path("id")
+                .asText();
+        String actor = currentMembership(token, workspace).path("userId").asText();
+        mockMvc.perform(post(root + "/upload-jobs/" + job + "/start").header("satoken", token))
+                .andExpect(status().isOk());
+        var reading = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        java.io.InputStream input = new java.io.ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8)) {
+            @Override
+            public synchronized int read(byte[] buffer, int offset, int length) {
+                reading.countDown();
+                try {
+                    if (!release.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("测试读取等待超时");
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(error);
+                }
+                return super.read(buffer, offset, length);
+            }
+        };
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var future = executor.submit(() -> uploadTransfers.receive(
+                    UUID.fromString(workspace),
+                    UUID.fromString(job),
+                    new com.contentaiops.platform.application.file.FileUploadCommand(
+                            "slow.txt", "text/plain", 5, input),
+                    UUID.fromString(actor),
+                    new com.contentaiops.platform.application.context.RequestMetadata(
+                            "cancel-receive", "cancel-receive")));
+            assertThat(reading.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            mockMvc.perform(post(root + "/upload-jobs/" + job + "/cancel").header("satoken", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("CANCELLED"));
+            release.countDown();
+            try {
+                future.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.ExecutionException expected) {
+                assertThat(expected.getCause()).isInstanceOf(ApplicationExceptions.Conflict.class);
+            }
+        } finally {
+            release.countDown();
+        }
+        mockMvc.perform(get(root + "/upload-jobs/" + job).header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CANCELLED"));
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_object WHERE workspace_id=?",
+                        Long.class,
+                        UUID.fromString(workspace)))
+                .isZero();
+    }
+
+    /** 客户端主动报告中断后可立即创建重试，不依赖后台三十分钟恢复。 */
+    @Test
+    void interruptedNetworkAttemptCanBeRetriedImmediately() throws Exception {
+        String token = registerAndLogin("network-interrupted");
+        String workspace = createWorkspace(token, "断网上传");
+        String root = "/api/v1/workspaces/" + workspace;
+        String batch = createUploadBatchForTest(token, root);
+        String job = prepareUploadForTest(token, root, batch, "network.txt", 5, null, UUID.randomUUID())
+                .path("id")
+                .asText();
+        mockMvc.perform(post(root + "/upload-jobs/" + job + "/start").header("satoken", token))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(root + "/upload-jobs/" + job + "/interrupt").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.failureCode").value("UPLOAD_INTERRUPTED"));
+        JsonNode retry = prepareUploadForTest(token, root, batch, "network.txt", 5, job, UUID.randomUUID());
+        assertThat(retry.path("status").asText()).isEqualTo("RETRYING");
+        assertThat(retry.path("retryOfJobId").asText()).isEqualTo(job);
+    }
+
+    /** 只读角色扩大查询范围时不能扩大制作人的任务和批次写入范围。 */
+    @Test
+    void broadReadRoleCannotMutateOtherUploadTasks() throws Exception {
+        String owner = registerAndLogin("upload-scope-owner");
+        String reader = registerAndLogin("upload-scope-reader");
+        String workspace = createWorkspace(owner, "上传写入范围");
+        addMember(owner, workspace, reader, List.of("VIEWER", "PRODUCER"));
+        String root = "/api/v1/workspaces/" + workspace;
+        String batch = createUploadBatchForTest(owner, root);
+        String job = prepareUploadForTest(owner, root, batch, "owner.txt", 5, null, UUID.randomUUID())
+                .path("id")
+                .asText();
+        mockMvc.perform(get(root + "/upload-jobs/" + job).header("satoken", reader))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(root + "/upload-jobs/" + job + "/cancel").header("satoken", reader))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post(root + "/upload-jobs/" + job + "/confirm")
+                        .header("satoken", reader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"SKIP\"}"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post(root + "/upload-batches/" + batch + "/cancel").header("satoken", reader))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post(root + "/upload-jobs/prepare")
+                        .header("satoken", reader)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("batchId", batch, "originalName", "reader.txt", "declaredSizeBytes", 1))))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get(root + "/upload-jobs/" + job).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("QUEUED"));
+        String ownBatch = createUploadBatchForTest(reader, root);
+        prepareUploadForTest(reader, root, ownBatch, "mine.txt", 1, null, UUID.randomUUID());
+        mockMvc.perform(post(root + "/upload-batches/" + ownBatch + "/cancel").header("satoken", reader))
+                .andExpect(status().isOk());
+    }
+
+    /** 同幂等键变更声明大小必须冲突，跨批次并发也只能创建一个任务。 */
+    @Test
+    void prepareRejectsChangedSizeAndSerializesCrossBatchKeys() throws Exception {
+        String token = registerAndLogin("prepare-key-owner");
+        String workspace = createWorkspace(token, "准备幂等");
+        String root = "/api/v1/workspaces/" + workspace;
+        String first = createUploadBatchForTest(token, root);
+        String second = createUploadBatchForTest(token, root);
+        UUID key = UUID.randomUUID();
+        prepareUploadForTest(token, root, first, "same.txt", 5, null, key);
+        mockMvc.perform(post(root + "/upload-jobs/prepare")
+                        .header("satoken", token)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "batchId",
+                                first,
+                                "originalName",
+                                "same.txt",
+                                "declaredMimeType",
+                                "text/plain",
+                                "declaredSizeBytes",
+                                6))))
+                .andExpect(status().isConflict());
+        UUID concurrentKey = UUID.randomUUID();
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            java.util.List<java.util.concurrent.Future<Integer>> results = new java.util.ArrayList<>();
+            for (String batch : List.of(first, second))
+                results.add(executor.submit(() -> {
+                    if (!gate.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("测试准备等待超时");
+                    return mockMvc.perform(post(root + "/upload-jobs/prepare")
+                                    .header("satoken", token)
+                                    .header("Idempotency-Key", concurrentKey)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(objectMapper.writeValueAsString(Map.of(
+                                            "batchId",
+                                            batch,
+                                            "originalName",
+                                            "concurrent.txt",
+                                            "declaredMimeType",
+                                            "text/plain",
+                                            "declaredSizeBytes",
+                                            5))))
+                            .andReturn()
+                            .getResponse()
+                            .getStatus();
+                }));
+            gate.countDown();
+            var statuses = new java.util.ArrayList<Integer>();
+            for (var result : results) statuses.add(result.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertThat(statuses).containsExactlyInAnyOrder(201, 409);
+        }
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM upload_job WHERE workspace_id=? AND original_name='concurrent.txt'",
+                        Long.class,
+                        UUID.fromString(workspace)))
+                .isEqualTo(1);
+    }
+
+    /** 接收者真正开始读取时续期，后台不能用旧阶段时间误判新传输超时。 */
+    @Test
+    void claimingContentRefreshesTheRecoveryDeadline() throws Exception {
+        String token = registerAndLogin("claim-lease-owner");
+        String workspace = createWorkspace(token, "接收租期");
+        String root = "/api/v1/workspaces/" + workspace;
+        String batch = createUploadBatchForTest(token, root);
+        String job = prepareUploadForTest(token, root, batch, "lease.txt", 5, null, UUID.randomUUID())
+                .path("id")
+                .asText();
+        String actor = currentMembership(token, workspace).path("userId").asText();
+        mockMvc.perform(post(root + "/upload-jobs/" + job + "/start").header("satoken", token))
+                .andExpect(status().isOk());
+        jdbcTemplate.update(
+                "UPDATE upload_job SET updated_at=clock_timestamp()-interval '31 minutes' WHERE workspace_id=? AND id=?",
+                UUID.fromString(workspace),
+                UUID.fromString(job));
+        uploadSessions.claim(
+                UUID.fromString(workspace),
+                UUID.fromString(job),
+                UUID.fromString(actor),
+                new com.contentaiops.platform.application.context.RequestMetadata("lease", "lease"));
+        uploadRecovery().recover();
+        mockMvc.perform(get(root + "/upload-jobs/" + job).header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("UPLOADING"));
+    }
+
+    /** 共享批次封闭后，未被当前操作者取消的条目也不能继续确认写入资产。 */
+    @Test
+    void closedBatchBlocksUncancelledSharedTaskConfirmation() throws Exception {
+        String operator = registerAndLogin("shared-batch-operator");
+        String producer = registerAndLogin("shared-batch-producer");
+        String workspace = createWorkspace(operator, "共享批次封闭");
+        addMember(operator, workspace, producer, List.of("PRODUCER"));
+        String root = "/api/v1/workspaces/" + workspace;
+        String batch = createUploadBatchForTest(producer, root);
+        var ready = dataNode(mockMvc.perform(multipart(root + "/upload-jobs")
+                        .file(new MockMultipartFile(
+                                "file", "shared.txt", "text/plain", "hello".getBytes(StandardCharsets.UTF_8)))
+                        .param("batchId", batch)
+                        .header("satoken", operator))
+                .andExpect(status().isCreated())
+                .andReturn());
+        String job = ready.path("id").asText();
+        mockMvc.perform(post(root + "/upload-batches/" + batch + "/cancel").header("satoken", producer))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(root + "/upload-jobs/" + job + "/confirm")
+                        .header("satoken", operator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"CREATE_ASSET\",\"title\":\"迟到确认\"}"))
+                .andExpect(status().isConflict());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM asset WHERE workspace_id=?", Long.class, UUID.fromString(workspace)))
+                .isZero();
+    }
+
+    /** 合成测试通过真实 HTTP 创建批次，避免复用业务空间。 */
+    private String createUploadBatchForTest(String token, String root) throws Exception {
+        return dataNode(mockMvc.perform(post(root + "/upload-batches").header("satoken", token))
+                        .andExpect(status().isCreated())
+                        .andReturn())
+                .path("id")
+                .asText();
+    }
+
+    /** 统一构造准备请求，保留幂等键及重试来源。 */
+    private JsonNode prepareUploadForTest(
+            String token, String root, String batch, String name, long size, String retryOf, UUID key)
+            throws Exception {
+        var body = new java.util.HashMap<String, Object>();
+        body.put("batchId", batch);
+        body.put("originalName", name);
+        body.put("declaredMimeType", "text/plain");
+        body.put("declaredSizeBytes", size);
+        if (retryOf != null) body.put("retryOfJobId", retryOf);
+        return dataNode(mockMvc.perform(post(root + "/upload-jobs/prepare")
+                        .header("satoken", token)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isCreated())
+                .andReturn());
     }
 
     private JsonNode dataNode(MvcResult result) throws Exception {

@@ -102,4 +102,21 @@ class WorkspaceRoleTest {
         assertTrue(membership.belongsToAudience("consultants-east"));
         assertFalse(membership.belongsToAudience("internal"));
     }
+    /** 显式拒绝在 OWNER、业务和只读角色叠加时仍然优先，未拒绝操作保留。 */
+    @org.junit.jupiter.api.Test
+    void explicitDenialWinsAcrossCombinedRoles() {
+        var member = new com.contentaiops.platform.domain.workspace.WorkspaceMembership(
+                java.util.UUID.randomUUID(),
+                java.util.UUID.randomUUID(),
+                "member",
+                "成员",
+                java.util.Set.of(WorkspaceRole.OWNER, WorkspaceRole.PRODUCER, WorkspaceRole.VIEWER),
+                com.contentaiops.platform.domain.workspace.MembershipStatus.ACTIVE,
+                java.util.Set.of(),
+                java.util.Set.of(WorkspacePermission.FILE_READ),
+                0);
+        org.junit.jupiter.api.Assertions.assertFalse(member.allows(WorkspacePermission.FILE_READ));
+        org.junit.jupiter.api.Assertions.assertTrue(member.allows(WorkspacePermission.FILE_WRITE));
+        org.junit.jupiter.api.Assertions.assertTrue(member.isAdministrator());
+    }
 }

@@ -175,6 +175,7 @@ public class WorkOrderApplicationService {
         // 读取缺口所属计划后依次锁定计划与缺口，再重新读取最新缺口状态
         Gap snapshot =
                 planning.findGap(workspaceId, gapId).orElseThrow(() -> new ApplicationExceptions.NotFound("缺口不存在"));
+        workspaces.lockQualification(workspaceId);
         planning.lockPlan(workspaceId, snapshot.planId());
         planning.lockGap(workspaceId, gapId);
         Gap gap = planning.findGap(workspaceId, gapId).orElseThrow(() -> new ApplicationExceptions.NotFound("缺口不存在"));
@@ -195,6 +196,16 @@ public class WorkOrderApplicationService {
         }
         if (gap.availableForOrder() < quantity) {
             throw new ApplicationExceptions.Conflict("制作数量超过缺口可派份额，请刷新缺口");
+        }
+        // 原批次输入已变化时，直接请求也必须拒绝继续占用旧缺口。
+        var basis = planning.findRun(workspaceId, plan.id(), gap.latestRunId())
+                .orElseThrow(() -> new ApplicationExceptions.Conflict("缺口缺少可核实计算批次，请重新计算覆盖"));
+        Object epoch = basis.inputWatermark().get("inputEpoch");
+        if (!(epoch instanceof Number value)
+                || value.longValue() != planning.inputEpoch(workspaceId)
+                || basis.planRevisionNo() != plan.revisionNo()
+                || !CoverageCalculator.RULES_VERSION.equals(basis.rulesVersion())) {
+            throw new ApplicationExceptions.Conflict("覆盖输入已经过时，请重新计算后创建制作单");
         }
         // 校验缺口依据的需求当前仍为有效且必选，并锁定对应修订
         RequirementSnapshot requirement = planning.findCurrentSnapshot(workspaceId, plan.id(), gap.requirementId())

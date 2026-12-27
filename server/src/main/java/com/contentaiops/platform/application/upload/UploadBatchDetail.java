@@ -12,10 +12,12 @@ public record UploadBatchDetail(
         int importedCount,
         int failedCount,
         int quarantinedCount,
-        int cancelledCount) {
+        int cancelledCount,
+        int inFlightCount) {
     /** 根据批次内任务列表按状态统计数量，供批次详情和取消前展示。 */
     public static UploadBatchDetail from(UploadBatch batch, List<UploadJob> jobs) {
         int ready = 0;
+        int inFlight = 0;
         int imported = 0;
         int failed = 0;
         int quarantined = 0;
@@ -27,8 +29,9 @@ public record UploadBatchDetail(
                 case FAILED -> failed++;
                 case QUARANTINED -> quarantined++;
                 case CANCELLED -> cancelled++;
+                default -> inFlight++;
             }
         }
-        return new UploadBatchDetail(batch, jobs.size(), ready, imported, failed, quarantined, cancelled);
+        return new UploadBatchDetail(batch, jobs.size(), ready, imported, failed, quarantined, cancelled, inFlight);
     }
 }

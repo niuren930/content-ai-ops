@@ -2,6 +2,10 @@ package com.contentaiops.platform.domain.audit;
 
 /** 审计动作代码。与数据库中保存的字符串一一对应，新增动作时在此登记。 */
 public enum AuditAction {
+    /** 管理员修改空间上传限制。 */
+    UPLOAD_POLICY_UPDATE,
+    /** 上传尝试因网络或后台超时收敛而失败。 */
+    UPLOAD_JOB_INTERRUPTED,
     /** 用户注册。 */
     AUTH_REGISTER,
     /** 用户登录。 */

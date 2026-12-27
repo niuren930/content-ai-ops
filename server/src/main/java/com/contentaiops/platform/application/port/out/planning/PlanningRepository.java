@@ -7,6 +7,21 @@ import java.util.UUID;
 
 /** 计划、需求修订、覆盖批次和缺口的持久化端口，所有查询必须限定工作空间。 */
 public interface PlanningRepository {
+    /** 当前空间覆盖输入水位；任意资格变更均递增。 */
+    long inputEpoch(UUID workspaceId);
+
+    /** 首次启用冻结基线，后续调用只登记新增必需项并标记为基线后新增。 */
+    void registerDeadlines(UUID workspaceId, UUID planId, boolean afterBaseline);
+
+    /** 在资格锁内完成到期留档，仅能将未冻结项写入一次。 */
+    void freezeDeadlines(UUID workspaceId, UUID planId);
+
+    /** 查询计划的截止留档，按截止时刻和稳定键排序。 */
+    List<DeadlineSnapshot> deadlines(UUID workspaceId, UUID planId);
+
+    /** 查询存在到期未冻结需求的计划，供定时任务分批处理。 */
+    List<PreparationPlan> dueDeadlinePlans();
+
     /** 对计划加行级锁，串行化同一计划下的需求与覆盖变更。 */
     void lockPlan(UUID workspaceId, UUID planId);
 

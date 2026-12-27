@@ -202,6 +202,16 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
     }
 
+    /** 替换拒绝集合，调用方持有空间成员锁并负责提交配置版本和审计。 */
+    @Override
+    public void replaceDeniedPermissions(
+            UUID workspaceId,
+            UUID userId,
+            Set<com.contentaiops.platform.domain.workspace.WorkspacePermission> permissions) {
+        membershipMapper.deleteDenials(workspaceId, userId);
+        for (var permission : permissions) membershipMapper.insertDenial(workspaceId, userId, permission.name());
+    }
+
     /** 以乐观锁递增成员配置版本并重建受众组关联，冲突时抛出异常；返回最新成员关系。 */
     @Override
     public WorkspaceMembership updateAudiences(
@@ -241,6 +251,12 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 entity.getAudienceGroups() == null || entity.getAudienceGroups().isBlank()
                         ? Set.of()
                         : Arrays.stream(entity.getAudienceGroups().split(",")).collect(Collectors.toUnmodifiableSet()),
+                entity.getDeniedPermissions() == null
+                                || entity.getDeniedPermissions().isBlank()
+                        ? Set.of()
+                        : Arrays.stream(entity.getDeniedPermissions().split(","))
+                                .map(com.contentaiops.platform.domain.workspace.WorkspacePermission::valueOf)
+                                .collect(Collectors.toUnmodifiableSet()),
                 entity.getLockVersion());
     }
 }

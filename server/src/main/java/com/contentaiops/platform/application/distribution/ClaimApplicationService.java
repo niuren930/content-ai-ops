@@ -15,8 +15,6 @@ import com.contentaiops.platform.application.port.out.file.FileStorage;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.AssetVersion;
-import com.contentaiops.platform.domain.asset.LicenseStatus;
-import com.contentaiops.platform.domain.asset.VersionStatus;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.distribution.Claim;
 import com.contentaiops.platform.domain.distribution.ClaimAccessEvent;
@@ -167,7 +165,7 @@ public class ClaimApplicationService {
         ReleaseItem item = distribution
                 .findItem(workspaceId, revision.id(), releaseItemId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound("发布清单内容项不存在"));
-        String problem = eligibility.problem(workspaceId, item, revision);
+        String problem = eligibility.accessProblem(workspaceId, item, revision, OffsetDateTime.now(clock));
         if (problem != null) throw new ApplicationExceptions.Conflict("当前版本不能领取：" + problem);
         Claim claim = Claim.create(
                 workspaceId,
@@ -218,7 +216,7 @@ public class ClaimApplicationService {
         // 查看先判断清单是否开放，避免在关闭后透露修订信息。
         Release release = requireActiveClaimRelease(claim, actorId, request);
         requireOpen(release, actorId, request);
-        requireEligibleItem(claim, revisionForClaim(claim, release), actorId, request);
+        requireCurrentAccess(claim, actorId, request);
         OffsetDateTime now = OffsetDateTime.now(clock);
         // 访问事件用于领取后的追溯与合规审计
         distribution.appendClaimEvent(ClaimAccessEvent.create(
@@ -240,16 +238,7 @@ public class ClaimApplicationService {
     @Transactional
     public ClaimView confirmUse(UUID workspaceId, UUID claimId, String note, UUID actorId, RequestMetadata request) {
         Claim claim = requireOwnClaim(workspaceId, claimId, actorId, request);
-        // 已失效领取不允许再确认使用
-        if (claim.status() != ClaimStatus.ACTIVE) {
-            throw new ApplicationExceptions.Conflict("已失效领取不能确认使用");
-        }
-        AssetVersion version = version(workspaceId, claim.assetVersionId())
-                .orElseThrow(() -> new ApplicationExceptions.NotFound("领取版本不存在"));
-        // 确认使用时再次校验版本仍为许可已核验的正式发布版本
-        if (version.status() != VersionStatus.PUBLISHED || version.licenseStatus() != LicenseStatus.VERIFIED) {
-            throw new ApplicationExceptions.Conflict("版本已撤回或不再是正式版本，不能确认使用");
-        }
+        requireCurrentAccess(claim, actorId, request);
         String detail = note == null || note.isBlank() ? "确认已经使用领取内容" : note.trim();
         OffsetDateTime now = OffsetDateTime.now(clock);
         distribution.appendClaimEvent(ClaimAccessEvent.create(
@@ -276,7 +265,7 @@ public class ClaimApplicationService {
         Release release = requireActiveClaimRelease(claim, actorId, request);
         ReleaseRevision revision = revisionForClaim(claim, release);
         requireOpen(release, actorId, request);
-        requireEligibleItem(claim, revision, actorId, request);
+        requireCurrentAccess(claim, actorId, request);
         AssetVersion version = version(workspaceId, claim.assetVersionId())
                 .orElseThrow(() -> new ApplicationExceptions.NotFound("领取版本不存在"));
         // 只允许下载领取版本自身包含的文件
@@ -382,7 +371,7 @@ public class ClaimApplicationService {
         AssetVersion version =
                 version(claim.workspaceId(), claim.assetVersionId()).orElse(null);
         // 仅暴露仍存在的内容文件，版本缺失时返回空文件列表
-        List<ContentFile> claimFiles = version == null
+        List<ContentFile> claimFiles = version == null || blocked != null
                 ? List.of()
                 : version.content().fileIds().stream()
                         .map(fileId ->
@@ -405,7 +394,13 @@ public class ClaimApplicationService {
     private String claimBlockedReason(Claim claim, Release release, ReleaseItem item, ReleaseRevision revision) {
         if (claim.status() != ClaimStatus.ACTIVE) return claim.invalidationReason();
         if (!release.isAvailable()) return "发布清单未开放、已关闭或已失效";
-        return eligibility.problem(release.workspaceId(), item, revision);
+        var membership =
+                access.findMembership(claim.workspaceId(), claim.consumerId()).orElse(null);
+        if (membership == null) return "领取成员已失效";
+        if (!membership.allows(WorkspacePermission.CLAIM_USE)) return "当前成员无领取使用权限";
+        if (!membership.belongsToAudience(revision.audience())) return "当前成员已不属于清单受众组";
+        if (!revision.openAt(OffsetDateTime.now(clock))) return "当前不在开放领取窗口内";
+        return eligibility.accessProblem(release.workspaceId(), item, revision, OffsetDateTime.now(clock));
     }
 
     /**
@@ -461,6 +456,26 @@ public class ClaimApplicationService {
         return versions.findByWorkspaceAndId(workspaceId, versionId);
     }
 
+    /** 所有领取后的取用操作复核当前受众、窗口、许可与文件状态，拒绝事件独立留存。 */
+    private void requireCurrentAccess(Claim claim, UUID actorId, RequestMetadata request) {
+        var context = access.require(claim.workspaceId(), actorId, WorkspacePermission.CLAIM_USE, request);
+        Release release = requireActiveClaimRelease(claim, actorId, request);
+        requireOpen(release, actorId, request);
+        ReleaseRevision revision = revisionForClaim(claim, release);
+        if (!context.membership().belongsToAudience(revision.audience())) {
+            denyClaim(claim.workspaceId(), actorId, release.id(), "当前成员已不属于清单受众组", AuditAction.CLAIM_ACCESS, request);
+        }
+        if (!revision.openAt(OffsetDateTime.now(clock))) {
+            denyClaim(claim.workspaceId(), actorId, release.id(), "当前不在开放领取窗口内", AuditAction.CLAIM_ACCESS, request);
+        }
+        ReleaseItem item = distribution
+                .findItem(claim.workspaceId(), revision.id(), claim.releaseItemId())
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("发布清单内容项不存在"));
+        String problem = eligibility.accessProblem(claim.workspaceId(), item, revision, OffsetDateTime.now(clock));
+        if (problem != null)
+            denyClaim(claim.workspaceId(), actorId, release.id(), problem, AuditAction.CLAIM_ACCESS, request);
+    }
+
     /** 查看、确认使用和下载均须由领取人本人执行，宽泛读权限不能代替本人身份。 */
     private Claim requireOwnClaim(UUID workspaceId, UUID claimId, UUID actorId, RequestMetadata request) {
         access.require(workspaceId, actorId, WorkspacePermission.CLAIM_USE, request);
@@ -477,22 +492,11 @@ public class ClaimApplicationService {
         return lookup.requireRelease(claim.workspaceId(), claim.releaseId());
     }
 
-    /** 领取后的访问仍要求清单开放，无需再次判断新领取的时间窗口。 */
+    /** 检查清单状态；受众与窗口由统一取用校验补充。 */
     private void requireOpen(Release release, UUID actorId, RequestMetadata request) {
         if (!release.isAvailable()) {
             denyClaim(
                     release.workspaceId(), actorId, release.id(), "发布清单未开放、已关闭或已失效", AuditAction.CLAIM_ACCESS, request);
-        }
-    }
-
-    /** 复核领取绑定的内容项，许可或文件资格变化时拒绝并保留审计。 */
-    private void requireEligibleItem(Claim claim, ReleaseRevision revision, UUID actorId, RequestMetadata request) {
-        ReleaseItem item = distribution
-                .findItem(claim.workspaceId(), revision.id(), claim.releaseItemId())
-                .orElseThrow(() -> new ApplicationExceptions.NotFound("发布清单内容项不存在"));
-        String problem = eligibility.problem(claim.workspaceId(), item, revision);
-        if (problem != null) {
-            denyClaim(claim.workspaceId(), actorId, claim.releaseId(), problem, AuditAction.CLAIM_ACCESS, request);
         }
     }
 

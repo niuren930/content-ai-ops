@@ -1,9 +1,9 @@
 package com.contentaiops.platform.infrastructure.config;
 
 import com.contentaiops.platform.application.file.FileUploadPolicy;
+import com.contentaiops.platform.application.file.UploadPolicy;
 import com.contentaiops.platform.application.importing.ImportPolicy;
 import com.contentaiops.platform.application.port.out.file.FileStorage;
-import com.contentaiops.platform.application.upload.UploadPolicy;
 import com.contentaiops.platform.infrastructure.storage.LocalFileStorage;
 import java.nio.file.Path;
 import java.util.Arrays;

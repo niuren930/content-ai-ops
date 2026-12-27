@@ -1,4 +1,4 @@
-package com.contentaiops.platform.application.upload;
+package com.contentaiops.platform.application.file;
 
 import java.util.Locale;
 import java.util.Set;

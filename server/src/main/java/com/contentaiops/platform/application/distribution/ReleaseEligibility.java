@@ -53,6 +53,15 @@ public class ReleaseEligibility {
         };
     }
 
+    /** 实际取用除全期覆盖外，许可还必须在请求时刻有效；提前准备清单不受此限制。 */
+    String accessProblem(UUID workspaceId, ReleaseItem item, ReleaseRevision revision, java.time.OffsetDateTime now) {
+        String problem = problem(workspaceId, item, revision);
+        if (problem != null) return problem;
+        var version = versions.find(workspaceId, item.assetId(), item.assetVersionId())
+                .orElseThrow();
+        return version.content().sourceLicense().validAt(now) ? null : "许可尚未生效或已经过期";
+    }
+
     /** 按资产、版本、许可、文件顺序短路，避免改变多个条件同时失败时的提示。 */
     private Result check(UUID workspaceId, UUID assetId, UUID versionId, PublicationScope scope) {
         var asset = assets.findById(workspaceId, assetId).orElse(null);
@@ -61,7 +70,9 @@ public class ReleaseEligibility {
         var version = versions.find(workspaceId, assetId, versionId).orElse(null);
         if (version == null) return Result.VERSION_MISSING;
         if (version.status() != VersionStatus.PUBLISHED) return Result.UNPUBLISHED;
-        if (!version.hasVerifiedLicenseFor(scope)) return Result.UNLICENSED;
+        if (version.publication() == null
+                || !version.publication().covers(scope)
+                || !version.hasVerifiedLicenseFor(scope)) return Result.UNLICENSED;
         for (UUID fileId : version.content().fileIds()) {
             var file = files.findById(workspaceId, fileId).orElse(null);
             if (file == null) return Result.FILE_MISSING;

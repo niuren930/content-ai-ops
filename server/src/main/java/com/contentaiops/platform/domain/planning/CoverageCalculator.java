@@ -5,6 +5,8 @@ import java.util.*;
 
 /** 纯领域覆盖算法：按用途、许可全期、类型、内容去重、需求上限和渠道回执计算覆盖。 */
 public final class CoverageCalculator {
+    /** 就绪优先与独立资产去重的稳定规则版本，历史批次保留旧值。 */
+    public static final String RULES_VERSION = "CORE-COVERAGE-3";
     /** 工具类不允许实例化。 */
     private CoverageCalculator() {}
 
@@ -29,9 +31,13 @@ public final class CoverageCalculator {
         if (active.isEmpty()) {
             return new CoverageCalculation(List.of(), CoverageSummary.empty("NO_REQUIRED_ITEMS"));
         }
-        // 候选按版本创建时间倒序、资产 ID 升序排序，保证去重与容量截断结果确定且优先选用最新内容
+        // 先选渠道已就绪候选，再按时间与稳定 ID 排序；去重和封顶不得挤掉可用资料
         List<CoverageCandidate> ordered = candidates.stream()
-                .sorted(Comparator.comparing(CoverageCandidate::versionCreatedAt, Comparator.reverseOrder())
+                .sorted(Comparator.<CoverageCandidate, Boolean>comparing(
+                                candidate -> channelReadyVersionIds == null
+                                        || channelReadyVersionIds.contains(candidate.versionId()),
+                                Comparator.reverseOrder())
+                        .thenComparing(CoverageCandidate::versionCreatedAt, Comparator.reverseOrder())
                         .thenComparing(candidate -> candidate.assetId().toString()))
                 .toList();
         Map<UUID, DraftLine> linesByRequirement = new LinkedHashMap<>();
@@ -89,12 +95,13 @@ public final class CoverageCalculator {
         RequirementRevision revision = snapshot.revision();
         EnumMap<CoverageReason, Integer> exclusions = new EnumMap<>(CoverageReason.class);
         Set<String> digests = new HashSet<>();
+        Set<UUID> assets = new HashSet<>();
         List<CoverageCandidate> selected = new ArrayList<>();
         var scope = plan.publicationScope();
         for (CoverageCandidate candidate : candidates) {
             CoverageReason reason = exclusionReason(scope, revision, candidate);
             // 先判断硬性排除条件，再按逻辑摘要去重，保证同一内容只入选一次
-            if (reason == null && !digests.add(candidate.logicalDigest())) {
+            if (reason == null && (!digests.add(candidate.logicalDigest()) || !assets.add(candidate.assetId()))) {
                 reason = CoverageReason.DUPLICATE_CONTENT;
             }
             // 合格候选达到需求数量上限后其余均计为容量超出

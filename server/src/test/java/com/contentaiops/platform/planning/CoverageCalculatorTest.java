@@ -107,6 +107,25 @@ class CoverageCalculatorTest {
         assertFalse(result.summary().fullyCovered());
     }
 
+    /** 新增未上架候选或同摘要副本不得挤掉已就绪资料。 */
+    @Test
+    void readyCandidatesSurviveCapacityAndDuplicateFiltering() {
+        var a = candidate("ready-a", "guide", "a", NOW, true, LicenseStatus.VERIFIED);
+        var b = candidate("ready-b", "guide", "b", NOW.plusHours(1), true, LicenseStatus.VERIFIED);
+        var newer = candidate("new", "guide", "c", NOW.plusHours(2), true, LicenseStatus.VERIFIED);
+        var duplicate = candidate("duplicate", "guide", "a", NOW.plusHours(3), true, LicenseStatus.VERIFIED);
+        var result = CoverageCalculator.calculate(
+                plan(),
+                List.of(requirement("guide", "guide", 2, true)),
+                List.of(newer, duplicate, a, b),
+                Set.of(a.versionId(), b.versionId()));
+        assertEquals(2, result.lines().getFirst().readyQuantity());
+        assertEquals(0, result.lines().getFirst().pendingListingQuantity());
+        assertEquals(
+                Set.of(a.versionId(), b.versionId()),
+                Set.copyOf(result.lines().getFirst().selectedVersionIds()));
+    }
+
     private static boolean hasReason(CoverageLine line, CoverageReason reason) {
         return line.exclusions().stream().anyMatch(item -> item.reason() == reason);
     }

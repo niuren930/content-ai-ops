@@ -259,14 +259,22 @@ public final class PlanningResponses {
     }
 
     /** 最近覆盖批次、需求行和持续缺口。 */
-    public record CoverageView(Plan plan, CoverageRun run, List<CoverageLine> lines, List<Gap> gaps) {
+    public record CoverageView(
+            Plan plan,
+            CoverageRun run,
+            List<CoverageLine> lines,
+            List<Gap> gaps,
+            boolean stale,
+            List<DeadlineSnapshot> deadlines) {
         /** 将应用层覆盖视图映射为接口响应模型。 */
         public static CoverageView from(com.contentaiops.platform.application.planning.CoverageView value) {
             return new CoverageView(
                     Plan.from(value.plan()),
                     value.run() == null ? null : CoverageRun.from(value.run()),
                     value.lines().stream().map(CoverageLine::from).toList(),
-                    value.gaps().stream().map(Gap::from).toList());
+                    value.gaps().stream().map(Gap::from).toList(),
+                    value.stale(),
+                    value.deadlines());
         }
     }
 }

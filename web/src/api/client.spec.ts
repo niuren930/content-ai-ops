@@ -136,6 +136,32 @@ describe('PlatformApi', () => {
     expect(client.request).toHaveBeenCalledWith('/workspaces/workspace-1/assets?page=2&size=20')
   })
 
+  it.each(['READY_FOR_CONFIRM', 'IMPORTED'])('recovers a committed %s result after a lost upload response', async state => {
+    const saved = { id: 'job', status: state }
+    const request = vi.fn().mockResolvedValueOnce({ id: 'job', status: 'QUEUED' })
+      .mockResolvedValueOnce({ id: 'job', status: 'UPLOADING' }).mockResolvedValueOnce(saved)
+    const upload = vi.fn().mockRejectedValue(new Error('lost response'))
+    const api = new PlatformApi({ request, upload } as unknown as ApiClient)
+    await expect(api.uploadJob('workspace', new File(['x'], 'note.txt'), 'batch', {})).resolves.toEqual(saved)
+    expect(upload).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenLastCalledWith('/workspaces/workspace/upload-jobs/job/interrupt', { method: 'POST' })
+  })
+
+  it('records an interrupted prepared upload before surfacing the network failure', async () => {
+    const queued = { id: 'job', status: 'QUEUED' }
+    const failed = { id: 'job', status: 'FAILED', failureCode: 'UPLOAD_INTERRUPTED' }
+    const request = vi.fn()
+      .mockResolvedValueOnce(queued)
+      .mockResolvedValueOnce({ ...queued, status: 'UPLOADING' })
+      .mockResolvedValueOnce(failed)
+    const upload = vi.fn().mockRejectedValue(new Error('network'))
+    const api = new PlatformApi({ request, upload } as unknown as ApiClient)
+    const status = vi.fn()
+    await expect(api.uploadJob('workspace', new File(['x'], 'note.txt'), 'batch', { onStatus: status })).rejects.toThrow('network')
+    expect(request).toHaveBeenLastCalledWith('/workspaces/workspace/upload-jobs/job/interrupt', { method: 'POST' })
+    expect(status).toHaveBeenCalledWith(failed)
+  })
+
   it('uses multipart upload and binary download routes for asset files', async () => {
     const request = vi.fn().mockResolvedValue({ fileId: 'file-1' })
     const download = vi.fn().mockResolvedValue(new Blob(['hello']))
@@ -154,5 +180,68 @@ describe('PlatformApi', () => {
       }),
     )
     expect(download).toHaveBeenCalledWith('/workspaces/workspace-1/files/file-1/content')
+  })
+})
+
+
+describe('ApiClient upload transport', () => {
+  /** 传输替身只模拟浏览器事件，验证令牌、字节进度、错误和 AbortSignal。 */
+  function fakeTransport() {
+    const instances: FakeUpload[] = []
+    class FakeUpload {
+      status = 200
+      responseText = JSON.stringify({ data: { id: 'uploaded' } })
+      upload: { onprogress: ((event: ProgressEvent) => void) | null } = { onprogress: null }
+      onload: (() => void | Promise<void>) | null = null
+      onabort: (() => void) | null = null
+      onerror: (() => void) | null = null
+      open = vi.fn()
+      setRequestHeader = vi.fn()
+      getResponseHeader = vi.fn(() => 'request-upload')
+      send = vi.fn()
+      abort = vi.fn(() => this.onabort?.())
+      constructor() { instances.push(this) }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeUpload)
+    return instances
+  }
+
+  it('forwards real progress, the session header and response data', async () => {
+    const requests = fakeTransport()
+    try {
+      const client = new ApiClient()
+      client.setToken('session')
+      const progress = vi.fn()
+      const pending = client.upload<{ id: string }>('/files', new FormData(), { onProgress: progress })
+      requests[0]!.upload.onprogress?.({ loaded: 5, total: 10, lengthComputable: true } as ProgressEvent)
+      await requests[0]!.onload?.()
+      await expect(pending).resolves.toEqual({ id: 'uploaded' })
+      expect(progress).toHaveBeenCalledWith(5, 10)
+      expect(requests[0]!.setRequestHeader).toHaveBeenCalledWith('satoken', 'session')
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('aborts an in-flight request and does not clear a newer token after a late unauthorized response', async () => {
+    const requests = fakeTransport()
+    try {
+      const client = new ApiClient()
+      const expired = vi.fn()
+      client.setUnauthorizedHandler(expired)
+      client.setToken('old')
+      const controller = new AbortController()
+      const aborted = client.upload('/files', new FormData(), { signal: controller.signal })
+      const rejected = expect(aborted).rejects.toMatchObject({ name: 'AbortError' })
+      controller.abort()
+      await rejected
+      expect(requests[0]!.abort).toHaveBeenCalledOnce()
+      const stale = client.upload('/files', new FormData())
+      const staleRejected = expect(stale).rejects.toMatchObject({ status: 401 })
+      client.setToken('new')
+      requests[1]!.status = 401
+      requests[1]!.responseText = JSON.stringify({ detail: '会话已失效' })
+      await requests[1]!.onload?.()
+      await staleRejected
+      expect(expired).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
   })
 })

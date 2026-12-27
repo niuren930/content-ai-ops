@@ -109,6 +109,7 @@ public class WorkspaceController {
                 workspaceId,
                 userId,
                 request.roles(),
+                request.deniedPermissions(),
                 request.status(),
                 request.lockVersion(),
                 currentUser.requireId(),

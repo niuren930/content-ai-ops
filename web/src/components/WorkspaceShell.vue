@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 import type { Asset, AssetFile, AuditEvent, Member, MemberAudienceUpdate, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
 import AuditPanel from './AuditPanel.vue'
+import UploadPolicyPanel from './UploadPolicyPanel.vue'
 import MembersPanel from './MembersPanel.vue'
 import OverviewPanel from './OverviewPanel.vue'
 import type { PlatformApi } from '../api/platform'
@@ -191,6 +192,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :assets="props.assets"
         :permissions="props.permissions"
         @changed="emit('refreshWorkspace')"
+        @open-asset="openAsset"
       />
       <PlanningPanel
         v-else-if="props.page === 'planning' && can('PLAN_READ') && props.api"
@@ -241,6 +243,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
       />
       <AuditPanel v-else-if="props.page === 'audit' && can('WORKSPACE_VIEW_AUDIT')" :events="props.auditEvents" :denied="props.auditDenied" />
       <p v-else class="notice">当前角色无权打开此页面，请返回概览或重新选择工作空间。</p>
+      <UploadPolicyPanel v-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS') && props.api" :key="'upload-policy-' + props.selectedWorkspaceId" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
       <AssetVersionsPanel
         v-if="!props.workspaceLoading && props.page === 'assets' && can('ASSET_READ') && props.api && props.assets.find(asset => asset.id === props.selectedAssetId)"
         :key="`${props.selectedWorkspaceId}/${props.selectedAssetId}`"

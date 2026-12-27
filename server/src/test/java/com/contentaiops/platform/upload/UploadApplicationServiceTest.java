@@ -23,6 +23,8 @@ import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.file.AssetFileApplicationService;
 import com.contentaiops.platform.application.file.FileUploadCommand;
 import com.contentaiops.platform.application.file.FileUploadPolicy;
+import com.contentaiops.platform.application.file.UploadPolicy;
+import com.contentaiops.platform.application.file.UploadPrechecker;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
@@ -35,8 +37,6 @@ import com.contentaiops.platform.application.upload.UploadApplicationService;
 import com.contentaiops.platform.application.upload.UploadBatchCancelResult;
 import com.contentaiops.platform.application.upload.UploadBatchDetail;
 import com.contentaiops.platform.application.upload.UploadJobDetail;
-import com.contentaiops.platform.application.upload.UploadPolicy;
-import com.contentaiops.platform.application.upload.UploadPrechecker;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.Asset;
@@ -142,18 +142,30 @@ class UploadApplicationServiceTest {
         return new UploadApplicationService(
                 uploadJobs,
                 files,
-                outbox,
                 workspaces,
-                storage,
                 access,
                 audit,
-                new FileUploadPolicy(1024),
-                new UploadPolicy(Set.of("pdf", "txt", "png"), quota),
-                new UploadPrechecker(),
                 assetService,
                 versionService,
                 fileService,
-                CLOCK);
+                CLOCK,
+                new com.contentaiops.platform.application.file.FileIntakeService(
+                        files,
+                        storage,
+                        workspaces,
+                        new com.contentaiops.platform.application.file.WorkspaceUploadPolicyService(
+                                org.mockito.Mockito.mock(
+                                        com.contentaiops.platform.application.port.out.file
+                                                .WorkspaceUploadPolicyRepository.class),
+                                workspaces,
+                                access,
+                                audit,
+                                new FileUploadPolicy(1024),
+                                new UploadPolicy(Set.of("pdf", "txt", "png"), quota),
+                                new UploadPrechecker()),
+                        new UploadPrechecker(),
+                        outbox,
+                        CLOCK));
     }
 
     private WorkspaceContext context(WorkspaceRole role) {
@@ -215,6 +227,9 @@ class UploadApplicationServiceTest {
         when(access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, REQUEST))
                 .thenReturn(operatorContext);
         when(uploadJobs.lockById(workspaceId, job.id())).thenReturn(Optional.of(job));
+        org.mockito.Mockito.lenient()
+                .when(uploadJobs.findById(workspaceId, job.id()))
+                .thenReturn(Optional.of(job));
         when(files.findById(workspaceId, file.id())).thenReturn(Optional.of(file));
     }
 
@@ -240,7 +255,8 @@ class UploadApplicationServiceTest {
         assertNotNull(job.batchId());
         assertNotNull(job.fileObjectId());
         assertNull(job.duplicateFileId());
-        verify(workspaces).lockQualification(workspaceId);
+        // 兼容入口先锁空间再锁批次，公共存储在落盘前再次复核同一空间锁。
+        verify(workspaces, org.mockito.Mockito.times(2)).lockQualification(workspaceId);
         verify(storage).put(anyString(), any(Path.class));
         verify(outbox).append(any(OutboxEvent.class));
         verify(audit)
@@ -332,7 +348,7 @@ class UploadApplicationServiceTest {
         when(storage.open(existing.objectKey())).thenAnswer(invocation -> new ByteArrayInputStream(HELLO));
         when(files.findById(workspaceId, existingFileId)).thenReturn(Optional.of(existing));
         UUID linkedAssetId = UUID.randomUUID();
-        when(uploadJobs.findLinkedAssets(workspaceId, existingFileId))
+        when(uploadJobs.findLinkedAssets(workspaceId, existingFileId, null))
                 .thenReturn(List.of(new DuplicateAsset(linkedAssetId, "已有指南", "DRAFT")));
         when(uploadJobs.create(any(UploadJob.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -452,6 +468,9 @@ class UploadApplicationServiceTest {
 
         UploadJob skipJob = readyJob(file);
         when(uploadJobs.lockById(workspaceId, skipJob.id())).thenReturn(Optional.of(skipJob));
+        org.mockito.Mockito.lenient()
+                .when(uploadJobs.findById(workspaceId, skipJob.id()))
+                .thenReturn(Optional.of(skipJob));
         UploadJobDetail skipped = service.confirm(
                 workspaceId, skipJob.id(), ConfirmAction.SKIP, null, null, null, null, actorId, REQUEST);
         assertEquals(UploadJobStatus.CANCELLED, skipped.job().status());
@@ -480,6 +499,9 @@ class UploadApplicationServiceTest {
 
         UploadJob otherJob = readyJob(file);
         when(uploadJobs.lockById(workspaceId, otherJob.id())).thenReturn(Optional.of(otherJob));
+        org.mockito.Mockito.lenient()
+                .when(uploadJobs.findById(workspaceId, otherJob.id()))
+                .thenReturn(Optional.of(otherJob));
         VersionContent foreign = versionContent(List.of(UUID.randomUUID()));
         assertThrows(
                 ApplicationExceptions.BadRequest.class,
@@ -511,6 +533,9 @@ class UploadApplicationServiceTest {
         UploadJob rejected = UploadJob.failed(
                 workspaceId, batchId, "note.txt", "text/plain", actorId, NOW, "", "EMPTY_FILE", "文件内容不能为空");
         when(uploadJobs.lockById(workspaceId, rejected.id())).thenReturn(Optional.of(rejected));
+        org.mockito.Mockito.lenient()
+                .when(uploadJobs.findById(workspaceId, rejected.id()))
+                .thenReturn(Optional.of(rejected));
         assertThrows(
                 ApplicationExceptions.Conflict.class,
                 () -> service.confirm(
@@ -531,6 +556,9 @@ class UploadApplicationServiceTest {
         UploadJob imported = readyJob(file);
         imported.confirm(ConfirmAction.CREATE_ASSET, UUID.randomUUID(), null, NOW);
         when(uploadJobs.lockById(workspaceId, imported.id())).thenReturn(Optional.of(imported));
+        org.mockito.Mockito.lenient()
+                .when(uploadJobs.findById(workspaceId, imported.id()))
+                .thenReturn(Optional.of(imported));
         assertThrows(UploadJobStateException.class, () -> service.cancel(workspaceId, imported.id(), actorId, REQUEST));
     }
 
@@ -628,6 +656,9 @@ class UploadApplicationServiceTest {
         UploadJob original = UploadJob.failed(
                 workspaceId, batch.id(), "note.txt", "text/plain", actorId, NOW, "", "EMPTY_FILE", "文件为空");
         when(uploadJobs.lockById(workspaceId, original.id())).thenReturn(Optional.of(original));
+        org.mockito.Mockito.lenient()
+                .when(uploadJobs.findById(workspaceId, original.id()))
+                .thenReturn(Optional.of(original));
         when(uploadJobs.hasActiveRetry(workspaceId, original.id())).thenReturn(false);
         when(uploadJobs.findBatch(workspaceId, batch.id())).thenReturn(Optional.of(batch));
         when(files.findBySha256(eq(workspaceId), anyString())).thenReturn(Optional.empty());
@@ -661,6 +692,9 @@ class UploadApplicationServiceTest {
                 .thenReturn(operatorContext);
         UploadJob ready = readyJob(storedFile(UUID.randomUUID(), SecurityStatus.CLEAN));
         when(uploadJobs.lockById(workspaceId, ready.id())).thenReturn(Optional.of(ready));
+        org.mockito.Mockito.lenient()
+                .when(uploadJobs.findById(workspaceId, ready.id()))
+                .thenReturn(Optional.of(ready));
         assertThrows(
                 ApplicationExceptions.Conflict.class,
                 () -> service.retry(
@@ -674,6 +708,9 @@ class UploadApplicationServiceTest {
         UploadJob failed = UploadJob.failed(
                 workspaceId, batchId, "note.txt", "text/plain", actorId, NOW, "", "EMPTY_FILE", "文件为空");
         when(uploadJobs.lockById(workspaceId, failed.id())).thenReturn(Optional.of(failed));
+        org.mockito.Mockito.lenient()
+                .when(uploadJobs.findById(workspaceId, failed.id()))
+                .thenReturn(Optional.of(failed));
         when(uploadJobs.hasActiveRetry(workspaceId, failed.id())).thenReturn(true);
         assertThrows(
                 ApplicationExceptions.Conflict.class,
@@ -732,6 +769,9 @@ class UploadApplicationServiceTest {
         when(uploadJobs.listByBatch(workspaceId, batch.id(), null)).thenReturn(jobs);
         for (UploadJob job : jobs) {
             when(uploadJobs.lockById(workspaceId, job.id())).thenReturn(Optional.of(job));
+            org.mockito.Mockito.lenient()
+                    .when(uploadJobs.findById(workspaceId, job.id()))
+                    .thenReturn(Optional.of(job));
         }
 
         UploadBatchCancelResult result = service.cancelBatch(workspaceId, batch.id(), actorId, REQUEST);

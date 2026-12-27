@@ -4,7 +4,7 @@ openapi: 3.1.0
 info:
   title: "内容资产与 AI 运营平台接口"
   version: 0.5.0
-  description: "提供账号认证、工作空间隔离、成员多角色与显式受众、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核、发布清单、渠道回执、受控领取、撤回处置、反馈闭环、基础导出及审计接口。版本入库不等同于对外发放；发布清单锁定具体版本，领取后每次访问仍重新鉴权。"
+  description: "提供账号认证、工作空间隔离、成员多角色与显式受众、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核、发布清单、渠道回执、受控领取、撤回处置、反馈闭环、基础导出及审计接口。版本入库不等同于对外发放；发布清单锁定具体版本，领取后每次访问仍重新鉴权，复核当前受众、开放窗口、许可有效期和显式拒绝。"
 # 本地服务地址，客户端部署地址由各运行环境配置。
 servers:
   - description: "本地开发 API 服务地址。"
@@ -971,7 +971,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/plans/{planId}/coverage":
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
     get:
-      description: "需要 PLAN_READ 权限，返回最近完整覆盖批次、结果行和持续缺口；尚无批次时 run 为空，不伪造覆盖结果。"
+      description: "需要 PLAN_READ 权限，返回最近完整批次、结果行、缺口、输入过时标识及截止留档；查询时冻结到期记录，缺少截止前证据时待核验，尚无批次时 run 为空。"
       summary: "查询最近完整覆盖批次"
       tags: ["计划与缺口"]
       security: [{ SaToken: [] }]
@@ -987,7 +987,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/plans/{planId}/coverage/recalculate":
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
     post:
-      description: "需要 COVERAGE_RUN 权限和 UUID 幂等键。按当前正式版本、类型、许可范围、完整使用窗口和去重规则一次冻结批次；渠道回执未接入时 ready 只表示内容就绪。"
+      description: "需要 COVERAGE_RUN 权限和 UUID 幂等键。按当前正式版本、类型、许可范围、完整使用窗口和去重规则一次冻结批次；按渠道已核验优先排序，在资产与摘要去重后封顶；冻结输入水位和渠道就绪集合。"
       summary: "计算覆盖并追加不可变批次"
       tags: ["计划与缺口"]
       security: [{ SaToken: [] }]
@@ -1062,7 +1062,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
-      description: "需要 WORK_ORDER_CREATE 权限和 UUID 幂等键。服务端锁计划与缺口，校验需求修订和可派份额，原子预占并创建暂存资产；重复键不重复预占。"
+      description: "需要 WORK_ORDER_CREATE 权限和 UUID 幂等键。服务端依次锁空间资格、计划与缺口，拒绝依据过时输入的缺口，校验需求修订和可派份额，原子预占并创建暂存资产；重复键不重复预占。"
       summary: "从开放缺口创建制作单并预占份额"
       tags: ["制作与审核"]
       security: [{ SaToken: [] }]
@@ -1441,7 +1441,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/open":
     post:
       summary: "开放发布清单领取"
-      description: "需要 RELEASE_CONTROL 权限。开放前逐项确认最新回执通过、版本仍为正式发布且许可和文件有效；开放后仅匹配受众组且处于窗口内的使用者可领取。"
+      description: "需要 RELEASE_CONTROL 权限。开放前重新检查计划必需资料整包数量及同内容去重，缺件拒绝开放；部分发放须建立明确子计划并在清单备注保存审批依据。逐项确认最新回执通过、版本仍为正式发布且许可和文件有效；开放后仅匹配受众组且处于窗口内的使用者可领取。"
       security: [{ SaToken: [] }]
       tags: ["发布与领取"]
       operationId: openRelease
@@ -1641,7 +1641,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/claims/{claimId}/view":
     post:
       summary: "记录领取内容查看"
-      description: "需要 CLAIM_USE 权限。仅领取人本人可追加 VIEWED 事件；查看不会替代下载或确认使用证据。"
+      description: "需要 CLAIM_USE 权限。仅领取人本人可追加 VIEWED 事件；复核当前权限、受众、开放窗口及许可有效期，查看不会替代下载或确认使用证据。"
       security: [{ SaToken: [] }]
       tags: ["发布与领取"]
       operationId: recordClaimView
@@ -1659,7 +1659,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/claims/{claimId}/confirm-use":
     post:
       summary: "确认已经使用领取内容"
-      description: "需要 CLAIM_USE 权限。仅领取人本人可追加 CONFIRMED_USE 事件；有效领取仍要求版本为正式发布且许可已核验。"
+      description: "需要 CLAIM_USE 权限。仅领取人本人可追加 CONFIRMED_USE 事件；每次重新检查当前受众、开放窗口、许可当前有效性、版本及文件，权限拒绝优先。"
       security: [{ SaToken: [] }]
       tags: ["发布与领取"]
       operationId: confirmClaimUse
@@ -1708,7 +1708,7 @@ paths:
       - $ref: '#/components/parameters/FilePathId'
     get:
       summary: "下载领取版本文件"
-      description: "需要 CLAIM_USE 权限且为领取人本人。每次下载重新检查领取有效、清单仍开放、版本正式发布、许可覆盖、文件摘要来源与安全状态；成功后追加 DOWNLOADED 事件。"
+      description: "需要 CLAIM_USE 权限且为领取人本人。每次下载重新检查当前权限与显式受众、领取有效、清单开放窗口、版本正式发布、许可当前有效性及范围、文件摘要来源与安全状态；成功后追加 DOWNLOADED 事件。"
       security: [{ SaToken: [] }]
       tags: ["发布与领取"]
       operationId: downloadClaimFile
@@ -2005,7 +2005,7 @@ paths:
         schema: { type: string, format: uuid }
     post:
       summary: "取消上传批次中的未入库任务"
-      description: "需要 FILE_WRITE 权限。按固定顺序锁定并取消批次内待确认、失败和隔离任务，状态收敛为 CANCELLED；已确认登记（IMPORTED）任务保持原状，不删除已存储文件、已登记资产或版本。重复调用保持幂等并返回本次新取消、保留已入库和原本已取消的任务数量；受派范围成员只能取消本人批次中的本人任务，取消动作写审计。"
+      description: "需要 FILE_WRITE 权限。按固定顺序锁定并取消批次内排队、传输、预检、待确认、失败和隔离任务，状态收敛为 CANCELLED；已确认登记（IMPORTED）任务保持原状，不删除已存储文件、已登记资产或版本。重复调用保持幂等并返回本次新取消、保留已入库和原本已取消的任务数量；写入范围受限的成员只能取消本人批次中的本人任务，VIEWER 等广泛读取角色不扩大该写入范围。批次封闭后禁止追加、重试、迟到的接收结果和首次确认登记，已确认结果仍可幂等读取；取消动作写审计。"
       security: [{ SaToken: [] }]
       tags: ["上传与导入"]
       operationId: cancelUploadBatch
@@ -2146,7 +2146,7 @@ paths:
       - $ref: '#/components/parameters/UploadJobPathId'
     post:
       summary: "确认上传任务"
-      description: "需要 FILE_WRITE 权限；新建资产、关联资产或追加版本时还需具备资产写入权限与范围。CREATE_ASSET 创建草稿资产并关联当前文件；LINK_EXISTING 将文件关联到指定草稿资产；APPEND_VERSION 关联文件并创建仅引用当前文件的草稿版本；SKIP 跳过且不登记。同一动作的重复确认返回首次结果，已按其他动作处理或当前状态不可确认时返回 409；隔离文件与安全扫描失败文件不能确认登记。"
+      description: "需要 FILE_WRITE 权限与任务写入范围；VIEWER 等广泛读取角色不扩大写入范围。已取消批次禁止首次确认，已经完成的同动作重放仍返回首次结果。新建资产、关联资产或追加版本时还需具备资产写入权限与范围。CREATE_ASSET 创建草稿资产并关联当前文件；LINK_EXISTING 将文件关联到指定草稿资产；APPEND_VERSION 关联文件并创建仅引用当前文件的草稿版本；SKIP 跳过且不登记。同一动作的重复确认返回首次结果，已按其他动作处理或当前状态不可确认时返回 409；隔离文件与安全扫描失败文件不能确认登记。"
       security: [{ SaToken: [] }]
       tags: ["上传与导入"]
       operationId: confirmUploadJob
@@ -2174,7 +2174,7 @@ paths:
       - $ref: '#/components/parameters/UploadJobPathId'
     post:
       summary: "取消上传任务"
-      description: "需要 FILE_WRITE 权限。取消尚未确认登记的上传任务，状态变为 CANCELLED，不删除已存储的文件对象，也不影响已确认入库的资产与版本；已取消任务重复调用保持幂等，已确认登记任务返回 409。"
+      description: "需要 FILE_WRITE 权限与任务写入范围；VIEWER 等广泛读取角色不扩大写入范围。可取消排队、传输或预检中的任务。取消尚未确认登记的上传任务，状态变为 CANCELLED，不删除已存储的文件对象，也不影响已确认入库的资产与版本；已取消任务重复调用保持幂等，已确认登记任务返回 409。"
       security: [{ SaToken: [] }]
       tags: ["上传与导入"]
       operationId: cancelUploadJob
@@ -2196,7 +2196,7 @@ paths:
       - $ref: '#/components/parameters/UploadJobPathId'
     post:
       summary: "单项重试失败或隔离的上传任务"
-      description: "需要 FILE_WRITE 权限。仅 FAILED 或 QUARANTINED 任务可以重试，原任务保持不变以保留失败历史；已存在待确认或已登记的重试任务时返回 409。使用 multipart/form-data 的 file 字段提交替换文件，服务端使用替换文件自身原始文件名在同一批次重新执行完整预检，生成通过 retryOfJobId 指向原任务的新上传任务并返回 201；新任务可能进入 READY_FOR_CONFIRM、FAILED 或 QUARANTINED。单项重试不会创建资产或版本，不重复写入其他已成功文件。"
+      description: "需要 FILE_WRITE 权限。仅 FAILED 或 QUARANTINED 任务可以重试，原任务保持不变以保留失败历史；已存在排队、传输、预检、待确认或已登记的重试任务时返回 409。读取角色不扩大写入范围，已取消批次禁止重试。使用 multipart/form-data 的 file 字段提交替换文件，服务端使用替换文件自身原始文件名在同一批次重新执行完整预检，生成通过 retryOfJobId 指向原任务的新上传任务并返回 201；新任务可能进入 READY_FOR_CONFIRM、FAILED 或 QUARANTINED。单项重试不会创建资产或版本，不重复写入其他已成功文件。"
       security: [{ SaToken: [] }]
       tags: ["上传与导入"]
       operationId: retryUploadJob
@@ -2212,7 +2212,7 @@ paths:
               required: [file]
               properties:
                 file:
-                  description: "替换原失败或隔离文件的待预检文件；扩展名与预检类型沿用原任务文件名，实际内容重新校验。"
+                  description: "替换原失败或隔离文件的待预检文件；使用替换文件自身文件名提取扩展名并重新探测类型，实际内容由服务端重新校验。"
                   type: string
                   format: binary
       responses:
@@ -2355,6 +2355,162 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/upload-policy":
+    get:
+      summary: "查询空间上传限制"
+      description: "上传人或空间管理员可查看开始上传前的类型、单文件字节上限和空间配额；未配置时继承部署默认值。"
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      operationId: getApiResponseWorkspaceUploadPolicy
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      responses:
+        '200':
+          description: "操作成功，返回当前可见结果。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkspaceUploadPolicy' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      summary: "修改空间上传限制"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限和策略 lockVersion。限制不能超过部署允许类型、单文件上限和空间配额；修改不删除已有文件或授予正文权限。"
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      operationId: putApiResponseWorkspaceUploadPolicy
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      requestBody:
+        required: true
+        description: "提交的上传配置或文件身份。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WorkspaceUploadPolicy' }
+      responses:
+        '200':
+          description: "操作成功，返回当前可见结果。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkspaceUploadPolicy' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/upload-jobs/prepare":
+    post:
+      summary: "准备上传任务"
+      description: "需要 FILE_WRITE 权限和幂等键。在文件传输前保存 QUEUED，冻结文件名、声明类型与声明字节数；同一幂等键改变任一已记录元数据或批次返回冲突，并发请求不会重复创建。指定失败或隔离原任务时创建 RETRYING 新任务，原任务保持历史。取消批次不允许追加或继续确认。读取范围与写入归属分别校验，VIEWER 等只读角色不会扩大制作人的批次或任务写入范围。"
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      operationId: prepareUploadJob
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        description: "提交的上传配置或文件身份。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PrepareUploadRequest' }
+      responses:
+        '201':
+          description: "操作成功，返回当前可见结果。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUploadJob' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/start":
+    post:
+      summary: "开始上传传输"
+      description: "仅本人有效队列项可开始，状态更新为 UPLOADING。重复开始保持幂等，已结束或取消任务不能复活。"
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      operationId: startUploadJob
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/UploadJobPathId'
+      responses:
+        '200':
+          description: "操作成功，返回当前可见结果。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUploadJob' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/content":
+    post:
+      summary: "接收准备任务的文件"
+      description: "需要 FILE_WRITE 权限且为任务创建人。仅允许一个内容请求，文件名须与准备任务一致。所有入口共用扩展名、大小、配额、内容探测、加密检查、摘要和存储回读。UPLOADED、CHECKING 独立提交，取消后不写入可用结果；文件成功仍需人工确认。"
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      operationId: transferUploadJobContent
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/UploadJobPathId'
+      requestBody:
+        required: true
+        description: "提交的上传配置或文件身份。"
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/PreparedUploadContent' }
+      responses:
+        '200':
+          description: "操作成功，返回当前可见结果。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUploadJob' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/phases":
+    get:
+      summary: "查询上传阶段历史"
+      description: "先检查任务读取范围，再顺序返回服务端实际阶段及 UTC 时间，不暴露文件正文或内部存储键。"
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      operationId: getApiResponseUploadPhases
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/UploadJobPathId'
+      responses:
+        '200':
+          description: "操作成功，返回当前可见结果。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUploadPhases' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/interrupt":
+    post:
+      summary: "报告上传网络中断"
+      description: "需要 FILE_WRITE 权限且为任务创建人。将尚未完成的尝试收敛为 FAILED，允许立即单项重试；已经成功或取消的任务不会覆盖。报告失败或客户端崩溃时仍由后台超时恢复。"
+      operationId: interruptUploadJob
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/UploadJobPathId'
+      responses:
+        '200':
+          description: "返回当前任务结果。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUploadJob' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
     SaToken:
@@ -2506,6 +2662,63 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ApiError' }
   schemas:
+    WorkspaceUploadPolicy:
+      title: "空间上传限制"
+      description: "容量均为字节，空间策略不能突破部署能力；版本零表示继承默认配置。"
+      type: object
+      additionalProperties: false
+      required: [allowedExtensions, maxFileSizeBytes, workspaceQuotaBytes, lockVersion]
+      properties:
+        allowedExtensions: { type: array, maxItems: 32, items: { type: string }, description: "当前有效的小写扩展名，不含路径或通配符；部署收紧后可为空，表示暂不允许上传。修改配置必须提供非空集合。" }
+        maxFileSizeBytes: { type: integer, format: int64, minimum: 1, description: "单文件实际字节数上限。" }
+        workspaceQuotaBytes: { type: integer, format: int64, minimum: 1, description: "空间去重后的存储配额字节数。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "读取到的策略并发版本，首次默认配置为零。" }
+    ApiResponseWorkspaceUploadPolicy:
+      title: "上传限制响应"
+      description: "统一响应封装，业务数据为当前空间上传限制。"
+      type: object
+      properties:
+        code: { type: string, description: "响应代码。" }
+        message: { type: string, description: "响应说明。" }
+        requestId: { type: string, description: "请求追踪标识。" }
+        data: { $ref: '#/components/schemas/WorkspaceUploadPolicy', description: "空间上传限制。" }
+    PrepareUploadRequest:
+      title: "准备上传请求"
+      description: "在传输前登记所选文件，不接受服务器路径或任意外部地址。"
+      type: object
+      additionalProperties: false
+      required: [batchId, originalName]
+      properties:
+        batchId: { type: string, format: uuid, description: "本人可追加的上传批次。" }
+        originalName: { type: string, maxLength: 512, description: "本次所选文件的文件名，服务端归一化后绑定任务。" }
+        declaredSizeBytes: { type: integer, format: int64, minimum: 0, description: "声明字节数仅用于提前拒绝超限，文件大小仍由服务端重新计算。" }
+        declaredMimeType: { type: string, maxLength: 255, description: "客户端声明类型，只作参考，服务端重新探测。" }
+        retryOfJobId: { type: [string, 'null'], format: uuid, description: "原失败或隔离任务；指定后创建独立重试记录。" }
+    PreparedUploadContent:
+      title: "准备任务文件内容"
+      description: "通过文件选择器提交的完整文件，文件名须匹配准备任务。"
+      type: object
+      required: [file]
+      properties:
+        file: { type: string, format: binary, description: "完整文件字节，取消或中断后的重试重新选择该文件。" }
+    UploadPhase:
+      title: "上传阶段记录"
+      description: "服务端已持久化的上传阶段事实，只追加不覆盖。"
+      type: object
+      required: [id, status, recordedAt]
+      properties:
+        id: { type: integer, format: int64, description: "阶段记录递增序号。" }
+        status: { type: string, description: "上传阶段代码，与上传任务状态枚举一致。" }
+        recordedAt: { type: string, format: date-time, description: "服务端阶段记录时刻，UTC。" }
+    ApiResponseUploadPhases:
+      title: "上传阶段历史响应"
+      description: "权限过滤后的有序上传阶段记录。"
+      type: object
+      properties:
+        code: { type: string, description: "响应代码。" }
+        message: { type: string, description: "响应说明。" }
+        requestId: { type: string, description: "请求追踪标识。" }
+        data: { type: array, items: { $ref: '#/components/schemas/UploadPhase' }, description: "按实际记录顺序排列的阶段。" }
     ApiResponse:
       title: "统一成功响应"
       description: "统一成功响应，业务数据放在 data；字段名和 code 保持稳定，message 当前固定为 success。"
@@ -2604,12 +2817,21 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 160 , description: "工作空间名称。"}
         timezone: { type: string, minLength: 1, maxLength: 64 , description: "工作空间默认 IANA 时区，例如 Asia/Shanghai；本地时间输入按此时区解释。"}
+    WorkspacePermission:
+      title: "空间操作权限"
+      description: "平台受控操作的稳定权限代码，显式拒绝优先于角色允许。"
+      type: string
+      enum: [WORKSPACE_MANAGE_MEMBERS, WORKSPACE_VIEW_AUDIT, ASSET_READ, ASSET_WRITE, ASSET_REVIEW, ASSET_PUBLISH, ASSET_WITHDRAW, FILE_READ, FILE_WRITE, PLAN_READ, PLAN_MANAGE, COVERAGE_RUN, GAP_READ, GAP_MANAGE, WORK_ORDER_READ, WORK_ORDER_CREATE, WORK_ORDER_EXECUTE, WORK_ORDER_MANAGE, WORK_ORDER_REVIEW, RELEASE_READ, RELEASE_MANAGE, RELEASE_CONTROL, CLAIM_READ, CLAIM_USE, FEEDBACK_CREATE, FEEDBACK_READ, FEEDBACK_MANAGE, EXPORT_DATA]
     Membership:
       title: "空间成员配置"
       description: "空间角色、状态和操作权限；roles 是完整角色集合，permissions 是允许操作，roleCode 仅作兼容展示。"
       type: object
       required: [workspaceId, userId, username, displayName, roleCode, roles, permissions, audienceGroups, status, lockVersion]
       properties:
+        deniedPermissions:
+          type: array
+          description: "明确禁止的操作权限，优先于任意角色组合的允许项。"
+          items: { $ref: '#/components/schemas/WorkspacePermission' }
         workspaceId: { type: string, format: uuid , description: "所属工作空间标识（UUID），必须与请求路径中的空间一致。"}
         userId: { type: string, format: uuid , description: "用户账户标识（UUID）。"}
         username: { type: string , description: "登录账号名。"}
@@ -2684,6 +2906,11 @@ components:
       additionalProperties: false
       required: [roles, status, lockVersion]
       properties:
+        deniedPermissions:
+          type: array
+          maxItems: 64
+          description: "完整替换显式拒绝集合；省略保留原值，空数组清空。拒绝最后一名有效管理员的成员管理权返回冲突。"
+          items: { $ref: '#/components/schemas/WorkspacePermission' }
         roles:
           description: "明确分配的完整角色集合；管理身份不自动包含内容业务权限。"
           type: array
@@ -3647,6 +3874,23 @@ components:
         createdAt: { type: string, format: date-time, description: "缺口首次创建时间。" }
         updatedAt: { type: string, format: date-time, description: "缺口最近更新时间。" }
         lockVersion: { type: integer, minimum: 0, description: "缺口预占、释放或重算更新的乐观锁版本。" }
+    DeadlineSnapshot:
+      title: "需求截止留档"
+      description: "冻结需求数量和截止时刻，结果仅写一次；迟到补录不能改写历史履约。"
+      type: object
+      additionalProperties: false
+      required: [requirementId, requirementRevisionId, stableKey, requiredQuantity, deadlineAt, afterBaseline, status, readyQuantity, evidenceRunId, frozenAt]
+      properties:
+        requirementId: { type: string, format: uuid, description: "需求稳定身份。" }
+        requirementRevisionId: { type: string, format: uuid, description: "进入基线的需求修订。" }
+        stableKey: { type: string, description: "需求稳定编码。" }
+        requiredQuantity: { type: integer, description: "冻结的目标数量，单位为份。" }
+        deadlineAt: { type: string, format: date-time, description: "冻结的备齐截止时刻，UTC，恰在该时刻就绪属于迟到。" }
+        afterBaseline: { type: boolean, description: "是否基线后新增，为真时不改变原计划履约分母。" }
+        status: { type: string, enum: [PENDING, VERIFIED, UNVERIFIED], description: "未到截止、已核实或截止证据不足待核验。" }
+        readyQuantity: { type: [integer, 'null'], description: "截止前已核实就绪份数；未到期或缺证据时为空。" }
+        evidenceRunId: { type: [string, 'null'], format: uuid, description: "证明截止状态的不可变计算批次。" }
+        frozenAt: { type: [string, 'null'], format: date-time, description: "实际留档时刻，UTC。" }
     CoverageView:
       title: "计划覆盖视图"
       description: "当前计划配置、最近完整覆盖批次、需求结果行和持续缺口。"
@@ -3654,6 +3898,8 @@ components:
       additionalProperties: false
       required: [plan, lines, gaps]
       properties:
+        stale: { type: boolean, description: "输入资格水位、计划修订、规则或渠道时效发生变化时为真，必须重算；历史批次不覆盖。" }
+        deadlines: { type: array, items: { $ref: '#/components/schemas/DeadlineSnapshot' }, description: "首次启用冻结的截止履约记录，后增需求单独标识；缺证据不计算按期准备率。" }
         plan: { $ref: '#/components/schemas/Plan', description: "当前计划配置。" }
         run: { oneOf: [{ $ref: '#/components/schemas/CoverageRun' }, { type: "null" }], description: "最近完整覆盖批次；尚未计算时为空。" }
         lines: { type: array, items: { $ref: '#/components/schemas/CoverageLine' }, description: "最近批次的覆盖结果行。" }
@@ -4582,9 +4828,9 @@ components:
             data: { $ref: '#/components/schemas/BusinessExport', description: "接口返回的基础业务导出摘要。" }
     UploadJobStatus:
       title: "上传任务状态"
-      description: "上传任务状态枚举：READY_FOR_CONFIRM 待确认、IMPORTED 已确认登记、FAILED 失败、QUARANTINED 隔离待处置、CANCELLED 已取消；上传与预检同步执行，不返回中间态。"
+      description: "上传任务状态枚举：QUEUED 排队、RETRYING 替换重试排队、UPLOADING 传输、UPLOADED 完整接收、CHECKING 预检、READY_FOR_CONFIRM 待确认、IMPORTED 已登记、FAILED 失败、QUARANTINED 隔离、CANCELLED 取消。新传输接口独立记录中间态，兼容接口同步返回最终结果。"
       type: string
-      enum: [READY_FOR_CONFIRM, IMPORTED, FAILED, QUARANTINED, CANCELLED]
+      enum: [QUEUED, RETRYING, UPLOADING, UPLOADED, CHECKING, READY_FOR_CONFIRM, IMPORTED, FAILED, QUARANTINED, CANCELLED]
     UploadBatch:
       title: "上传批次"
       description: "一次连续上传动作的分组标识，用于上传队列按批次筛选；批次本身不代表资产或版本。"
@@ -4613,6 +4859,7 @@ components:
       type: object
       required: [id, createdBy, createdAt, totalJobs, readyCount, importedCount, failedCount, quarantinedCount, cancelledCount]
       properties:
+        inFlightCount: { type: integer, minimum: 0, description: "排队、重试、传输或预检中的任务数量。" }
         id: { type: string, format: uuid, description: "上传批次标识（UUID）。" }
         createdBy: { type: string, format: uuid, description: "创建批次的用户标识（UUID）。" }
         createdAt: { type: string, format: date-time, description: "批次创建时间，采用带时区的 ISO 8601 格式。" }

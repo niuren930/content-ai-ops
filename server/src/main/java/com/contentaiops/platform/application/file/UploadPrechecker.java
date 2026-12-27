@@ -1,4 +1,4 @@
-package com.contentaiops.platform.application.upload;
+package com.contentaiops.platform.application.file;
 
 import com.contentaiops.platform.domain.file.ContentFile;
 import java.io.IOException;

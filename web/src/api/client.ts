@@ -82,6 +82,34 @@ export class ApiClient {
     return envelope.data
   }
 
+  /** 使用浏览器上传事件提供真实传输字节，AbortSignal 取消当前请求，错误仍沿用统一鉴权处理。 */
+  upload<T>(path: string, body: FormData, options: { signal?: AbortSignal; onProgress?: (loaded: number, total: number) => void } = {}): Promise<T> {
+    const requestToken = this.token
+    return new Promise<T>((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      const abort = () => xhr.abort()
+      const cleanup = () => options.signal?.removeEventListener('abort', abort)
+      xhr.open('POST', `${this.baseUrl}${path}`)
+      if (requestToken) xhr.setRequestHeader('satoken', requestToken)
+      xhr.upload.onprogress = (event) => options.onProgress?.(event.loaded, event.lengthComputable ? event.total : 0)
+      xhr.onerror = () => { cleanup(); reject(new ApiError('上传网络中断，请重试该文件', 0, 'UPLOAD_NETWORK_ERROR', 'unknown')) }
+      xhr.onabort = () => { cleanup(); reject(new DOMException('上传已取消', 'AbortError')) }
+      xhr.onload = async () => {
+        cleanup()
+        if (xhr.status === 401 && this.token === requestToken) this.unauthorizedHandler?.()
+        if (xhr.status < 200 || xhr.status >= 300) {
+          reject(await this.toError(new Response(xhr.responseText || '{}', { status: xhr.status || 500, headers: { 'Content-Type': 'application/json', 'X-Request-Id': xhr.getResponseHeader('X-Request-Id') || '' } })))
+          return
+        }
+        try { resolve((JSON.parse(xhr.responseText) as ApiResponse<T>).data) }
+        catch { reject(new ApiError('上传响应无法读取，请刷新任务状态', xhr.status, 'INVALID_RESPONSE', 'unknown')) }
+      }
+      if (options.signal?.aborted) { reject(new DOMException('上传已取消', 'AbortError')); return }
+      options.signal?.addEventListener('abort', abort, { once: true })
+      xhr.send(body)
+    })
+  }
+
   /** 下载二进制响应并复用统一的认证、错误与会话失效处理。 */
   async download(path: string): Promise<Blob> {
     const requestToken = this.token

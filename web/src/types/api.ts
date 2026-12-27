@@ -280,7 +280,23 @@ export interface Gap {
   lockVersion: number
 }
 
+export interface DeadlineSnapshot {
+  requirementId: string
+  requirementRevisionId: string
+  stableKey: string
+  requiredQuantity: number
+  deadlineAt: string
+  afterBaseline: boolean
+  status: 'PENDING' | 'VERIFIED' | 'UNVERIFIED'
+  readyQuantity: number | null
+  evidenceRunId: string | null
+  frozenAt: string | null
+}
+
 export interface CoverageView {
+  /** 过时结果只能参考，须重新计算。 */
+  stale?: boolean
+  deadlines?: DeadlineSnapshot[]
   plan: Plan
   run: CoverageRun | null
   lines: CoverageLine[]
@@ -404,6 +420,8 @@ export interface Member {
   permissions: WorkspacePermission[]
   /** 显式分配的内容受众组，只有匹配发布受众才能领取内容。 */
   audienceGroups: string[]
+  /** 管理员配置的操作拒绝集合。 */
+  deniedPermissions?: WorkspacePermission[]
   lockVersion: number
   /** ACTIVE：有效成员；DISABLED：已停用。 */
   status: 'ACTIVE' | 'DISABLED'
@@ -601,13 +619,15 @@ export interface BusinessExport {
 }
 
 export interface MemberUpdate {
+  /** 显式拒绝优先于角色组合；省略时保留原配置。 */
+  deniedPermissions?: WorkspacePermission[]
   roles: WorkspaceRole[]
   status: Member['status']
   lockVersion: number
 }
 
 /** 上传任务状态；上传与预检同步执行，不返回中间态。 */
-export type UploadJobStatus = 'READY_FOR_CONFIRM' | 'IMPORTED' | 'FAILED' | 'QUARANTINED' | 'CANCELLED'
+export type UploadJobStatus = 'QUEUED' | 'RETRYING' | 'UPLOADING' | 'UPLOADED' | 'CHECKING' | 'READY_FOR_CONFIRM' | 'IMPORTED' | 'FAILED' | 'QUARANTINED' | 'CANCELLED'
 
 /** 上传任务确认动作。 */
 export type UploadConfirmAction = 'CREATE_ASSET' | 'APPEND_VERSION' | 'LINK_EXISTING' | 'SKIP'
@@ -627,6 +647,7 @@ export interface UploadBatchDetail extends UploadBatch {
   failedCount: number
   quarantinedCount: number
   cancelledCount: number
+  inFlightCount?: number
 }
 
 /** 批次取消结果：本次取消、保留已入库和原本已取消的任务数量。 */
@@ -800,4 +821,22 @@ export interface AuthCredentials {
   username: string
   password: string
   displayName: string
+}
+
+
+/** 空间级上传限制，容量单位均为字节。 */
+export interface WorkspaceUploadPolicy {
+  allowedExtensions: string[]
+  maxFileSizeBytes: number
+  workspaceQuotaBytes: number
+  lockVersion: number
+}
+
+/** 网络上传事件与任务登记回调，切换空间时由调用方中止。 */
+export interface UploadTransferOptions {
+  signal?: AbortSignal
+  onProgress?: (loaded: number, total: number) => void
+  onPrepared?: (job: UploadJob) => void
+  onStatus?: (job: UploadJob) => void
+  retryOfJobId?: string
 }

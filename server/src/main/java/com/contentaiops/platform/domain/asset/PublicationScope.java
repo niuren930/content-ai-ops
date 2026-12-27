@@ -24,6 +24,17 @@ public record PublicationScope(
         if (!from.isBefore(until)) throw new IllegalArgumentException("使用结束时间必须晚于开始时间");
     }
 
+    /** 判断目录入库范围是否覆盖另一发放范围，防止来源许可较宽时扩大已批准用途。 */
+    public boolean covers(PublicationScope requested) {
+        return requested != null
+                && purpose.equals(requested.purpose())
+                && audience.equals(requested.audience())
+                && channel.equals(requested.channel())
+                && region.equals(requested.region())
+                && !requested.from().isBefore(from)
+                && !requested.until().isAfter(until);
+    }
+
     /** 校验用途、受众、渠道或地域范围文本非空且不超过 160 个字符，并去除首尾空白。 */
     private static String required(String value) {
         if (value == null || value.isBlank() || value.length() > 160) {

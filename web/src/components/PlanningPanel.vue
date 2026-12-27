@@ -507,6 +507,19 @@ onMounted(() => {
             </div>
             <button v-if="canRunCoverage && selectedPlan.status === 'ACTIVE'" class="primary" type="button" :disabled="busy || requirements.length === 0" @click="runCoverage">重新计算覆盖</button>
           </div>
+          <p v-if="coverage?.stale" class="notice" role="alert">覆盖结果已过时或尚未计算。需求、版本或渠道发生变化后请重新计算，历史批次保持原值。</p>
+          <div v-if="coverage?.deadlines?.length" class="panel table-panel">
+            <h3>备齐截止留档</h3>
+            <p class="muted">首次启用冻结需求分母。基线后新增项单独展示，待核验项不计算按期准备率。截止后补录不会覆盖冻结结果。</p>
+            <table><thead><tr><th>需求</th><th>冻结目标</th><th>备齐截止</th><th>截止就绪</th><th>状态</th></tr></thead>
+              <tbody><tr v-for="entry in coverage.deadlines" :key="entry.requirementId">
+                <td>{{ entry.stableKey }}{{ entry.afterBaseline ? '（基线后新增）' : '' }}</td>
+                <td>{{ entry.requiredQuantity }}</td><td>{{ local(entry.deadlineAt) }}</td>
+                <td>{{ entry.readyQuantity ?? '待核验' }}</td>
+                <td>{{ entry.status === 'VERIFIED' ? '已核实' : entry.status === 'UNVERIFIED' ? '待核验' : '未到截止' }}</td>
+              </tr></tbody>
+            </table>
+          </div>
           <div v-if="!coverage?.run" class="panel empty">尚未形成完整覆盖批次。启用计划并点击“重新计算覆盖”后查看结果。</div>
           <template v-else>
             <div class="metric-grid coverage-metrics">
@@ -557,7 +570,7 @@ onMounted(() => {
                         v-if="canCreateWorkOrder && gap.status === 'OPEN' && gap.availableQuantity > 0"
                         class="primary"
                         type="button"
-                        @click="openWorkOrder(gap)"
+                        :disabled="coverage.stale" @click="openWorkOrder(gap)"
                       >创建制作单</button>
                       <span v-if="gap.status === 'OPEN' && gap.availableQuantity === 0" class="muted">已全部预占</span>
                     </td>

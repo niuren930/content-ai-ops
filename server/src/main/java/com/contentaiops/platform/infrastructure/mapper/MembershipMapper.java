@@ -22,7 +22,9 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                  WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
                 (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
                  WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
-                u.username, u.display_name
+                (SELECT string_agg(d.permission, ',' ORDER BY d.permission) FROM membership_permission_deny d
+                    WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
+                   u.username, u.display_name
             FROM membership m JOIN user_account u ON u.id = m.user_id
             WHERE m.workspace_id = #{workspaceId} AND m.status = 'ACTIVE' AND u.status = 'ACTIVE'
               AND EXISTS (SELECT 1 FROM membership_role r WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id AND r.role_code = 'REVIEWER')
@@ -39,6 +41,8 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                     WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
                    (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
                     WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
+                   (SELECT string_agg(d.permission, ',' ORDER BY d.permission) FROM membership_permission_deny d
+                    WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
                    u.username, u.display_name
             FROM membership m
             JOIN user_account u ON u.id = m.user_id
@@ -54,6 +58,8 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                     WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
                    (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
                     WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
+                   (SELECT string_agg(d.permission, ',' ORDER BY d.permission) FROM membership_permission_deny d
+                    WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
                    u.username, u.display_name
             FROM membership m
             JOIN user_account u ON u.id = m.user_id
@@ -72,6 +78,8 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                     WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
                    (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
                     WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
+                   (SELECT string_agg(d.permission, ',' ORDER BY d.permission) FROM membership_permission_deny d
+                    WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
                    u.username, u.display_name
             FROM membership m
             JOIN user_account u ON u.id = m.user_id
@@ -113,6 +121,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
               AND m.status = 'ACTIVE' AND u.status = 'ACTIVE'
               AND EXISTS (SELECT 1 FROM membership_role r WHERE r.workspace_id = m.workspace_id
                   AND r.user_id = m.user_id AND r.role_code IN ('OWNER', 'ADMIN'))
+              AND NOT EXISTS (SELECT 1 FROM membership_permission_deny d WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id AND d.permission = 'WORKSPACE_MANAGE_MEMBERS')
             """)
     long countOtherAdministrators(@Param("workspaceId") UUID workspaceId, @Param("excludedUserId") UUID excludedUserId);
 
@@ -124,6 +133,18 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
     /** 删除成员的全部角色关联记录，用于重建角色集合。 */
     @Delete("DELETE FROM membership_role WHERE workspace_id = #{workspaceId} AND user_id = #{userId}")
     int deleteRoles(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId);
+
+    /** 删除该成员的拒绝项，同一事务随后写入新集合。 */
+    @Delete("DELETE FROM membership_permission_deny WHERE workspace_id = #{workspaceId} AND user_id = #{userId}")
+    void deleteDenials(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId);
+
+    /** 保存一项明确拒绝的权限。 */
+    @Insert(
+            "INSERT INTO membership_permission_deny(workspace_id,user_id,permission) VALUES(#{workspaceId},#{userId},#{permission})")
+    void insertDenial(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("userId") UUID userId,
+            @Param("permission") String permission);
 
     /** 删除成员的全部受众组关联记录，用于重建受众集合。 */
     @Delete("DELETE FROM membership_audience WHERE workspace_id = #{workspaceId} AND user_id = #{userId}")

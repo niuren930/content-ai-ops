@@ -120,6 +120,20 @@ public class MembershipEntity {
         this.audienceGroups = audienceGroups;
     }
 
+    /** 当前成员显式拒绝的权限代码，以逗号分隔。 */
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private String deniedPermissions;
+
+    /** 读取查询聚合的拒绝权限。 */
+    public String getDeniedPermissions() {
+        return deniedPermissions;
+    }
+
+    /** 填充查询聚合的拒绝权限。 */
+    public void setDeniedPermissions(String value) {
+        deniedPermissions = value;
+    }
+
     /** 获取成员状态代码。 */
     public String getStatus() {
         return status;

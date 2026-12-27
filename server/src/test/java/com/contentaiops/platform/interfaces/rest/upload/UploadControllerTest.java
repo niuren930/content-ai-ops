@@ -54,7 +54,15 @@ class UploadControllerTest {
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(new UploadController(service, currentUser))
+        mockMvc = MockMvcBuilders.standaloneSetup(new UploadController(
+                        service,
+                        currentUser,
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.upload.UploadSessionService.class),
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.upload.UploadTransferService.class),
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.upload.UploadJobRepository.class)))
                 .build();
         when(currentUser.requireId()).thenReturn(ACTOR_ID);
     }
@@ -184,7 +192,7 @@ class UploadControllerTest {
     void returnsBatchDetailAndCancelsBatch() throws Exception {
         UploadBatch batch = UploadBatch.create(WORKSPACE_ID, ACTOR_ID, NOW);
         when(service.batchDetail(eq(WORKSPACE_ID), eq(batch.id()), eq(ACTOR_ID), any()))
-                .thenReturn(new UploadBatchDetail(batch, 3, 1, 1, 1, 0, 0));
+                .thenReturn(new UploadBatchDetail(batch, 3, 1, 1, 1, 0, 0, 0));
         when(service.cancelBatch(eq(WORKSPACE_ID), eq(batch.id()), eq(ACTOR_ID), any()))
                 .thenReturn(new UploadBatchCancelResult(batch.id(), 3, 2, 1, 0));
 

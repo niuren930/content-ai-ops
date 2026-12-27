@@ -22,7 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 编排计划配置、需求修订、覆盖批次计算和持续缺口维护。 */
 @Service
 public class PlanningApplicationService {
-    private static final String RULES_VERSION = "CORE-COVERAGE-2";
+    private static final String RULES_VERSION = CoverageCalculator.RULES_VERSION;
 
     private final PlanningRepository planning;
     private final PlanningCandidateRepository candidates;
@@ -141,6 +141,7 @@ public class PlanningApplicationService {
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
         requireActiveMember(workspaceId, ownerId, "计划负责人");
         // 锁定计划后校验乐观锁版本，防止并发更新
+        workspaces.lockQualification(workspaceId);
         planning.lockPlan(workspaceId, planId);
         PreparationPlan current = requirePlan(workspaceId, planId);
         requireVersion(current.lockVersion(), expectedVersion, "计划");
@@ -169,6 +170,7 @@ public class PlanningApplicationService {
             UUID workspaceId, UUID planId, long expectedVersion, UUID actorId, RequestMetadata request) {
         // 校验计划管理权限，加锁并校验乐观锁版本
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
+        workspaces.lockQualification(workspaceId);
         planning.lockPlan(workspaceId, planId);
         PreparationPlan current = requirePlan(workspaceId, planId);
         requireVersion(current.lockVersion(), expectedVersion, "计划");
@@ -176,6 +178,7 @@ public class PlanningApplicationService {
         // 传入有效需求数量，由领域对象校验并完成启用状态流转
         PreparationPlan activated = current.activate(now, planning.activeRequirementCount(workspaceId, planId));
         planning.updatePlan(activated);
+        planning.registerDeadlines(workspaceId, planId, false);
         audit.recordSuccess(AuditContext.actor(workspaceId, actorId, request), AuditAction.PLAN_UPDATE, "Plan", planId);
         return activated;
     }
@@ -211,6 +214,7 @@ public class PlanningApplicationService {
             RequestMetadata request) {
         // 校验计划管理权限，锁定计划并校验计划状态与截止时间
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
+        workspaces.lockQualification(workspaceId);
         planning.lockPlan(workspaceId, planId);
         PreparationPlan plan = requirePlan(workspaceId, planId);
         requireMutablePlan(plan);
@@ -262,6 +266,7 @@ public class PlanningApplicationService {
                 now);
         // 持久化需求与修订、更新计划修订并记录审计
         planning.createRequirement(requirement, revision);
+        if (plan.status() == PlanStatus.ACTIVE) planning.registerDeadlines(workspaceId, planId, true);
         planning.updatePlan(revisePlanForRequirement(plan, actorId, now));
         audit.recordSuccess(
                 AuditContext.actor(workspaceId, actorId, request),
@@ -290,6 +295,7 @@ public class PlanningApplicationService {
             RequestMetadata request) {
         // 校验计划管理权限，锁定计划并校验可修改状态与截止时间
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
+        workspaces.lockQualification(workspaceId);
         planning.lockPlan(workspaceId, planId);
         PreparationPlan plan = requirePlan(workspaceId, planId);
         requireMutablePlan(plan);
@@ -322,6 +328,7 @@ public class PlanningApplicationService {
                 actorId,
                 now);
         planning.reviseRequirement(revised, revision);
+        if (plan.status() == PlanStatus.ACTIVE) planning.registerDeadlines(workspaceId, planId, true);
         planning.updatePlan(revisePlanForRequirement(plan, actorId, now));
         audit.recordSuccess(
                 AuditContext.actor(workspaceId, actorId, request),
@@ -381,6 +388,10 @@ public class PlanningApplicationService {
         watermark.put("candidateCount", candidateList.size());
         watermark.put("verifiedChannelVersionCount", readyVersionIds.size());
         watermark.put("rulesVersion", RULES_VERSION);
+        watermark.put("inputEpoch", planning.inputEpoch(workspaceId));
+        watermark.put(
+                "readyVersionIds",
+                readyVersionIds.stream().map(UUID::toString).sorted().toList());
         // 保存覆盖批次与结果行，同步持续缺口并记录审计
         CoverageRun run = CoverageRun.completed(
                 workspaceId,
@@ -401,9 +412,11 @@ public class PlanningApplicationService {
     }
 
     /** 查询计划最近一次覆盖批次及缺口视图；尚无批次时返回仅含计划与空集合的结果。 */
-    @Transactional(readOnly = true)
+    @Transactional
     public CoverageView latestCoverage(UUID workspaceId, UUID planId, UUID actorId, RequestMetadata request) {
         access.require(workspaceId, actorId, WorkspacePermission.PLAN_READ, request);
+        workspaces.lockQualification(workspaceId);
+        planning.lockPlan(workspaceId, planId);
         PreparationPlan plan = requirePlan(workspaceId, planId);
         CoverageRun run = planning.latestRun(workspaceId, planId).orElse(null);
         return coverageView(plan, run);
@@ -481,13 +494,39 @@ public class PlanningApplicationService {
 
     /** 组装计划覆盖视图，包含计划、最近批次、需求结果行与缺口列表；批次为空时返回空集合。 */
     private CoverageView coverageView(PreparationPlan plan, CoverageRun run) {
-        // 尚无覆盖批次时返回空结果，避免调用方额外判空
-        if (run == null) return new CoverageView(plan, null, List.of(), List.of());
+        planning.freezeDeadlines(plan.workspaceId(), plan.id());
+        var deadlines = planning.deadlines(plan.workspaceId(), plan.id());
+        if (run == null) return new CoverageView(plan, null, List.of(), List.of(), true, deadlines);
         return new CoverageView(
                 plan,
                 run,
                 planning.listLines(plan.workspaceId(), run.id()),
-                planning.listGaps(plan.workspaceId(), plan.id(), 0, 100));
+                planning.listGaps(plan.workspaceId(), plan.id(), 0, 100),
+                isStale(plan, run),
+                deadlines);
+    }
+
+    /** 输入水位、规则、计划修订和随时间失效的渠道回执均参与过时判断，历史结果不覆盖。 */
+    private boolean isStale(PreparationPlan plan, CoverageRun run) {
+        Object epoch = run.inputWatermark().get("inputEpoch");
+        if (!(epoch instanceof Number value)
+                || value.longValue() != planning.inputEpoch(plan.workspaceId())
+                || run.planRevisionNo() != plan.revisionNo()
+                || !RULES_VERSION.equals(run.rulesVersion())
+                || !plan.useUntil().isAfter(OffsetDateTime.now(clock))) return true;
+        var ready = distribution.readyVersionIds(plan.workspaceId(), plan).stream()
+                .map(UUID::toString)
+                .sorted()
+                .toList();
+        return !ready.equals(run.inputWatermark().get("readyVersionIds"));
+    }
+
+    /** 后台按空间、计划锁顺序冻结到期结果；缺证据时保持待核验。 */
+    @Transactional
+    public void freezeDeadlines(UUID workspaceId, UUID planId) {
+        workspaces.lockQualification(workspaceId);
+        planning.lockPlan(workspaceId, planId);
+        planning.freezeDeadlines(workspaceId, planId);
     }
 
     /** 因需求变更生成计划新修订，刷新更新人与更新时间并递增修订号。 */

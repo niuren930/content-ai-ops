@@ -21,8 +21,8 @@ public class BusinessExportRepositoryImpl implements BusinessExportRepository {
 
     /** 查询工作空间核心对象数量并转换为领域计数对象。 */
     @Override
-    public WorkspaceDataCounts counts(UUID workspaceId) {
-        BusinessExportRows.CountRow row = mapper.counts(workspaceId);
+    public WorkspaceDataCounts counts(UUID workspaceId, UUID actorId) {
+        BusinessExportRows.CountRow row = mapper.counts(workspaceId, actorId);
         return new WorkspaceDataCounts(
                 row.members,
                 row.assets,
@@ -37,8 +37,8 @@ public class BusinessExportRepositoryImpl implements BusinessExportRepository {
 
     /** 分页查询可导出文件清单并映射为领域文件摘要条目。 */
     @Override
-    public List<FileManifestEntry> fileManifest(UUID workspaceId, long offset, int limit) {
-        return mapper.fileManifest(workspaceId, offset, limit).stream()
+    public List<FileManifestEntry> fileManifest(UUID workspaceId, UUID actorId, long offset, int limit) {
+        return mapper.fileManifest(workspaceId, actorId, offset, limit).stream()
                 .map(row -> new FileManifestEntry(
                         row.fileId,
                         row.originalName,

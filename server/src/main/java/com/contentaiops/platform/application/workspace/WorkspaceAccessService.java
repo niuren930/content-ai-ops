@@ -41,6 +41,11 @@ public class WorkspaceAccessService {
         return context;
     }
 
+    /** 可用性投影只读查询当前成员，不产生访问事件；实际取用仍走 require 鉴权。 */
+    public java.util.Optional<WorkspaceMembership> findMembership(UUID workspaceId, UUID userId) {
+        return repository.findMembership(workspaceId, userId).filter(WorkspaceMembership::isActive);
+    }
+
     /** 查询自己的空间身份不要求管理或内容权限。 */
     public WorkspaceContext requireMembership(UUID workspaceId, UUID userId, RequestMetadata request) {
         WorkspaceMembership membership = repository

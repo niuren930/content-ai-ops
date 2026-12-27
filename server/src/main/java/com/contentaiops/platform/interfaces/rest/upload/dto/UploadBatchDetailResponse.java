@@ -14,7 +14,8 @@ public record UploadBatchDetailResponse(
         int importedCount,
         int failedCount,
         int quarantinedCount,
-        int cancelledCount) {
+        int cancelledCount,
+        int inFlightCount) {
     /** 将应用层批次详情转换为接口响应。 */
     public static UploadBatchDetailResponse from(UploadBatchDetail detail) {
         return new UploadBatchDetailResponse(
@@ -26,6 +27,7 @@ public record UploadBatchDetailResponse(
                 detail.importedCount(),
                 detail.failedCount(),
                 detail.quarantinedCount(),
-                detail.cancelledCount());
+                detail.cancelledCount(),
+                detail.inFlightCount());
     }
 }

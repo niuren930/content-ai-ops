@@ -45,7 +45,8 @@ public class BusinessExportApplicationService {
         // 校验导出权限，后续各业务数量按成员拥有的读权限逐项裁剪
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.EXPORT_DATA, request);
         WorkspaceMembership membership = context.membership();
-        WorkspaceDataCounts counts = exports.counts(workspaceId);
+        WorkspaceDataCounts counts = exports.counts(
+                workspaceId, com.contentaiops.platform.application.workspace.ContentScope.restrictedActor(context));
         Map<String, Long> visible = new LinkedHashMap<>();
         if (membership.allows(WorkspacePermission.WORKSPACE_VIEW_AUDIT)) visible.put("members", counts.members());
         if (membership.allows(WorkspacePermission.ASSET_READ)) {
@@ -65,8 +66,13 @@ public class BusinessExportApplicationService {
         }
         // 无文件读权限时不返回文件清单；受清单上限截断或数量不一致时标记不完整
         boolean fileReadable = membership.allows(WorkspacePermission.FILE_READ);
-        List<FileManifestEntry> manifest =
-                fileReadable ? exports.fileManifest(workspaceId, 0, MANIFEST_LIMIT) : List.of();
+        List<FileManifestEntry> manifest = fileReadable
+                ? exports.fileManifest(
+                        workspaceId,
+                        com.contentaiops.platform.application.workspace.ContentScope.restrictedActor(context),
+                        0,
+                        MANIFEST_LIMIT)
+                : List.of();
         boolean complete = fileReadable && manifest.size() == counts.contentFiles();
         BusinessExport result =
                 new BusinessExport(workspaceId, OffsetDateTime.now(clock), Map.copyOf(visible), manifest, complete);

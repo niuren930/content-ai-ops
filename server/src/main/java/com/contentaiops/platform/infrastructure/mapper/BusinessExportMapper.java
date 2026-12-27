@@ -9,13 +9,26 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface BusinessExportMapper {
+    /** 资产范围遵循归属与指派，暂存素材不进入业务导出。 */
+    String ASSET_SCOPE = "(" + " " + AssetMapper.HIDE_STAGING + " AND (CAST(#{actorId} AS uuid) IS NULL OR "
+            + AssetMapper.VISIBLE + "))";
+    /** 文件授权与有效性来自同一条关联，独立合法复用保留。 */
+    String FILE_SCOPE = "a.status <> 'WITHDRAWN' AND ("
+            + "(NOT EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v ON v.workspace_id=vf.workspace_id AND v.id=vf.version_id WHERE vf.workspace_id=af.workspace_id AND vf.file_id=f.id AND v.asset_id=a.id) AND (CAST(#{actorId} AS uuid) IS NULL OR af.created_by=CAST(#{actorId} AS text)))"
+            + " OR EXISTS (SELECT 1 FROM asset_version_file vf JOIN asset_version v ON v.workspace_id=vf.workspace_id AND v.id=vf.version_id WHERE vf.workspace_id=af.workspace_id AND vf.file_id=f.id AND v.asset_id=a.id AND "
+            + AssetFileMapper.ACTIVE_VERSION
+            + " AND (CAST(#{actorId} AS uuid) IS NULL OR v.created_by=#{actorId} OR v.reviewer_id=#{actorId})))";
+
     /** 按工作空间统计成员、资产、版本、可导出文件对象及计划、发布、领取、反馈和审计事件数量。 */
     @Select(
             """
             SELECT
               (SELECT count(*) FROM membership WHERE workspace_id = #{workspaceId}) AS members,
-              (SELECT count(*) FROM asset WHERE workspace_id = #{workspaceId}) AS assets,
-              (SELECT count(*) FROM asset_version WHERE workspace_id = #{workspaceId}) AS asset_versions,
+              (SELECT count(*) FROM asset a WHERE workspace_id = #{workspaceId} AND """
+                    + ASSET_SCOPE
+                    + """
+) AS assets,
+              (SELECT count(*) FROM asset_version v WHERE workspace_id = #{workspaceId} AND (CAST(#{actorId} AS uuid) IS NULL OR v.created_by = #{actorId} OR v.reviewer_id = #{actorId})) AS asset_versions,
               (SELECT count(*) FROM file_object f
                WHERE f.workspace_id = #{workspaceId}
                  AND EXISTS (
@@ -24,6 +37,9 @@ public interface BusinessExportMapper {
                    JOIN asset a ON a.workspace_id = af.workspace_id AND a.id = af.asset_id
                    WHERE af.workspace_id = f.workspace_id
                      AND af.file_object_id = f.id
+                  AND """
+                    + " " + FILE_SCOPE
+                    + """
                      AND NOT EXISTS (
                        SELECT 1 FROM work_order wo
                        WHERE wo.workspace_id = a.workspace_id
@@ -34,10 +50,10 @@ public interface BusinessExportMapper {
               (SELECT count(*) FROM planning_plan WHERE workspace_id = #{workspaceId}) AS plans,
               (SELECT count(*) FROM content_release WHERE workspace_id = #{workspaceId}) AS releases,
               (SELECT count(*) FROM content_claim WHERE workspace_id = #{workspaceId}) AS claims,
-              (SELECT count(*) FROM feedback WHERE workspace_id = #{workspaceId}) AS feedbacks,
+              (SELECT count(*) FROM feedback WHERE workspace_id = #{workspaceId} AND (CAST(#{actorId} AS uuid) IS NULL OR reporter_id = #{actorId})) AS feedbacks,
               (SELECT count(*) FROM audit_event WHERE workspace_id = #{workspaceId}) AS audit_events
             """)
-    BusinessExportRows.CountRow counts(@Param("workspaceId") UUID workspaceId);
+    BusinessExportRows.CountRow counts(@Param("workspaceId") UUID workspaceId, @Param("actorId") UUID actorId);
 
     /** 按创建时间与 ID 分页查询可导出文件对象清单，排除仍处于未完成暂存制作单流程中的文件。 */
     @Select(
@@ -52,6 +68,9 @@ public interface BusinessExportMapper {
                 JOIN asset a ON a.workspace_id = af.workspace_id AND a.id = af.asset_id
                 WHERE af.workspace_id = f.workspace_id
                   AND af.file_object_id = f.id
+                  AND """
+                    + " " + FILE_SCOPE
+                    + """
                   AND NOT EXISTS (
                     SELECT 1 FROM work_order wo
                     WHERE wo.workspace_id = a.workspace_id
@@ -63,5 +82,8 @@ public interface BusinessExportMapper {
             LIMIT #{limit} OFFSET #{offset}
             """)
     List<BusinessExportRows.FileRow> fileManifest(
-            @Param("workspaceId") UUID workspaceId, @Param("offset") long offset, @Param("limit") int limit);
+            @Param("workspaceId") UUID workspaceId,
+            @Param("actorId") UUID actorId,
+            @Param("offset") long offset,
+            @Param("limit") int limit);
 }

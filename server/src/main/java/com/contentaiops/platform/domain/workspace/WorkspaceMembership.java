@@ -24,17 +24,32 @@ public record WorkspaceMembership(
         Set<WorkspaceRole> roles,
         MembershipStatus status,
         Set<String> audienceGroups,
+        Set<WorkspacePermission> deniedPermissions,
         long lockVersion) {
 
     /** 复制角色集合为不可变集合、规范化受众组，并校验至少分配一个角色、状态非空且并发版本非负。 */
     public WorkspaceMembership {
         // 复制角色集合并规范化受众组，随后校验角色非空与并发版本非负
         roles = Set.copyOf(roles);
+        deniedPermissions = deniedPermissions == null ? Set.of() : Set.copyOf(deniedPermissions);
         audienceGroups = normalizeAudiences(audienceGroups);
         if (roles.isEmpty() || lockVersion < 0) {
             throw new IllegalArgumentException("成员必须具有角色，且并发版本不得小于零");
         }
         Objects.requireNonNull(status, "status");
+    }
+
+    /** 兼容没有显式拒绝配置的历史成员，默认拒绝集合为空。 */
+    public WorkspaceMembership(
+            UUID workspaceId,
+            UUID userId,
+            String username,
+            String displayName,
+            Set<WorkspaceRole> roles,
+            MembershipStatus status,
+            Set<String> audienceGroups,
+            long lockVersion) {
+        this(workspaceId, userId, username, displayName, roles, status, audienceGroups, Set.of(), lockVersion);
     }
 
     /** 兼容未配置受众组的旧调用方，默认不授予任何受众组。 */
@@ -68,7 +83,9 @@ public record WorkspaceMembership(
     /** 判断有效成员是否通过任一已分配角色拥有指定权限。 */
     public boolean allows(WorkspacePermission permission) {
         // 停用成员不具备任何权限；有效成员需至少有一个角色授予该权限
-        return isActive() && roles.stream().anyMatch(role -> role.allows(permission));
+        return isActive()
+                && !deniedPermissions.contains(permission)
+                && roles.stream().anyMatch(role -> role.allows(permission));
     }
 
     /** 判断成员是否拥有管理成员权限，即具备工作空间管理员能力。 */

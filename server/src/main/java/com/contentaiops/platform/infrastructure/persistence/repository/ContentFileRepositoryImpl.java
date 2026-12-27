@@ -17,6 +17,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ContentFileRepositoryImpl implements ContentFileRepository {
     private final ContentFileMapper mapper;
+    private final com.contentaiops.platform.infrastructure.mapper.WorkspaceMapper workspaces;
 
     /** 将状态为 UPLOADED 的文件对象标记为已导入。 */
     @Override
@@ -25,8 +26,10 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
     }
 
     /** 创建文件对象持久化适配器并注入 Mapper。 */
-    public ContentFileRepositoryImpl(ContentFileMapper mapper) {
+    public ContentFileRepositoryImpl(
+            ContentFileMapper mapper, com.contentaiops.platform.infrastructure.mapper.WorkspaceMapper workspaces) {
         this.mapper = mapper;
+        this.workspaces = workspaces;
     }
 
     /** 汇总工作空间内全部文件对象记录的字节总数。 */
@@ -67,6 +70,7 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
     /** 使用乐观锁更新文件安全状态，并返回版本号递增后的领域对象。 */
     @Override
     public ContentFile updateSecurityStatus(ContentFile file) {
+        workspaces.lockQualification(file.workspaceId());
         int updated = mapper.updateSecurityStatus(
                 file.workspaceId(), file.id(), file.securityStatus().name(), file.updatedAt(), file.lockVersion());
         // 乐观锁版本不匹配或记录不存在时抛出并发冲突

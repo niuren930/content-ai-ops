@@ -140,12 +140,26 @@ public class WorkspaceApplicationService {
         return access.requireMembership(workspaceId, actorId, request).membership();
     }
 
+    /** 兼容仅更新角色和状态的调用，保留既有拒绝配置。 */
+    @Transactional
+    public WorkspaceMembership updateMember(
+            UUID workspaceId,
+            UUID userId,
+            Set<String> roles,
+            String status,
+            long expectedVersion,
+            UUID actorId,
+            RequestMetadata request) {
+        return updateMember(workspaceId, userId, roles, null, status, expectedVersion, actorId, request);
+    }
+
     /** 成员变更在空间级锁内复查权限及最后管理员，角色与状态一起原子更新。 */
     @Transactional
     public WorkspaceMembership updateMember(
             UUID workspaceId,
             UUID userId,
             Set<String> roles,
+            Set<String> deniedPermissions,
             String status,
             long expectedVersion,
             UUID actorId,
@@ -173,6 +187,16 @@ public class WorkspaceApplicationService {
         } catch (IllegalArgumentException | NullPointerException exception) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_MEMBERSHIP_STATUS);
         }
+        Set<WorkspacePermission> denials;
+        try {
+            denials = deniedPermissions == null
+                    ? current.deniedPermissions()
+                    : deniedPermissions.stream()
+                            .map(WorkspacePermission::valueOf)
+                            .collect(Collectors.toUnmodifiableSet());
+        } catch (IllegalArgumentException exception) {
+            throw new ApplicationExceptions.BadRequest("显式拒绝包含未知权限");
+        }
         WorkspaceMembership proposed = new WorkspaceMembership(
                 workspaceId,
                 userId,
@@ -180,6 +204,8 @@ public class WorkspaceApplicationService {
                 current.displayName(),
                 assignedRoles,
                 targetStatus,
+                current.audienceGroups(),
+                denials,
                 expectedVersion);
         // 若本次变更会使当前管理员失去管理身份，则必须仍存在其他有效管理员
         if (current.isAdministrator()
@@ -187,6 +213,7 @@ public class WorkspaceApplicationService {
                 && workspaces.countOtherActiveAdministrators(workspaceId, userId) == 0) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.LAST_ADMINISTRATOR_REQUIRED);
         }
+        workspaces.replaceDeniedPermissions(workspaceId, userId, denials);
         WorkspaceMembership saved =
                 workspaces.updateMember(workspaceId, userId, assignedRoles, targetStatus, expectedVersion);
         audit.recordSuccess(

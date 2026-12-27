@@ -102,6 +102,8 @@ public class ReleaseApplicationService {
             UUID actorId,
             RequestMetadata request) {
         access.require(workspaceId, actorId, WorkspacePermission.RELEASE_MANAGE, request);
+        workspaces.lockQualification(workspaceId);
+        planning.lockPlan(workspaceId, planId);
         requireRequestKey(requestKey, "发布清单");
         Release existing = distribution
                 .findReleaseByRequest(workspaceId, actorId, requestKey)
@@ -159,6 +161,8 @@ public class ReleaseApplicationService {
             UUID actorId,
             RequestMetadata request) {
         access.require(workspaceId, actorId, WorkspacePermission.RELEASE_MANAGE, request);
+        workspaces.lockQualification(workspaceId);
+        distribution.lockRelease(workspaceId, releaseId);
         Release current = lookup.requireExpectedRelease(workspaceId, releaseId, expectedVersion);
         // 仅草稿状态允许追加修订，保证已锁定清单的渠道回执和领取内容稳定
         if (current.status() != ReleaseStatus.DRAFT) {
@@ -201,6 +205,8 @@ public class ReleaseApplicationService {
     public ReleaseDetail lock(
             UUID workspaceId, UUID releaseId, long expectedVersion, UUID actorId, RequestMetadata request) {
         access.require(workspaceId, actorId, WorkspacePermission.RELEASE_CONTROL, request);
+        workspaces.lockQualification(workspaceId);
+        distribution.lockRelease(workspaceId, releaseId);
         Release current = lookup.requireExpectedRelease(workspaceId, releaseId, expectedVersion);
         List<ReleaseItem> currentItems = lookup.currentItems(current);
         // 空清单无法生成有意义的渠道回执，锁定前拦截
@@ -302,6 +308,10 @@ public class ReleaseApplicationService {
     public ReleaseDetail open(
             UUID workspaceId, UUID releaseId, long expectedVersion, UUID actorId, RequestMetadata request) {
         access.require(workspaceId, actorId, WorkspacePermission.RELEASE_CONTROL, request);
+        workspaces.lockQualification(workspaceId);
+        Release preliminary = lookup.requireRelease(workspaceId, releaseId);
+        planning.lockPlan(workspaceId, preliminary.planId());
+        distribution.lockRelease(workspaceId, releaseId);
         Release current = lookup.requireExpectedRelease(workspaceId, releaseId, expectedVersion);
         OffsetDateTime now = OffsetDateTime.now(clock);
         List<String> blockers = queries.openBlockers(current, now);

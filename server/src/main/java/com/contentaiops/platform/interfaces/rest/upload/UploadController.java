@@ -45,11 +45,83 @@ import org.springframework.web.multipart.MultipartFile;
 public class UploadController {
     private final UploadApplicationService uploads;
     private final CurrentUser currentUser;
+    private final com.contentaiops.platform.application.upload.UploadSessionService sessions;
+    private final com.contentaiops.platform.application.upload.UploadTransferService transfers;
+    private final com.contentaiops.platform.application.port.out.upload.UploadJobRepository jobs;
 
     /** 创建上传接口适配器并注入上传用例与当前用户端口。 */
-    public UploadController(UploadApplicationService uploads, CurrentUser currentUser) {
+    public UploadController(
+            UploadApplicationService uploads,
+            CurrentUser currentUser,
+            com.contentaiops.platform.application.upload.UploadSessionService sessions,
+            com.contentaiops.platform.application.upload.UploadTransferService transfers,
+            com.contentaiops.platform.application.port.out.upload.UploadJobRepository jobs) {
         this.uploads = uploads;
         this.currentUser = currentUser;
+        this.sessions = sessions;
+        this.transfers = transfers;
+        this.jobs = jobs;
+    }
+
+    /** 在传输前持久化队列身份与重试来源。 */
+    @PostMapping("/upload-jobs/prepare")
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<UploadJobResponse> prepare(
+            @PathVariable UUID workspaceId,
+            @org.springframework.web.bind.annotation.RequestHeader("Idempotency-Key") UUID requestKey,
+            @Valid @RequestBody UploadRequests.Prepare body) {
+        var actor = currentUser.requireId();
+        var request = RequestMetadataFactory.current();
+        var job = sessions.prepare(
+                workspaceId,
+                body.batchId(),
+                body.originalName(),
+                body.declaredMimeType(),
+                body.declaredSizeBytes(),
+                body.retryOfJobId(),
+                requestKey,
+                actor,
+                request);
+        return ApiResponse.success(UploadJobResponse.from(uploads.get(workspaceId, job.id(), actor, request)));
+    }
+    /** 浏览器传输开始前更新任务状态，进度由实际网络字节回调展示。 */
+    @PostMapping("/upload-jobs/{jobId}/start")
+    public ApiResponse<UploadJobResponse> start(@PathVariable UUID workspaceId, @PathVariable UUID jobId) {
+        var actor = currentUser.requireId();
+        var request = RequestMetadataFactory.current();
+        sessions.start(workspaceId, jobId, actor, request);
+        return ApiResponse.success(UploadJobResponse.from(uploads.get(workspaceId, jobId, actor, request)));
+    }
+    /** 接收准备任务的完整文件；存储、配额和任务最终结果原子提交。 */
+    @PostMapping(path = "/upload-jobs/{jobId}/content", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<UploadJobResponse> content(
+            @PathVariable UUID workspaceId, @PathVariable UUID jobId, @RequestPart("file") MultipartFile file) {
+        var actor = currentUser.requireId();
+        var request = RequestMetadataFactory.current();
+        transfers.receive(
+                workspaceId,
+                jobId,
+                new FileUploadCommand(
+                        file.getOriginalFilename(), file.getContentType(), file.getSize(), openUpload(file)),
+                actor,
+                request);
+        return ApiResponse.success(UploadJobResponse.from(uploads.get(workspaceId, jobId, actor, request)));
+    }
+    /** 客户端检测到网络中断时主动收敛未完成尝试，成功或取消结果保持原状。 */
+    @PostMapping("/upload-jobs/{jobId}/interrupt")
+    public ApiResponse<UploadJobResponse> interrupt(@PathVariable UUID workspaceId, @PathVariable UUID jobId) {
+        var actor = currentUser.requireId();
+        var request = RequestMetadataFactory.current();
+        sessions.fail(workspaceId, jobId, actor, "UPLOAD_INTERRUPTED", "上传网络中断，请重新选择该文件重试", request);
+        return ApiResponse.success(UploadJobResponse.from(uploads.get(workspaceId, jobId, actor, request)));
+    }
+
+    /** 阶段历史先沿用任务鉴权，避免通过事件接口读取他人上传信息。 */
+    @GetMapping("/upload-jobs/{jobId}/phases")
+    public ApiResponse<java.util.List<com.contentaiops.platform.domain.upload.UploadPhase>> phases(
+            @PathVariable UUID workspaceId, @PathVariable UUID jobId) {
+        uploads.get(workspaceId, jobId, currentUser.requireId(), RequestMetadataFactory.current());
+        return ApiResponse.success(jobs.phases(workspaceId, jobId));
     }
 
     /** 创建新的上传批次，用于归组连续上传的多个文件。 */

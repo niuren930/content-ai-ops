@@ -19,6 +19,42 @@ public interface UploadJobMapper {
             + "failure_reason, confirm_action, result_asset_id, result_version_id, created_by, created_at, "
             + "updated_at, lock_version, retry_of_job_id ";
 
+    /** 查询准备时冻结的声明大小，兼容旧任务空值。 */
+    @Select("SELECT declared_size_bytes FROM upload_job WHERE workspace_id=#{workspaceId} AND id=#{jobId}")
+    Long declaredSize(@Param("workspaceId") UUID workspaceId, @Param("jobId") UUID jobId);
+
+    /** 同一准备事务内写入不可变的声明值，不修改任务阶段版本。 */
+    @Update(
+            "UPDATE upload_job SET declared_size_bytes=#{declaredSize} WHERE workspace_id=#{workspaceId} AND id=#{jobId} AND declared_size_bytes IS NULL")
+    int recordDeclaredSize(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("jobId") UUID jobId,
+            @Param("declaredSize") long declaredSize);
+
+    /** 状态与唯一接收者抢占在同一事务，避免重复传输彼此覆盖。 */
+    @Update(
+            "UPDATE upload_job SET transfer_claimed=true,updated_at=clock_timestamp(),lock_version=lock_version+1 WHERE workspace_id=#{workspaceId} AND id=#{jobId} AND status='UPLOADING' AND NOT transfer_claimed")
+    int claimTransfer(@Param("workspaceId") UUID workspaceId, @Param("jobId") UUID jobId);
+    /** 读取上传的追加式阶段记录。 */
+    @Select(
+            "SELECT id,status,recorded_at FROM upload_job_phase WHERE workspace_id=#{workspaceId} AND job_id=#{jobId} ORDER BY id")
+    List<com.contentaiops.platform.domain.upload.UploadPhase> phases(
+            @Param("workspaceId") UUID workspaceId, @Param("jobId") UUID jobId);
+    /** 锁定批次，防止取消与新任务交叉。 */
+    @Select("SELECT id FROM upload_batch WHERE workspace_id=#{workspaceId} AND id=#{batchId} FOR UPDATE")
+    UUID lockBatch(@Param("workspaceId") UUID workspaceId, @Param("batchId") UUID batchId);
+    /** 批次取消后不再接受追加。 */
+    @Update(
+            "UPDATE upload_batch SET cancelled_at=coalesce(cancelled_at,clock_timestamp()) WHERE workspace_id=#{workspaceId} AND id=#{batchId}")
+    void closeBatch(@Param("workspaceId") UUID workspaceId, @Param("batchId") UUID batchId);
+    /** 读取批次关闭状态。 */
+    @Select("SELECT cancelled_at IS NOT NULL FROM upload_batch WHERE workspace_id=#{workspaceId} AND id=#{batchId}")
+    boolean batchClosed(@Param("workspaceId") UUID workspaceId, @Param("batchId") UUID batchId);
+    /** 按阶段更新时间查找超时项，一轮最多一百个。 */
+    @Select(
+            "SELECT " + JOB_COLUMNS
+                    + " FROM upload_job WHERE status IN ('QUEUED','RETRYING','UPLOADING','UPLOADED','CHECKING') AND updated_at < #{before} ORDER BY updated_at LIMIT 100")
+    List<UploadJobRow> expired(@Param("before") OffsetDateTime before);
     /** 创建上传批次。 */
     @Insert(
             """
@@ -142,7 +178,7 @@ public interface UploadJobMapper {
                 SELECT 1 FROM upload_job
                 WHERE workspace_id = #{workspaceId}
                   AND retry_of_job_id = #{originalJobId}
-                  AND status IN ('READY_FOR_CONFIRM', 'IMPORTED')
+                  AND status IN ('QUEUED','RETRYING','UPLOADING','UPLOADED','CHECKING','READY_FOR_CONFIRM','IMPORTED')
             )
             """)
     boolean hasActiveRetry(@Param("workspaceId") UUID workspaceId, @Param("originalJobId") UUID originalJobId);
@@ -192,9 +228,16 @@ public interface UploadJobMapper {
             WHERE af.workspace_id = #{workspaceId}
               AND af.file_object_id = #{fileObjectId}
               AND a.status <> 'WITHDRAWN'
+              AND (CAST(#{actorId} AS uuid) IS NULL OR """
+                    + AssetMapper.VISIBLE + """
+)
+              AND """ + " " + AssetMapper.HIDE_STAGING
+                    + """
             ORDER BY a.created_at DESC, a.id DESC
             LIMIT 20
             """)
     List<UploadAssetRow> findLinkedAssets(
-            @Param("workspaceId") UUID workspaceId, @Param("fileObjectId") UUID fileObjectId);
+            @Param("workspaceId") UUID workspaceId,
+            @Param("fileObjectId") UUID fileObjectId,
+            @Param("actorId") UUID actorId);
 }

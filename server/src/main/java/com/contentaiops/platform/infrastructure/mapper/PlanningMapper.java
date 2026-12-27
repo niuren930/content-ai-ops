@@ -7,6 +7,11 @@ import org.apache.ibatis.annotations.*;
 
 @Mapper
 public interface PlanningMapper {
+    /** 查询到期未冻结的计划，最多一百个供后台分批执行。 */
+    @Select(
+            "SELECT p.* FROM planning_plan p WHERE EXISTS(SELECT 1 FROM coverage_deadline_snapshot d WHERE d.workspace_id=p.workspace_id AND d.plan_id=p.id AND d.status='PENDING' AND d.deadline_at <= clock_timestamp()) ORDER BY p.id LIMIT 100")
+    List<com.contentaiops.platform.infrastructure.persistence.entity.PlanRow> dueDeadlineRows();
+
     String PLAN_COLUMNS = "id, workspace_id, title, purpose, audience, channel, region, timezone, use_from, use_until, "
             + "preparation_deadline, owner_id, status, revision_no, request_key, created_by, created_at, "
             + "updated_by, updated_at, lock_version";

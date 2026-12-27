@@ -27,6 +27,50 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
         this.mapper = mapper;
     }
 
+    /** 读取冻结的准备请求大小，原有任务允许空值。 */
+    @Override
+    public Long declaredSize(UUID workspaceId, UUID jobId) {
+        return mapper.declaredSize(workspaceId, jobId);
+    }
+
+    /** 大小只写一次，异常重复写入按并发冲突处理。 */
+    @Override
+    public void recordDeclaredSize(UUID workspaceId, UUID jobId, long declaredSize) {
+        if (mapper.recordDeclaredSize(workspaceId, jobId, declaredSize) != 1)
+            throw new ApplicationExceptions.Conflict("上传准备请求已经变化，请刷新");
+    }
+
+    /** 只允许一次接收内容，返回是否抢占成功。 */
+    @Override
+    public boolean claimTransfer(UUID workspaceId, UUID jobId) {
+        return mapper.claimTransfer(workspaceId, jobId) == 1;
+    }
+    /** 阶段历史仅在任务鉴权后使用。 */
+    @Override
+    public List<com.contentaiops.platform.domain.upload.UploadPhase> phases(UUID workspaceId, UUID jobId) {
+        return mapper.phases(workspaceId, jobId);
+    }
+    /** 锁批次时同时校验空间归属。 */
+    @Override
+    public void lockBatch(UUID workspaceId, UUID batchId) {
+        if (mapper.lockBatch(workspaceId, batchId) == null)
+            throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
+    }
+    /** 封闭取消的批次。 */
+    @Override
+    public void closeBatch(UUID workspaceId, UUID batchId) {
+        mapper.closeBatch(workspaceId, batchId);
+    }
+    /** 查询当前批次是否仍接受文件。 */
+    @Override
+    public boolean batchClosed(UUID workspaceId, UUID batchId) {
+        return mapper.batchClosed(workspaceId, batchId);
+    }
+    /** 读取需要中断恢复处理的任务。 */
+    @Override
+    public List<UploadJob> expired(java.time.OffsetDateTime before) {
+        return mapper.expired(before).stream().map(this::toDomain).toList();
+    }
     /** 创建上传批次。 */
     @Override
     public UploadBatch createBatch(UploadBatch batch) {
@@ -95,8 +139,8 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
 
     /** 查询重复候选文件已关联的资产摘要。 */
     @Override
-    public List<DuplicateAsset> findLinkedAssets(UUID workspaceId, UUID fileObjectId) {
-        return mapper.findLinkedAssets(workspaceId, fileObjectId).stream()
+    public List<DuplicateAsset> findLinkedAssets(UUID workspaceId, UUID fileObjectId, UUID actorId) {
+        return mapper.findLinkedAssets(workspaceId, fileObjectId, actorId).stream()
                 .map(row -> new DuplicateAsset(row.assetId, row.title, row.status))
                 .toList();
     }

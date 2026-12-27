@@ -34,6 +34,8 @@ public class ReleaseQueryService {
     private final ReleaseEligibility eligibility;
     private final WorkspaceAccessService access;
     private final Clock clock;
+    private final com.contentaiops.platform.application.port.out.planning.PlanningRepository planning;
+    private final com.contentaiops.platform.application.port.out.planning.PlanningCandidateRepository candidates;
 
     /** 注入查询发布清单、开放阻断原因和渠道就绪版本所需的协作对象。 */
     public ReleaseQueryService(
@@ -41,12 +43,16 @@ public class ReleaseQueryService {
             ReleaseLookup lookup,
             ReleaseEligibility eligibility,
             WorkspaceAccessService access,
-            Clock clock) {
+            Clock clock,
+            com.contentaiops.platform.application.port.out.planning.PlanningRepository planning,
+            com.contentaiops.platform.application.port.out.planning.PlanningCandidateRepository candidates) {
         this.distribution = distribution;
         this.lookup = lookup;
         this.eligibility = eligibility;
         this.access = access;
         this.clock = clock;
+        this.planning = planning;
+        this.candidates = candidates;
     }
 
     /**
@@ -184,6 +190,23 @@ public class ReleaseQueryService {
             // 同时复核版本当前是否仍满足领取资格
             String problem = eligibility.problem(release.workspaceId(), item, revision);
             if (problem != null) blockers.add("内容项“" + item.title() + "”" + problem);
+        }
+        var plan = planning.findPlan(release.workspaceId(), release.planId())
+                .orElseThrow(() ->
+                        new com.contentaiops.platform.application.error.ApplicationExceptions.NotFound("发布计划不存在"));
+        if (!sameScope(revision, plan)) blockers.add("计划范围已经变更，请重新创建发布清单");
+        var snapshots = planning.listSnapshots(release.workspaceId(), plan.id(), false);
+        Set<UUID> itemVersions =
+                items.stream().map(ReleaseItem::assetVersionId).collect(java.util.stream.Collectors.toSet());
+        var selected = candidates.forVersions(release.workspaceId(), itemVersions).stream()
+                .filter(candidate -> itemVersions.contains(candidate.versionId()))
+                .toList();
+        var coverage = com.contentaiops.platform.domain.planning.CoverageCalculator.calculate(
+                plan, snapshots, selected, itemVersions);
+        if (coverage.summary().requiredRequirementCount() == 0) blockers.add("计划没有必需资料，不能整包开放");
+        for (var line : coverage.lines()) {
+            if (line.required() && line.missingQuantity() > 0)
+                blockers.add("必需资料“" + line.title() + "”缺少 " + line.missingQuantity() + " 份；部分发放须建立独立子计划并记录审批依据");
         }
         return List.copyOf(blockers);
     }
