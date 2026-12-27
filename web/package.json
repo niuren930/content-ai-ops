@@ -13,13 +13,16 @@
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "lint:openapi": "node scripts/check-api-doc-language.mjs && redocly lint ../contracts/openapi.yaml --config ../redocly.yaml"
+    "lint:openapi": "node scripts/check-api-doc-language.mjs && redocly lint ../contracts/openapi.yaml --config ../redocly.yaml",
+    "test:browser": "python3 ../scripts/run_browser_acceptance.py",
+    "test:browser:run": "playwright test"
   },
   "dependencies": {
     "vue": "^3.5.13"
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",
+    "@playwright/test": "1.64.1",
     "@redocly/cli": "^2.99.0",
     "@types/node": "^22.10.5",
     "@vitejs/plugin-vue": "^5.2.1",
@@ -36,4 +39,3 @@
     "yaml": "^2.7.0"
   }
 }
-

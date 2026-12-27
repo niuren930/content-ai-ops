@@ -13,7 +13,7 @@
     "noEmit": true,
     "strict": true,
     "jsx": "preserve",
-    "types": ["vite/client", "vitest/globals"]
+    "types": ["vite/client", "vitest/globals", "node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue"]
+  "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue", "e2e/**/*.ts", "playwright.config.ts"]
 }

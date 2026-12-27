@@ -1,5 +1,7 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
+import type { PlatformApi } from '../api/platform'
+import UploadsPanel from './UploadsPanel.vue'
 import type { Asset, WorkspacePermission } from '../types/api'
 import WorkspaceShell from './WorkspaceShell.vue'
 
@@ -13,6 +15,18 @@ const props = {
 }
 
 describe('WorkspaceShell context', () => {
+  it('上传登记仅刷新资产选项，不卸载导入面板或触发整个空间重载', async () => {
+    const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'uploads', api: {} as PlatformApi },
+      global: { stubs: { UploadsPanel: true } } })
+    const panel = wrapper.getComponent(UploadsPanel)
+    panel.vm.$emit('changed')
+    await flushPromises()
+    expect(wrapper.emitted('refreshAssets')).toHaveLength(1)
+    expect(wrapper.emitted('refreshWorkspace')).toBeUndefined()
+    expect(wrapper.getComponent(UploadsPanel).vm).toBe(panel.vm)
+    wrapper.unmount()
+  })
+
   it('discards an unsubmitted title and selected file when the workspace changes', async () => {
     const wrapper = mount(WorkspaceShell, { props })
     await wrapper.get('input[placeholder="资产标题"]').setValue('Draft from A')

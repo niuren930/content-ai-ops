@@ -50,6 +50,8 @@ public interface WorkOrderMapper {
             SELECT
             """
                     + WORK_ORDER_COLUMNS
+                    // 文本块会去掉首行换行，显式分隔列名与 FROM，防止看板分页生成非法 SQL。
+                    + " "
                     + """
             FROM work_order
             WHERE workspace_id = #{workspaceId}

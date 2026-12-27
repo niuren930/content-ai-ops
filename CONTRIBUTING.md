@@ -28,6 +28,10 @@
 - 所有 YAML/YML 配置须有中文注释，说明配置用途、默认值、单位和必要的取值边界；环境变量覆盖、存储路径、权限和安全选项须明确说明，新增配置时同步补注释；OpenAPI 契约同时使用 `summary` / `description` 记录接口语义；
 - 提交前执行 `mvn -f server/pom.xml spotless:apply`，并运行 `npm run lint && npm run typecheck && npm run test && npm run lint:openapi`。
 
+## 浏览器与恢复验收
+
+涉及跨页面业务流程、权限或表单状态的变更，在 API 构建通过后执行 `cd web && npm ci && npx playwright install --with-deps chromium && npm run test:browser`。默认桌面与 320 像素窄屏均须通过，不使用跳过或自动重试掩盖失败。该入口仅创建新隔离环境；操作和证据边界见[浏览器验收手册](docs/browser-acceptance.md)。备份恢复变更另运行 `python3 -m unittest discover -s scripts/tests -v` 与 `python3 scripts/run_acceptance.py`，见[恢复操作手册](docs/backup-and-acceptance.md)。
+
 ## 报告安全问题
 
 请勿公开提交安全漏洞。参见 [SECURITY.md](SECURITY.md)。

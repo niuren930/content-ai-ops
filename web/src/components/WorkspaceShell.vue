@@ -46,6 +46,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'switchWorkspace', workspaceId: string): void
   (event: 'refreshWorkspace'): void
+  /** 上传登记后仅同步资产选项，保留导入对账及失败重试状态。 */
+  (event: 'refreshAssets'): void
   (event: 'setPage', page: PageKey): void
   (event: 'logout'): void
   (event: 'createWorkspace', name: string): void
@@ -209,7 +211,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :workspace-id="props.selectedWorkspaceId"
         :assets="props.assets"
         :permissions="props.permissions"
-        @changed="emit('refreshWorkspace')"
+        @changed="emit('refreshAssets')"
         @open-asset="openAsset"
       />
       <PlanningPanel

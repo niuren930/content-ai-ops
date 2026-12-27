@@ -1947,6 +1947,64 @@ class PlatformFlowIT {
                 .isEqualTo("ACTIVE");
     }
 
+    /** 看板列表真实执行分页 SQL，并保持状态、角色对象范围和空间隔离。 */
+    @Test
+    void workOrderBoardPaginationPreservesRoleScopeAndWorkspaceBoundary() throws Exception {
+        String owner = registerAndLogin("board-list-owner");
+        String producer = registerAndLogin("board-list-producer");
+        String otherProducer = registerAndLogin("board-list-other-producer");
+        String reviewer = registerAndLogin("board-list-reviewer");
+        String publisher = registerAndLogin("board-list-publisher");
+        String workspace = createWorkspace(owner, "看板列表范围");
+        String root = "/api/v1/workspaces/" + workspace;
+        String producerId = addMember(owner, workspace, producer, List.of("PRODUCER"))
+                .path("userId")
+                .asText();
+        String otherProducerId = addMember(owner, workspace, otherProducer, List.of("PRODUCER"))
+                .path("userId")
+                .asText();
+        String reviewerId = addMember(owner, workspace, reviewer, List.of("REVIEWER"))
+                .path("userId")
+                .asText();
+        addMember(owner, workspace, publisher, List.of("PUBLISHER"));
+        String first = createLifecycleOrderForTest(owner, root, producerId, reviewerId)
+                .path("id")
+                .asText();
+        String second = createLifecycleOrderForTest(owner, root, otherProducerId, reviewerId)
+                .path("id")
+                .asText();
+        mockMvc.perform(get(root + "/work-orders").header("satoken", owner).param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(second))
+                .andExpect(jsonPath("$.data.hasMore").value(true));
+        mockMvc.perform(get(root + "/work-orders")
+                        .header("satoken", owner)
+                        .param("size", "1")
+                        .param("page", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(first))
+                .andExpect(jsonPath("$.data.hasMore").value(false));
+        mockMvc.perform(get(root + "/work-orders").header("satoken", producer).param("status", "ASSIGNED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(first));
+        mockMvc.perform(get(root + "/work-orders").header("satoken", reviewer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(2));
+        mockMvc.perform(get(root + "/work-orders").header("satoken", publisher))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(get(root + "/work-orders").header("satoken", owner).param("status", "IN_PROGRESS"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        String otherWorkspace = createWorkspace(owner, "空看板空间");
+        mockMvc.perform(get("/api/v1/workspaces/" + otherWorkspace + "/work-orders")
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isEmpty());
+    }
+
     /** 通过计划、缺口和制作单真实用例建立暂存归属，避免直接修改安全范围表。 */
     private JsonNode createLifecycleOrderForTest(String owner, String root, String assignee, String reviewer)
             throws Exception {

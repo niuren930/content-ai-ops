@@ -51,6 +51,46 @@ function setup(overrides: Record<string, () => Response | Promise<Response>> = {
 beforeEach(() => { localStorage.clear() })
 
 describe('workspace context', () => {
+  it('局部刷新资产保留当前权限与页面，最新请求优先且空间切换后不接收旧结果', async () => {
+    const pending = deferred()
+    let calls = 0
+    const { platform } = setup({ '/workspaces/a/assets?page=0&size=50': () => ++calls === 2
+      ? pending.promise : response(page([asset('a', calls === 1 ? '原资产' : '新登记资产')])) })
+    await platform.restoreSession()
+    platform.setPage('assets')
+    const previousMembership = platform.currentMembership.value
+    const stale = platform.refreshAssets()
+    expect(platform.workspaceLoading.value).toBe(false)
+    expect(platform.currentMembership.value).toBe(previousMembership)
+    expect(platform.page.value).toBe('assets')
+    await platform.refreshAssets()
+    expect(platform.assets.value[0]?.title).toBe('新登记资产')
+    await platform.switchWorkspace('b')
+    pending.resolve(response(page([asset('a', '迟到结果')])))
+    await stale
+    expect(platform.assets.value[0]?.workspaceId).toBe('b')
+  })
+
+  it('局部刷新资产不应用旧查询覆盖较新的同空间结果，失败保留现有列表并提示', async () => {
+    const pending = deferred()
+    let calls = 0
+    const { platform } = setup({ '/workspaces/a/assets?page=0&size=50': () => {
+      calls += 1
+      if (calls === 2) return pending.promise
+      if (calls === 4) return response(null, 403)
+      return response(page([asset('a', calls === 1 ? '原资产' : '新登记资产')]))
+    } })
+    await platform.restoreSession()
+    const stale = platform.refreshAssets()
+    await platform.refreshAssets()
+    pending.resolve(response(page([asset('a', '迟到结果')])))
+    await stale
+    expect(platform.assets.value[0]?.title).toBe('新登记资产')
+    await platform.refreshAssets()
+    expect(platform.assets.value[0]?.title).toBe('新登记资产')
+    expect(platform.errorMessage.value).toContain('加载失败')
+  })
+
   it('clears all old data and permissions before a new workspace finishes loading, including failure', async () => {
     const pending = deferred()
     let attempts = 0

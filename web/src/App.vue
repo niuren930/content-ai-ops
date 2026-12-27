@@ -43,6 +43,7 @@ const {
   selectAsset,
   refreshAssetFiles,
   refreshAsset,
+  refreshAssets,
   uploadAssetFile,
   loadMoreAssetFiles,
   downloadAssetFile,
@@ -99,6 +100,7 @@ onMounted(() => {
     :file-busy="fileBusy"
     @switch-workspace="switchWorkspace"
     @refresh-workspace="refreshWorkspace"
+    @refresh-assets="refreshAssets"
     @set-page="setPage"
     @logout="logout"
     @create-workspace="createWorkspace"

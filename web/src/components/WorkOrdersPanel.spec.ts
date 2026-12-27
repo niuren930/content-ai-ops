@@ -76,6 +76,40 @@ describe('WorkOrdersPanel', () => {
     return { promise, resolve }
   }
 
+  it('缺口预填未完成前冻结创建表单，加载完成后的自定义标题必须原样提交', async () => {
+    const pending = deferred<CoverageView>()
+    const api = {
+      listWorkOrders: vi.fn().mockResolvedValue({ items: [], page: 0, size: 100, hasMore: false }),
+      listWorkOrderCandidates: vi.fn().mockResolvedValue({ items: [{ userId: 'reviewer', username: 'reviewer', displayName: '审核人', canProduce: false, canReview: true }], page: 0, size: 100, hasMore: false }),
+      listPlans: vi.fn().mockResolvedValue({ items: [activePlan], page: 0, size: 100, hasMore: false }),
+      getCoverage: vi.fn().mockReturnValue(pending.promise),
+      createWorkOrder: vi.fn().mockResolvedValue(order),
+    } as unknown as PlatformApi
+    const wrapper = mount(WorkOrdersPanel, { props: {
+      api, workspaceId, timezone: 'Asia/Shanghai', userId: 'operator',
+      permissions: ['WORK_ORDER_READ', 'WORK_ORDER_CREATE'],
+      prefill: { gapId: 'gap-a', planId: 'plan-a', requirementRevisionId: 'revision-a' },
+    } })
+    await flushPromises()
+    const form = wrapper.get('.planning-form')
+    const submit = form.findAll('button').find(button => button.text() === '创建并预占份额')!
+    expect(wrapper.get('section').attributes('aria-busy')).toBe('true')
+    expect(form.findAll('input, select').every(input => input.attributes('disabled') !== undefined)).toBe(true)
+    expect(submit.attributes('disabled')).toBeDefined()
+    await submit.trigger('click')
+    expect(api.createWorkOrder).not.toHaveBeenCalled()
+    pending.resolve(coverage)
+    await flushPromises()
+    expect(wrapper.get('section').attributes('aria-busy')).toBe('false')
+    expect(submit.attributes('disabled')).toBeUndefined()
+    const title = form.findAll('label').find(label => label.text() === '目标标题')!.get('input')
+    await title.setValue('自定义标题不被默认值覆盖')
+    await submit.trigger('click')
+    await flushPromises()
+    expect(api.createWorkOrder).toHaveBeenCalledWith(workspaceId, expect.any(String), expect.objectContaining({ title: '自定义标题不被默认值覆盖' }))
+    wrapper.unmount()
+  })
+
   it('shows immutable review history and lets a publisher publish through the API', async () => {
     const api = {
       listWorkOrders: vi.fn().mockResolvedValue({ items: [order], page: 0, size: 100, hasMore: false }),

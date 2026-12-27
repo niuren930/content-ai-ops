@@ -77,6 +77,8 @@ export function usePlatform(client = new ApiClient()) {
   const errorMessage = ref('')
   const busy = ref(false)
   const fileBusy = computed(() => pendingFileOperations.value.size > 0)
+  /** 局部资产列表只接受最新读取结果，不触发空间权限重置和业务面板卸载。 */
+  let assetListRequestSequence = 0
   let assetFileRequestSequence = 0
   let workspaceRequestSequence = 0
   let workspaceListSequence = 0
@@ -406,6 +408,21 @@ export function usePlatform(client = new ApiClient()) {
     }
   }
 
+  /** 上传登记后只刷新资产选项；切换空间、会话或更新请求后的迟到结果一律丢弃。 */
+  async function refreshAssets() {
+    const workspaceId = selectedWorkspaceId.value
+    const workspaceSequence = workspaceRequestSequence
+    const requestId = ++assetListRequestSequence
+    if (!workspaceId || !can('ASSET_READ')) return
+    const isCurrent = () => workspaceSequence === workspaceRequestSequence && requestId === assetListRequestSequence
+    try {
+      const result = await api.listAssets(workspaceId, 0, 50)
+      if (isCurrent()) assets.value = result.items
+    } catch (error) {
+      if (isCurrent()) errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.loadWorkspaceFailed)
+    }
+  }
+
   async function refreshAsset() {
     const workspaceId = selectedWorkspaceId.value
     const assetId = selectedAssetId.value
@@ -620,6 +637,7 @@ export function usePlatform(client = new ApiClient()) {
     selectAsset,
     refreshAssetFiles,
     refreshAsset,
+    refreshAssets,
     uploadAssetFile,
     loadMoreAssetFiles,
     downloadAssetFile,

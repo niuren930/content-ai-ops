@@ -41,6 +41,13 @@ const createCoverage = ref<CoverageView | null>(null)
 const loading = ref(false)
 const detailLoading = ref(false)
 const busy = ref(false)
+/** 创建依赖与缺口预填完成前禁止编辑，避免迟到默认值覆盖操作者输入。 */
+const createDependenciesLoading = ref(false)
+/** 用户切换来源计划时，冻结表单直到相应缺口查询结束。 */
+const createGapsLoading = ref(false)
+/** 创建区统一等待依赖、缺口与提交，其他看板操作仍沿用原忙状态。 */
+const createPending = computed(() => busy.value || createDependenciesLoading.value || createGapsLoading.value)
+
 const error = ref('')
 const notice = ref('')
 const showCreate = ref(false)
@@ -251,8 +258,10 @@ async function selectOrder(orderId: string) {
   }
 }
 
+/** 加载成员、计划与缺口预填，完成前冻结创建输入，防止默认值覆盖手工修改。 */
 async function loadCreateDependencies() {
   if (!can('WORK_ORDER_CREATE')) return
+  createDependenciesLoading.value = true
   try {
     const [candidatePage, planPage] = await Promise.all([
       props.api.listWorkOrderCandidates(props.workspaceId, 0, 100),
@@ -274,18 +283,26 @@ async function loadCreateDependencies() {
     }
   } catch (cause) {
     error.value = messageOf(cause)
+  } finally {
+    createDependenciesLoading.value = false
   }
 }
 
+/** 读取当前计划的可派缺口；查询期间不允许切换或提交尚未确定的范围。 */
 async function loadGapsForPlan() {
   if (!createForm.planId) {
     createCoverage.value = null
     return
   }
-  createCoverage.value = await props.api.getCoverage(props.workspaceId, createForm.planId)
-  if (!openGaps.value.some((gap) => gap.id === createForm.gapId)) {
-    createForm.gapId = ''
-    createForm.requirementRevisionId = ''
+  createGapsLoading.value = true
+  try {
+    createCoverage.value = await props.api.getCoverage(props.workspaceId, createForm.planId)
+    if (!openGaps.value.some((gap) => gap.id === createForm.gapId)) {
+      createForm.gapId = ''
+      createForm.requirementRevisionId = ''
+    }
+  } finally {
+    createGapsLoading.value = false
   }
 }
 
@@ -308,7 +325,9 @@ function openCreate(prefill?: WorkOrderPrefill) {
   }
 }
 
+/** 仅在预填就绪后提交制作单，重复点击仍复用原有幂等键与业务校验。 */
 async function createWorkOrder() {
+  if (createPending.value) return
   error.value = ''
   notice.value = ''
   try {
@@ -540,7 +559,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section :aria-busy="loading || busy" class="page-section work-orders-page">
+  <section :aria-busy="loading || createPending" class="page-section work-orders-page">
     <div class="page-heading">
       <div>
         <h1>制作与审核</h1>
@@ -551,7 +570,7 @@ onMounted(async () => {
         <button class="secondary" type="button" :disabled="loading" @click="loadOrders">刷新看板</button>
       </div>
     </div>
-    <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="loadOrders()" />
+    <RequestFeedback :error="error" :notice="notice" :pending="createPending || loading" reload-label="重新读取当前状态" @reload="loadOrders()" />
 
     <div v-if="showCreate" class="panel planning-form">
       <div class="panel-heading">
@@ -560,42 +579,42 @@ onMounted(async () => {
       </div>
       <div class="config-grid">
         <label>启用计划
-          <select v-model="createForm.planId" @change="loadGapsForPlan">
+          <select :disabled="createPending" v-model="createForm.planId" @change="loadGapsForPlan">
             <option value="">请选择计划</option>
             <option v-for="plan in plans" :key="plan.id" :value="plan.id">{{ plan.title }}</option>
           </select>
         </label>
         <label>开放缺口
-          <select v-model="createForm.gapId" @change="selectGap(createForm.gapId)">
+          <select :disabled="createPending" v-model="createForm.gapId" @change="selectGap(createForm.gapId)">
             <option value="">请选择缺口</option>
             <option v-for="gap in openGaps" :key="gap.id" :value="gap.id">{{ gap.stableKey }} · 可派 {{ gap.availableQuantity }} 份</option>
           </select>
         </label>
         <label>制作路径
-          <select v-model="createForm.path">
+          <select :disabled="createPending" v-model="createForm.path">
             <option value="CREATE">新制</option><option value="SOURCE">外部补充</option><option value="REVISE">修订既有资产</option>
           </select>
         </label>
-        <label>目标标题<input v-model="createForm.title" /></label>
-        <label>格式要求<input v-model="createForm.formatSpec" /></label>
-        <label>数量（首期每单固定 1 份）<input v-model.number="createForm.quantity" type="number" min="1" max="1" readonly /></label>
+        <label>目标标题<input :disabled="createPending" v-model="createForm.title" /></label>
+        <label>格式要求<input :disabled="createPending" v-model="createForm.formatSpec" /></label>
+        <label>数量（首期每单固定 1 份）<input :disabled="createPending" v-model.number="createForm.quantity" type="number" min="1" max="1" readonly /></label>
         <label>制作人（可留空待分派）
-          <select v-model="createForm.assigneeId">
+          <select :disabled="createPending" v-model="createForm.assigneeId">
             <option value="">待分派</option>
             <option v-for="item in producerCandidates" :key="item.userId" :value="item.userId">{{ item.displayName }}</option>
           </select>
         </label>
         <label>独立审核人
-          <select v-model="createForm.reviewerId">
+          <select :disabled="createPending" v-model="createForm.reviewerId">
             <option value="">请选择审核人</option>
             <option v-for="item in reviewerCandidates" :key="item.userId" :value="item.userId">{{ item.displayName }}</option>
           </select>
         </label>
-        <label>交付截止<input v-model="createForm.dueAt" type="datetime-local" :max="selectedGapDeadline ? local(selectedGapDeadline) : undefined" /></label>
-        <label v-if="createForm.path === 'REVISE'">目标资产 ID<input v-model="createForm.targetAssetId" /></label>
+        <label>交付截止<input :disabled="createPending" v-model="createForm.dueAt" type="datetime-local" :max="selectedGapDeadline ? local(selectedGapDeadline) : undefined" /></label>
+        <label v-if="createForm.path === 'REVISE'">目标资产 ID<input :disabled="createPending" v-model="createForm.targetAssetId" /></label>
       </div>
       <p v-if="selectedPlan" class="muted">冻结范围：{{ selectedPlan.audience }} · {{ selectedPlan.channel }} · {{ selectedPlan.region }} · {{ local(selectedPlan.useFrom) }} 至 {{ local(selectedPlan.useUntil) }}</p>
-      <button class="primary" type="button" :disabled="busy" @click="createWorkOrder">创建并预占份额</button>
+      <button class="primary" type="button" :disabled="createPending" @click="createWorkOrder">创建并预占份额</button>
     </div>
 
     <div class="work-board" tabindex="0" role="region" aria-label="制作单看板，可横向滚动">

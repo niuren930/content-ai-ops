@@ -35,6 +35,8 @@ python3 scripts/run_acceptance.py --artifacts /tmp/content-ai-ops-acceptance-dem
 
 该入口覆盖真实 HTTP 业务链路与后台任务，不包含浏览器逐表单操作、人工读屏、性能容量基线或正式版本回切验收。CI 在后端 `verify` 后运行同一入口，任一失败会使后端任务失败。
 
+真实 Chromium 表单操作另由 `python3 scripts/run_browser_acceptance.py` 验证桌面与 320 像素窄屏，覆盖六种职责、上传/CSV、审核、覆盖制作、整包领取、撤回反馈、双空间拒绝和通用交互。安装、断言矩阵、报告及边界见[浏览器全链路操作手册](browser-acceptance.md)。两个入口均已接入 CI，报告保留三天；本地通过不代表远端 CI 已执行。
+
 ## 备份内容与一致性边界
 
 完整备份目录只有三项：

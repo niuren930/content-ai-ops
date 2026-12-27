@@ -48,6 +48,38 @@ jobs:
         working-directory: .
         run: python3 scripts/run_acceptance.py --artifacts "$RUNNER_TEMP/content-ai-ops-acceptance"
 
+      # 浏览器与 HTTP 演练复用同一 jar，浏览器另外创建独立 PostgreSQL，不访问业务卷。
+      - uses: actions/setup-node@v4
+        with:
+          # 与前端一致使用 Node.js 22；npm 依赖版本由锁文件固定。
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 安装浏览器验收依赖
+        working-directory: web
+        # 只安装锁定依赖；Chromium 及系统运行库由当前锁定 Playwright 安装。
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: 浏览器重放桌面与窄屏完整业务链路
+        working-directory: .
+        # 默认串行运行 desktop（1280 像素）和 narrow（320 像素），不重试、不复用已有服务。
+        # 路径由执行器 RUNNER_TEMP 提供，目录必须不存在；覆盖时须使用另一个全新目录。
+        run: python3 scripts/run_browser_acceptance.py --artifacts "$RUNNER_TEMP/content-ai-ops-browser"
+      - name: 保留隔离验收报告和浏览器失败证据
+        # 即使失败也保存合成日志、截图和轨迹；仅保留三天，包含合成账号的浏览器状态。
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-acceptance-evidence
+          path: |
+            ${{ runner.temp }}/content-ai-ops-browser
+            ${{ runner.temp }}/content-ai-ops-acceptance
+          # 单位为天，取值三天；报告不得指向真实业务环境或包含真实资料。
+          retention-days: 3
+          # 构建在验收前失败时允许没有报告，前面的失败状态仍使任务失败。
+          if-no-files-found: ignore
+
   # 前端依赖审计、代码检查、类型、测试、构建和契约校验。
   frontend:
     # 使用 GitHub 托管的 Ubuntu 执行环境。
