@@ -29,6 +29,8 @@ public class ProcessingTaskRepositoryImpl implements ProcessingTaskRepository {
     public ProcessingTask createOrGet(ProcessingTask task) {
         ProcessingTaskEntity entity = new ProcessingTaskEntity();
         entity.setId(task.id());
+        entity.setRequestId(task.requestId());
+        entity.setTraceId(task.traceId());
         entity.setWorkspaceId(task.workspaceId());
         entity.setFileObjectId(task.fileObjectId());
         entity.setTaskType(task.taskType().name());
@@ -46,7 +48,9 @@ public class ProcessingTaskRepositoryImpl implements ProcessingTaskRepository {
                     task.fileObjectId(),
                     task.taskType().name(),
                     task.maxAttempts(),
-                    task.createdAt());
+                    task.createdAt(),
+                    task.requestId(),
+                    task.traceId());
         }
         // 回查数据库中的最终任务状态并返回
         ProcessingTaskEntity persisted = mapper.selectOne(
@@ -92,19 +96,20 @@ public class ProcessingTaskRepositoryImpl implements ProcessingTaskRepository {
     /** 将实体还原为领域任务。 */
     private ProcessingTask toDomain(ProcessingTaskEntity entity) {
         return ProcessingTask.reconstitute(
-                entity.getId(),
-                entity.getWorkspaceId(),
-                entity.getFileObjectId(),
-                ProcessingTaskType.valueOf(entity.getTaskType()),
-                ProcessingTaskStatus.valueOf(entity.getStatus()),
-                entity.getAttempts(),
-                entity.getMaxAttempts(),
-                entity.getAvailableAt(),
-                entity.getStartedAt(),
-                entity.getFinishedAt(),
-                entity.getLastError(),
-                entity.getCreatedAt(),
-                entity.getUpdatedAt());
+                        entity.getId(),
+                        entity.getWorkspaceId(),
+                        entity.getFileObjectId(),
+                        ProcessingTaskType.valueOf(entity.getTaskType()),
+                        ProcessingTaskStatus.valueOf(entity.getStatus()),
+                        entity.getAttempts(),
+                        entity.getMaxAttempts(),
+                        entity.getAvailableAt(),
+                        entity.getStartedAt(),
+                        entity.getFinishedAt(),
+                        entity.getLastError(),
+                        entity.getCreatedAt(),
+                        entity.getUpdatedAt())
+                .withTrace(entity.getRequestId(), entity.getTraceId());
     }
 
     /** 将错误摘要限制在数据库字段长度内。 */

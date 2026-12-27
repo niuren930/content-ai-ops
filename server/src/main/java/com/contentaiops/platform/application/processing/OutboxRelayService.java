@@ -39,7 +39,12 @@ public class OutboxRelayService {
             try {
                 dispatch.recordFailure(event, error);
             } catch (RuntimeException recordFailure) {
-                log.error("记录 Outbox 中继失败状态异常 eventId={}", event.id(), recordFailure);
+                log.error(
+                        "记录 Outbox 中继失败状态异常 eventId={} requestId={} traceId={}",
+                        event.id(),
+                        event.requestId(),
+                        event.traceId(),
+                        recordFailure);
             }
         }
         return true;

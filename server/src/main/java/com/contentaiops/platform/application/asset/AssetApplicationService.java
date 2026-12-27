@@ -2,6 +2,7 @@ package com.contentaiops.platform.application.asset;
 
 import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.command.CommandIdempotencyService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
@@ -14,6 +15,7 @@ import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.audit.AuditAction;
+import com.contentaiops.platform.domain.command.CommandOperation;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.time.Clock;
@@ -30,6 +32,8 @@ public class AssetApplicationService {
     private final WorkspaceAccessService access;
     private final AuditService audit;
     private final Clock clock;
+    /** 已接入创建命令的持久化幂等回执。 */
+    private final CommandIdempotencyService commands;
 
     /** 创建资产应用服务并注入仓储、权限、审计与时钟依赖。 */
     public AssetApplicationService(
@@ -37,12 +41,14 @@ public class AssetApplicationService {
             WorkspaceRepository workspaces,
             WorkspaceAccessService access,
             AuditService audit,
-            Clock clock) {
+            Clock clock,
+            CommandIdempotencyService commands) {
         this.assets = assets;
         this.workspaces = workspaces;
         this.access = access;
         this.audit = audit;
         this.clock = clock;
+        this.commands = commands;
     }
 
     /** 列出工作空间内全部资产。 */
@@ -78,6 +84,26 @@ public class AssetApplicationService {
                 "Asset",
                 saved.id());
         return saved;
+    }
+
+    /** 显式重试同一创建命令；先按当前成员授权，再加载原对象，避免回执成为旧权限缓存。 */
+    @Transactional
+    public Asset create(UUID workspaceId, String title, UUID requestKey, UUID actorId, RequestMetadata request) {
+        access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        workspaces.lockQualification(workspaceId);
+        var context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        UUID id = commands.execute(
+                workspaceId,
+                actorId,
+                CommandOperation.ASSET_CREATE,
+                requestKey,
+                java.util.Map.of("title", title == null ? "" : title.trim()),
+                request,
+                () -> create(workspaceId, title, actorId, request).id());
+        if (ContentScope.restrictedWriter(context) != null && !assets.isOwnedBy(workspaceId, id, actorId))
+            throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        return assets.findById(workspaceId, id)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
     }
 
     /** 读取单个资产；查询条件始终携带 workspaceId，防止跨工作空间读取。 */

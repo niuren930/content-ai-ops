@@ -214,11 +214,11 @@ export class PlatformApi {
   }
 
   /** 在指定工作空间内创建草稿资产。 */
-  createAsset(workspaceId: string, title: string) {
-    return this.client.request<Asset>(`/workspaces/${workspaceId}/assets`, {
+  createAsset(workspaceId: string, title: string, requestKey: string = crypto.randomUUID()) {
+    return this.client.command<Asset>(`/workspaces/${workspaceId}/assets`, {
       method: 'POST',
       body: JSON.stringify({ title }),
-    })
+    }, requestKey)
   }
 
   getAsset(workspaceId: string, assetId: string) {
@@ -617,8 +617,8 @@ export class PlatformApi {
   }
 
   /** 创建上传批次，用于归组多个连续上传的文件。 */
-  createUploadBatch(workspaceId: string) {
-    return this.client.request<UploadBatch>(`/workspaces/${workspaceId}/upload-batches`, { method: 'POST' })
+  createUploadBatch(workspaceId: string, requestKey: string = crypto.randomUUID()) {
+    return this.client.command<UploadBatch>(`/workspaces/${workspaceId}/upload-batches`, { method: 'POST' }, requestKey)
   }
 
   /** 上传单个文件并返回带服务端预检结果的上传任务。 */
@@ -645,25 +645,27 @@ export class PlatformApi {
 
   /** 先登记任务，再开始网络传输；失败与取消仍可按稳定任务身份查询。 */
   private async managedUpload(workspaceId: string, file: File, batchId: string, options: UploadTransferOptions): Promise<UploadJob> {
+    const traceId = crypto.randomUUID()
+    const headers = { 'X-Trace-Id': traceId }
     const job = await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/prepare`, {
       method: 'POST', signal: options.signal,
-      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
       body: JSON.stringify({ batchId, originalName: file.name, declaredMimeType: file.type, declaredSizeBytes: file.size, retryOfJobId: options.retryOfJobId }),
     })
     options.onPrepared?.(job)
     if (job.status === 'FAILED' || job.status === 'QUARANTINED') return job
     if (options.signal?.aborted) {
-      await this.cancelUploadJob(workspaceId, job.id)
+      await this.client.request(`/workspaces/${workspaceId}/upload-jobs/${job.id}/cancel`, { method: 'POST', headers })
       throw new DOMException('上传已取消', 'AbortError')
     }
     try {
-    await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/start`, { method: 'POST', signal: options.signal })
+    await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/start`, { method: 'POST', signal: options.signal, headers })
     const form = new FormData()
     form.append('file', file)
-    return await this.client.upload<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/content`, form, options)
+    return await this.client.upload<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/content`, form, { ...options, traceId })
     } catch (error) {
       try {
-        const updated = await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/${options.signal?.aborted ? 'cancel' : 'interrupt'}`, { method: 'POST' })
+        const updated = await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/${options.signal?.aborted ? 'cancel' : 'interrupt'}`, { method: 'POST', headers })
         options.onStatus?.(updated)
         // 服务端可能已提交，只有响应丢失；以已核实的成功结果结束当前尝试。
         if (!options.signal?.aborted && ['READY_FOR_CONFIRM', 'IMPORTED'].includes(updated.status)) return updated
@@ -754,17 +756,17 @@ export class PlatformApi {
   }
 
   /** 上传 UTF-8 CSV 并生成逐行导入预览；可选字段映射为目标字段到 CSV 列名的对象。 */
-  createImportJob(workspaceId: string, batchId: string, file: File, mapping?: Record<string, string>) {
+  createImportJob(workspaceId: string, batchId: string, file: File, mapping?: Record<string, string>, requestKey: string = crypto.randomUUID()) {
     const form = new FormData()
     form.append('file', file)
     let query = `?batchId=${encodeURIComponent(batchId)}`
     if (mapping && Object.keys(mapping).length > 0) {
       query += `&mapping=${encodeURIComponent(JSON.stringify(mapping))}`
     }
-    return this.client.request<ImportJobDetail>(`/workspaces/${workspaceId}/import-jobs${query}`, {
+    return this.client.command<ImportJobDetail>(`/workspaces/${workspaceId}/import-jobs${query}`, {
       method: 'POST',
       body: form,
-    })
+    }, requestKey)
   }
 
   /** 分页查询导入任务摘要，支持批次与状态筛选。 */

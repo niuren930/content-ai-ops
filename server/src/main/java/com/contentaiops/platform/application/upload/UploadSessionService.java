@@ -218,7 +218,7 @@ public class UploadSessionService {
                             staged.failureReason());
         } else {
             try {
-                var stored = intake.store(workspaceId, staged);
+                var stored = intake.store(workspaceId, staged, request);
                 outcome = UploadJob.ready(
                         workspaceId,
                         job.batchId(),

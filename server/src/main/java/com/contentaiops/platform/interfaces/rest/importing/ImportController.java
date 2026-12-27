@@ -62,17 +62,17 @@ public class ImportController {
             @PathVariable UUID workspaceId,
             @RequestParam(required = false) UUID batchId,
             @RequestParam(required = false) String mapping,
-            @RequestPart("file") MultipartFile upload) {
+            @RequestPart("file") MultipartFile upload,
+            @org.springframework.web.bind.annotation.RequestHeader(value = "Idempotency-Key", required = false)
+                    UUID requestKey) {
         Map<String, String> parsedMapping = parseMapping(mapping);
         FileUploadCommand command = new FileUploadCommand(
                 upload.getOriginalFilename(), upload.getContentType(), upload.getSize(), openUpload(upload));
-        var detail = imports.create(
-                workspaceId,
-                batchId,
-                command,
-                parsedMapping,
-                currentUser.requireId(),
-                RequestMetadataFactory.current());
+        var actor = currentUser.requireId();
+        var metadata = RequestMetadataFactory.current();
+        var detail = requestKey == null
+                ? imports.create(workspaceId, batchId, command, parsedMapping, actor, metadata)
+                : imports.create(workspaceId, batchId, command, parsedMapping, requestKey, actor, metadata);
         return ApiResponse.success(ImportJobDetailResponse.from(detail));
     }
 

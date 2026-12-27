@@ -1,5 +1,6 @@
 package com.contentaiops.platform.application.file;
 
+import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.port.out.file.*;
 import com.contentaiops.platform.application.port.out.processing.OutboxEventRepository;
@@ -200,6 +201,11 @@ public class FileIntakeService {
     /** 存储前在空间锁内重新读取策略，复用去重对象不重复计入配额，回读核对摘要。 */
     @Transactional(noRollbackFor = {ApplicationExceptions.BadRequest.class, ApplicationExceptions.Conflict.class})
     public Stored store(UUID workspaceId, Staged staged) {
+        return store(workspaceId, staged, new RequestMetadata(null, null));
+    }
+    /** 实际上传入口显式传递请求信息，禁止依赖 Worker 线程中的 HTTP 上下文。 */
+    @Transactional(noRollbackFor = {ApplicationExceptions.BadRequest.class, ApplicationExceptions.Conflict.class})
+    public Stored store(UUID workspaceId, Staged staged, RequestMetadata request) {
         if (!staged.passed()) throw new ApplicationExceptions.BadRequest(staged.failureReason());
         workspaces.lockQualification(workspaceId);
         var limits = policies.effective(workspaceId);
@@ -220,7 +226,8 @@ public class FileIntakeService {
             if (existing != null) {
                 ensureStored(existing, staged.path());
                 verifyStored(existing);
-                outbox.append(OutboxEvent.fileUploaded(workspaceId, existing.id(), OffsetDateTime.now(clock)));
+                outbox.append(OutboxEvent.fileUploaded(workspaceId, existing.id(), OffsetDateTime.now(clock))
+                        .withTrace(request.requestId(), request.traceId()));
                 return new Stored(existing, existing.id());
             }
             UUID id = UUID.randomUUID();
@@ -250,7 +257,8 @@ public class FileIntakeService {
                 ensureStored(resolved, staged.path());
                 verifyStored(resolved);
             }
-            outbox.append(OutboxEvent.fileUploaded(workspaceId, resolved.id(), OffsetDateTime.now(clock)));
+            outbox.append(OutboxEvent.fileUploaded(workspaceId, resolved.id(), OffsetDateTime.now(clock))
+                    .withTrace(request.requestId(), request.traceId()));
             return new Stored(resolved, resolved.id().equals(id) ? null : resolved.id());
         } catch (IOException error) {
             throw new ApplicationExceptions.StorageFailure("文件存储写入失败", error);

@@ -2061,6 +2061,463 @@ class PlatformFlowIT {
                 .path("data");
     }
 
+    /** 创建回执按空间、主体和操作隔离，当前权限收回后原键也不能继续读取结果。 */
+    @Test
+    void commandReceiptsBindParametersAndCurrentAuthorization() throws Exception {
+        String owner = registerAndLogin("command-owner");
+        String producer = registerAndLogin("command-producer");
+        String ws = createWorkspace(owner, "命令回执");
+        String root = "/api/v1/workspaces/" + ws;
+        addMember(owner, ws, producer, List.of("PRODUCER"));
+        UUID key = UUID.randomUUID();
+        String id = commandAssetForTest(owner, root, key, "原草稿");
+        assertThat(commandAssetForTest(owner, root, key, " 原草稿 ")).isEqualTo(id);
+        mockMvc.perform(post(root + "/assets")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"异参\"}"))
+                .andExpect(status().isConflict());
+        assertThat(commandAssetForTest(producer, root, key, "原草稿")).isNotEqualTo(id);
+        String otherWs = createWorkspace(owner, "另一个命令空间");
+        assertThat(commandAssetForTest(owner, "/api/v1/workspaces/" + otherWs, key, "原草稿"))
+                .isNotEqualTo(id);
+        String batch = dataNode(mockMvc.perform(post(root + "/upload-batches")
+                                .header("satoken", owner)
+                                .header("Idempotency-Key", key))
+                        .andExpect(status().isCreated())
+                        .andReturn())
+                .path("id")
+                .asText();
+        assertThat(dataNode(mockMvc.perform(post(root + "/upload-batches")
+                                        .header("satoken", owner)
+                                        .header("Idempotency-Key", key))
+                                .andExpect(status().isCreated())
+                                .andReturn())
+                        .path("id")
+                        .asText())
+                .isEqualTo(batch);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id=? AND action='ASSET_CREATE' AND object_id=?",
+                        Integer.class,
+                        UUID.fromString(ws),
+                        UUID.fromString(id)))
+                .isEqualTo(1);
+        var member = currentMembership(owner, ws);
+        updateMember(
+                        owner,
+                        ws,
+                        member.path("userId").asText(),
+                        List.of("OWNER"),
+                        "ACTIVE",
+                        member.path("lockVersion").asLong())
+                .andExpect(status().isOk());
+        mockMvc.perform(post(root + "/assets")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"原草稿\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post(root + "/upload-batches").header("satoken", owner).header("Idempotency-Key", key))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post(root + "/upload-batches").header("satoken", owner).header("Idempotency-Key", "invalid"))
+                .andExpect(status().isBadRequest());
+    }
+
+    /** 同键并发只产生一个资产和一次成功审计，不能靠应用层先查后写碰运气。 */
+    @Test
+    void concurrentCommandsCreateOneBusinessResult() throws Exception {
+        String token = registerAndLogin("command-concurrent");
+        String ws = createWorkspace(token, "并发命令");
+        String root = "/api/v1/workspaces/" + ws;
+        UUID key = UUID.randomUUID();
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> {
+                start.await();
+                return commandAssetForTest(token, root, key, "并发草稿");
+            });
+            var second = pool.submit(() -> {
+                start.await();
+                return commandAssetForTest(token, root, key, "并发草稿");
+            });
+            start.countDown();
+            assertThat(first.get(15, java.util.concurrent.TimeUnit.SECONDS))
+                    .isEqualTo(second.get(15, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM asset WHERE workspace_id=?", Integer.class, UUID.fromString(ws)))
+                .isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM command_receipt WHERE workspace_id=?",
+                        Integer.class,
+                        UUID.fromString(ws)))
+                .isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id=? AND action='ASSET_CREATE'",
+                        Integer.class,
+                        UUID.fromString(ws)))
+                .isEqualTo(1);
+    }
+
+    /** 外层业务回滚同时撤销对象、审计和回执，原键下一次仍能真正执行。 */
+    @Test
+    void rolledBackCommandsDoNotConsumeKeys(
+            @Autowired com.contentaiops.platform.application.asset.AssetApplicationService commands) throws Exception {
+        String token = registerAndLogin("command-rollback");
+        String ws = createWorkspace(token, "命令回滚");
+        UUID actor = UUID.fromString(currentMembership(token, ws).path("userId").asText());
+        UUID key = UUID.randomUUID();
+        var tx = new org.springframework.transaction.support.TransactionTemplate(lifecycleTransactions);
+        tx.executeWithoutResult(state -> {
+            commands.create(
+                    UUID.fromString(ws),
+                    "回滚草稿",
+                    key,
+                    actor,
+                    new com.contentaiops.platform.application.context.RequestMetadata(
+                            "rollback-command", "rollback-trace"));
+            state.setRollbackOnly();
+        });
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM command_receipt WHERE workspace_id=?",
+                        Integer.class,
+                        UUID.fromString(ws)))
+                .isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM asset WHERE workspace_id=?", Integer.class, UUID.fromString(ws)))
+                .isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id=? AND action='ASSET_CREATE'",
+                        Integer.class,
+                        UUID.fromString(ws)))
+                .isZero();
+        commandAssetForTest(token, "/api/v1/workspaces/" + ws, key, "回滚草稿");
+    }
+
+    /** CSV 的原字节、批次和规范化映射共同绑定命令，已确认重放不新增预览或重新确认。 */
+    @Test
+    void csvPreviewCommandsKeepOriginalIdentityAndWriteScope() throws Exception {
+        String owner = registerAndLogin("command-csv-owner");
+        String reader = registerAndLogin("command-csv-reader");
+        String ws = createWorkspace(owner, "CSV 命令");
+        String root = "/api/v1/workspaces/" + ws;
+        addMember(owner, ws, reader, List.of("VIEWER", "PRODUCER"));
+        String batch = createUploadBatchForTest(owner, root);
+        UUID key = UUID.randomUUID();
+        String csv = "title,type_code,file_key\n预览,guide,missing.txt\n";
+        var first = dataNode(mockMvc.perform(multipart(root + "/import-jobs")
+                        .file(new MockMultipartFile(
+                                "file", "data.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8)))
+                        .param("batchId", batch)
+                        .param("mapping", "{\"title\":\"title\",\"type_code\":\"type_code\"}")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", key))
+                .andExpect(status().isCreated())
+                .andReturn());
+        String id = first.path("id").asText();
+        var replay = dataNode(mockMvc.perform(multipart(root + "/import-jobs")
+                        .file(new MockMultipartFile(
+                                "file", "data.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8)))
+                        .param("batchId", batch)
+                        .param("mapping", "{\"type_code\":\"type_code\",\"title\":\"title\"}")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", key))
+                .andExpect(status().isCreated())
+                .andReturn());
+        assertThat(replay.path("id").asText()).isEqualTo(id);
+        mockMvc.perform(multipart(root + "/import-jobs")
+                        .file(new MockMultipartFile(
+                                "file",
+                                "data.csv",
+                                "text/csv",
+                                (csv + "另行,guide,other.txt\n").getBytes(StandardCharsets.UTF_8)))
+                        .param("batchId", batch)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", key))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post(root + "/import-jobs/" + id + "/confirm").header("satoken", reader))
+                .andExpect(status().isNotFound());
+        for (boolean keyed : List.of(false, true)) {
+            var request = multipart(root + "/import-jobs")
+                    .file(new MockMultipartFile("file", "data.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8)))
+                    .param("batchId", batch)
+                    .header("satoken", reader);
+            if (keyed) request.header("Idempotency-Key", UUID.randomUUID());
+            mockMvc.perform(request).andExpect(status().isNotFound());
+        }
+        mockMvc.perform(post(root + "/import-jobs/" + id + "/confirm").header("satoken", owner))
+                .andExpect(status().isOk());
+        var confirmed = dataNode(mockMvc.perform(multipart(root + "/import-jobs")
+                        .file(new MockMultipartFile(
+                                "file", "data.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8)))
+                        .param("batchId", batch)
+                        .param("mapping", "{\"title\":\"title\",\"type_code\":\"type_code\"}")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", key))
+                .andExpect(status().isCreated())
+                .andReturn());
+        assertThat(confirmed.path("id").asText()).isEqualTo(id);
+        assertThat(confirmed.path("status").asText()).isEqualTo("CONFIRMED");
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM import_job WHERE workspace_id=?", Integer.class, UUID.fromString(ws)))
+                .isEqualTo(1);
+    }
+
+    /** 文件请求、Outbox、任务与系统审计跨线程保持同一显式追踪，不读取工作线程中的旧 HTTP 上下文。 */
+    @Test
+    void uploadTraceFlowsThroughOutboxTaskAndAudit() throws Exception {
+        String owner = registerAndLogin("trace-owner");
+        String ws = createWorkspace(owner, "上传链路");
+        String asset = createAsset(owner, ws, "追踪资产");
+        String root = "/api/v1/workspaces/" + ws;
+        String id = dataValue(
+                mockMvc.perform(multipart(root + "/assets/" + asset + "/files")
+                                .file(new MockMultipartFile(
+                                        "file",
+                                        "trace.txt",
+                                        "text/plain",
+                                        "traceable original bytes".getBytes(StandardCharsets.UTF_8)))
+                                .header("satoken", owner)
+                                .header("X-Request-Id", "upload-origin")
+                                .header("X-Trace-Id", "trace-origin"))
+                        .andExpect(status().isCreated())
+                        .andExpect(header().string("X-Trace-Id", "trace-origin"))
+                        .andReturn(),
+                "fileId");
+        var event = jdbcTemplate.queryForMap(
+                "SELECT request_id,trace_id FROM outbox_event WHERE workspace_id=? AND aggregate_id=?",
+                UUID.fromString(ws),
+                UUID.fromString(id));
+        assertThat(event).containsEntry("request_id", "upload-origin").containsEntry("trace_id", "trace-origin");
+        processing.runBatch(100);
+        var task = jdbcTemplate.queryForMap(
+                "SELECT request_id,trace_id,status FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
+                UUID.fromString(ws),
+                UUID.fromString(id));
+        assertThat(task)
+                .containsEntry("request_id", "upload-origin")
+                .containsEntry("trace_id", "trace-origin")
+                .containsEntry("status", "COMPLETED");
+        assertThat(jdbcTemplate.queryForMap(
+                        "SELECT request_id,trace_id FROM audit_event WHERE workspace_id=? AND object_id=? AND action='FILE_SECURITY_SCAN'",
+                        UUID.fromString(ws),
+                        UUID.fromString(id)))
+                .containsEntry("request_id", "upload-origin")
+                .containsEntry("trace_id", "trace-origin");
+    }
+
+    /** 扫描失败和普通重试保持源链路，终态失败后的新上传启动新链路而不复用旧请求。 */
+    @Test
+    void scanRetryKeepsTraceAndNewAttemptRebindsTrace() throws Exception {
+        String owner = registerAndLogin("trace-retry-owner");
+        String ws = createWorkspace(owner, "扫描重试链路");
+        String asset = createAsset(owner, ws, "失败来源");
+        String root = "/api/v1/workspaces/" + ws;
+        byte[] bytes = "SIMULATED_SCAN_FAILURE".getBytes(StandardCharsets.UTF_8);
+        String id = dataValue(
+                mockMvc.perform(multipart(root + "/assets/" + asset + "/files")
+                                .file(new MockMultipartFile("file", "failure.txt", "text/plain", bytes))
+                                .header("satoken", owner)
+                                .header("X-Request-Id", "retry-request")
+                                .header("X-Trace-Id", "retry-trace"))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        processing.runBatch(100);
+        jdbcTemplate.update(
+                "UPDATE file_processing_task SET available_at=now()-interval '1 second' WHERE workspace_id=? AND file_object_id=?",
+                UUID.fromString(ws),
+                UUID.fromString(id));
+        processing.runBatch(100);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id=? AND object_id=? AND action='FILE_SECURITY_SCAN_FAILED' AND trace_id='retry-trace'",
+                        Integer.class,
+                        UUID.fromString(ws),
+                        UUID.fromString(id)))
+                .isEqualTo(2);
+        jdbcTemplate.update(
+                "UPDATE file_processing_task SET status='FAILED',attempts=max_attempts WHERE workspace_id=? AND file_object_id=?",
+                UUID.fromString(ws),
+                UUID.fromString(id));
+        mockMvc.perform(multipart(root + "/assets/" + asset + "/files")
+                        .file(new MockMultipartFile("file", "failure.txt", "text/plain", bytes))
+                        .header("satoken", owner)
+                        .header("X-Request-Id", "new-request")
+                        .header("X-Trace-Id", "new-trace"))
+                .andExpect(status().isCreated());
+        processing.runBatch(100);
+        assertThat(jdbcTemplate.queryForMap(
+                        "SELECT request_id,trace_id FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
+                        UUID.fromString(ws),
+                        UUID.fromString(id)))
+                .containsEntry("request_id", "new-request")
+                .containsEntry("trace_id", "new-trace");
+    }
+
+    /** 统一通过真实 HTTP 提交带键资产创建，供重放和并发测试复用。 */
+    private String commandAssetForTest(String token, String root, UUID key, String title) throws Exception {
+        return dataNode(mockMvc.perform(post(root + "/assets")
+                                .header("satoken", token)
+                                .header("Idempotency-Key", key)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(Map.of("title", title))))
+                        .andExpect(status().isCreated())
+                        .andReturn())
+                .path("id")
+                .asText();
+    }
+
+    /** 旧事件再次发布不得复活终态失败的扫描任务，也不能把新来源改回旧来源。 */
+    @Test
+    void duplicateOutboxPublicationDoesNotResetFailedTask(
+            @Autowired com.contentaiops.platform.application.processing.OutboxEventDispatchService dispatch)
+            throws Exception {
+        String token = registerAndLogin("review-outbox-replay");
+        String ws = createWorkspace(token, "事件重复保护");
+        String asset = createAsset(token, ws, "事件来源");
+        String id = dataValue(
+                uploadFile(
+                                token,
+                                ws,
+                                asset,
+                                "event.txt",
+                                "text/plain",
+                                "outbox replay unique source".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        processing.runBatch(100);
+        UUID space = UUID.fromString(ws), file = UUID.fromString(id);
+        UUID eventId = jdbcTemplate.queryForObject(
+                "SELECT id FROM outbox_event WHERE workspace_id=? AND aggregate_id=?", UUID.class, space, file);
+        int attempts = jdbcTemplate.queryForObject(
+                "SELECT attempts FROM outbox_event WHERE workspace_id=? AND id=?", Integer.class, space, eventId);
+        jdbcTemplate.update(
+                "UPDATE file_processing_task SET status='FAILED',attempts=max_attempts,request_id='new-request-owner',trace_id='new-trace-owner' WHERE workspace_id=? AND file_object_id=?",
+                space,
+                file);
+        var now = OffsetDateTime.now(clock);
+        var old = com.contentaiops.platform.domain.processing.OutboxEvent.reconstitute(
+                        eventId,
+                        space,
+                        "FileObject",
+                        file,
+                        "FILE_UPLOADED",
+                        "{}",
+                        com.contentaiops.platform.domain.processing.OutboxStatus.PROCESSING,
+                        attempts,
+                        now,
+                        now)
+                .withTrace("old-request", "old-trace");
+        dispatch.publish(old);
+        dispatch.recordFailure(old, "迟到失败");
+        assertThat(jdbcTemplate.queryForMap(
+                        "SELECT status,trace_id,request_id FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
+                        space,
+                        file))
+                .containsEntry("status", "FAILED")
+                .containsEntry("request_id", "new-request-owner")
+                .containsEntry("trace_id", "new-trace-owner");
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT status FROM outbox_event WHERE workspace_id=? AND id=?", String.class, space, eventId))
+                .isEqualTo("PUBLISHED");
+    }
+
+    /** 领取次数是现有租约身份，旧成功与旧失败均不能覆盖新领取；发布和任务创建同事务回滚。 */
+    @Test
+    void staleOutboxClaimsCannotOverwriteCurrentLeaseAndPublicationRollsBackAtomically(
+            @Autowired com.contentaiops.platform.application.processing.OutboxEventDispatchService dispatch)
+            throws Exception {
+        String token = registerAndLogin("review-outbox-lease");
+        String ws = createWorkspace(token, "事件租约隔离");
+        String asset = createAsset(token, ws, "租约来源");
+        String id = dataValue(
+                uploadFile(
+                                token,
+                                ws,
+                                asset,
+                                "lease.txt",
+                                "text/plain",
+                                "outbox lease unique source".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        UUID space = UUID.fromString(ws), file = UUID.fromString(id);
+        UUID eventId = jdbcTemplate.queryForObject(
+                "SELECT id FROM outbox_event WHERE workspace_id=? AND aggregate_id=?", UUID.class, space, file);
+        // 合成两次领取之间的停顿，旧 DTO 只代表第一轮已过期的租约。
+        jdbcTemplate.update(
+                "UPDATE outbox_event SET status='PROCESSING',attempts=2,locked_at=now(),locked_by='current-worker' WHERE workspace_id=? AND id=?",
+                space,
+                eventId);
+        var now = OffsetDateTime.now(clock);
+        var old = com.contentaiops.platform.domain.processing.OutboxEvent.reconstitute(
+                        eventId,
+                        space,
+                        "FileObject",
+                        file,
+                        "FILE_UPLOADED",
+                        "{}",
+                        com.contentaiops.platform.domain.processing.OutboxStatus.PROCESSING,
+                        1,
+                        now,
+                        now)
+                .withTrace("old-request", "old-trace");
+        dispatch.recordFailure(old, "旧失败迟到");
+        dispatch.publish(old);
+        assertThat(jdbcTemplate.queryForMap(
+                        "SELECT status,attempts,locked_by FROM outbox_event WHERE workspace_id=? AND id=?",
+                        space,
+                        eventId))
+                .containsEntry("status", "PROCESSING")
+                .containsEntry("attempts", 2)
+                .containsEntry("locked_by", "current-worker");
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
+                        Integer.class,
+                        space,
+                        file))
+                .isZero();
+        var current = com.contentaiops.platform.domain.processing.OutboxEvent.reconstitute(
+                        eventId,
+                        space,
+                        "FileObject",
+                        file,
+                        "FILE_UPLOADED",
+                        "{}",
+                        com.contentaiops.platform.domain.processing.OutboxStatus.PROCESSING,
+                        2,
+                        now,
+                        now)
+                .withTrace("current-request", "current-trace");
+        var tx = new org.springframework.transaction.support.TransactionTemplate(lifecycleTransactions);
+        tx.executeWithoutResult(state -> {
+            dispatch.publish(current);
+            state.setRollbackOnly();
+        });
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT status FROM outbox_event WHERE workspace_id=? AND id=?", String.class, space, eventId))
+                .isEqualTo("PROCESSING");
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
+                        Integer.class,
+                        space,
+                        file))
+                .isZero();
+        dispatch.publish(current);
+        assertThat(jdbcTemplate.queryForMap(
+                        "SELECT status,request_id,trace_id FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
+                        space,
+                        file))
+                .containsEntry("status", "PENDING")
+                .containsEntry("request_id", "current-request")
+                .containsEntry("trace_id", "current-trace");
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT status FROM outbox_event WHERE workspace_id=? AND id=?", String.class, space, eventId))
+                .isEqualTo("PUBLISHED");
+    }
+
     @TestConfiguration(proxyBeanMethods = false)
     static class ScannerConfig {
         /** 集成测试使用无害标记模拟感染内容，避免宿主杀毒软件锁定 EICAR 临时文件。 */
@@ -2069,6 +2526,7 @@ class PlatformFlowIT {
         MalwareScanner integrationMalwareScanner() {
             return input -> {
                 String content = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+                if (content.contains("SIMULATED_SCAN_FAILURE")) throw new IOException("模拟扫描故障");
                 if (content.contains("SIMULATED_MALWARE_PAYLOAD")) {
                     return new MalwareScanResult(MalwareVerdict.INFECTED, "integration-test", "模拟感染内容");
                 }

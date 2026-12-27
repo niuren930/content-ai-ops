@@ -216,7 +216,7 @@ describe('UploadsPanel', () => {
     await wrapper.findAll('button').find((button) => button.text() === '开始上传并预检')!.trigger('click')
     await flushPromises()
 
-    expect(client.createUploadBatch).toHaveBeenCalledWith('workspace-1')
+    expect(client.createUploadBatch).toHaveBeenCalledWith('workspace-1', expect.any(String))
     expect(uploadJob).toHaveBeenNthCalledWith(1, 'workspace-1', files[0], 'batch-1', expect.objectContaining({ onProgress: expect.any(Function), onPrepared: expect.any(Function) }))
     expect(uploadJob).toHaveBeenNthCalledWith(2, 'workspace-1', files[1], 'batch-1', expect.any(Object))
     expect(wrapper.text()).toContain('first.txt')
@@ -341,7 +341,7 @@ describe('UploadsPanel', () => {
     await wrapper.findAll('button').find((button) => button.text() === '解析 CSV 预览')!.trigger('click')
     await flushPromises()
 
-    expect(createImportJob).toHaveBeenCalledWith('workspace-1', 'batch-1', csv, { title: '标题' })
+    expect(createImportJob).toHaveBeenCalledWith('workspace-1', 'batch-1', csv, { title: '标题' }, expect.any(String))
     expect(wrapper.text()).toContain('建议新建资产')
     expect(wrapper.text()).toContain('建议关联重复')
     expect(wrapper.text()).toContain('已有草稿资产')
@@ -722,3 +722,104 @@ function importDetail(status: ImportJobDetail['status']): ImportJobDetail {
       : [baseImportRow, linkImportRow, failedImportRow],
   }
 }
+
+
+describe('creation command recovery', () => {
+  it('preserves a batch command across a manual retry after a lost result', async () => {
+    const createUploadBatch = vi.fn().mockRejectedValueOnce(new Error('响应未知'))
+      .mockResolvedValueOnce({ id: 'batch-original', createdBy: 'user-1', createdAt: '2026-01-01T00:00:00Z' })
+    const client = api({ createUploadBatch, uploadJob: vi.fn(async () => readyJob) })
+    const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+    const input = wrapper.get('input.file-picker')
+    Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'x.txt')], configurable: true })
+    await input.trigger('change')
+    const start = wrapper.findAll('button').find(button => button.text() === '开始上传并预检')!
+    await start.trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('响应未知')
+    await start.trigger('click'); await flushPromises()
+    expect(createUploadBatch).toHaveBeenCalledTimes(2)
+    expect(createUploadBatch.mock.calls[1]![1]).toBe(createUploadBatch.mock.calls[0]![1])
+    wrapper.unmount()
+  })
+  it('preserves a CSV command on manual retry and changes the key when mapping changes', async () => {
+    const createImportJob = vi.fn().mockRejectedValue(new Error('预览响应未知'))
+    const wrapper = mountPanel(api({ createImportJob }), ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+    const input = wrapper.get('input.csv-file-input')
+    Object.defineProperty(input.element, 'files', { value: [new File(['title\n草稿'], 'data.csv')], configurable: true })
+    await input.trigger('change')
+    const preview = wrapper.findAll('button').find(button => button.text() === '解析 CSV 预览')!
+    await preview.trigger('click'); await flushPromises()
+    await preview.trigger('click'); await flushPromises()
+    expect(createImportJob.mock.calls[1]![4]).toBe(createImportJob.mock.calls[0]![4])
+    await wrapper.get('input[aria-label="映射字段 title"]').setValue('标题')
+    await preview.trigger('click'); await flushPromises()
+    expect(createImportJob.mock.calls[2]![4]).not.toBe(createImportJob.mock.calls[0]![4])
+    wrapper.unmount()
+  })
+})
+
+
+describe('CSV preview identity and stale responses', () => {
+  /** 在真实选择器中选定文件，所有预览回归从相同输入开始。 */
+  async function chooseCsv(wrapper: ReturnType<typeof mountPanel>, name = 'data.csv') {
+    const input = wrapper.get('input.csv-file-input')
+    Object.defineProperty(input.element, 'files', { value: [new File(['title\n草稿'], name)], configurable: true })
+    await input.trigger('change')
+  }
+  it.each(['file', 'batch', 'mapping'])('invalidates an existing preview when %s changes', async change => {
+    const confirmImportJob = vi.fn()
+    const batches = [{ id: 'batch-1', createdBy: 'user-1', createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'batch-2', createdBy: 'user-1', createdAt: '2026-01-01T00:00:00Z' }]
+    const wrapper = mountPanel(api({ createImportJob: vi.fn(async () => importDetail('PREVIEW')), confirmImportJob,
+      listUploadBatches: vi.fn(async () => page(batches)) }), ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises(); await chooseCsv(wrapper)
+    await wrapper.findAll('button').find(button => button.text() === '解析 CSV 预览')!.trigger('click'); await flushPromises()
+    expect(wrapper.findAll('button').some(button => button.text() === '确认导入')).toBe(true)
+    if (change === 'file') await chooseCsv(wrapper, 'different.csv')
+    if (change === 'batch') await wrapper.get('select[aria-label="选择目标上传批次"]').setValue('batch-2')
+    if (change === 'mapping') await wrapper.get('input[aria-label="映射字段 title"]').setValue('新列')
+    expect(wrapper.findAll('h3').some(title => title.text().includes('导入任务'))).toBe(false)
+    expect(wrapper.findAll('button').some(button => button.text() === '确认导入')).toBe(false)
+    expect(confirmImportJob).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('discards a late preview when refreshed batches changed the target while parsing', async () => {
+    let finish!: (value: ImportJobDetail) => void
+    const listUploadBatches = vi.fn().mockResolvedValueOnce(page([{ id: 'batch-1', createdBy: 'user-1', createdAt: '2026-01-01T00:00:00Z' }]))
+      .mockResolvedValueOnce(page([{ id: 'batch-2', createdBy: 'user-1', createdAt: '2026-01-01T00:00:00Z' }]))
+    const wrapper = mountPanel(api({ listUploadBatches, createImportJob: vi.fn(() => new Promise<ImportJobDetail>(resolve => { finish = resolve })) }), ['FILE_WRITE'])
+    await flushPromises(); await chooseCsv(wrapper)
+    await wrapper.findAll('button').find(button => button.text() === '解析 CSV 预览')!.trigger('click')
+    expect(wrapper.get('input.csv-file-input').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('select[aria-label="选择目标上传批次"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('input[aria-label="映射字段 title"]').attributes('disabled')).toBeDefined()
+    await wrapper.findAll('button').find(button => button.text() === '刷新批次')!.trigger('click'); await flushPromises()
+    finish(importDetail('PREVIEW')); await flushPromises()
+    expect(wrapper.findAll('h3').some(title => title.text().includes('导入任务'))).toBe(false)
+    expect(wrapper.findAll('button').some(button => button.text() === '确认导入')).toBe(false)
+    expect((wrapper.get('select[aria-label="选择目标上传批次"]').element as HTMLSelectElement).value).toBe('batch-2')
+    wrapper.unmount()
+  })
+  it('does not revive an old preview after write permission is removed and granted again', async () => {
+    let finish!: (value: ImportJobDetail) => void
+    const wrapper = mountPanel(api({ createImportJob: vi.fn(() => new Promise<ImportJobDetail>(resolve => { finish = resolve })) }), ['FILE_WRITE'])
+    await flushPromises(); await chooseCsv(wrapper)
+    await wrapper.findAll('button').find(button => button.text() === '解析 CSV 预览')!.trigger('click')
+    await wrapper.setProps({ permissions: [] })
+    finish(importDetail('PREVIEW')); await flushPromises()
+    await wrapper.setProps({ permissions: ['FILE_WRITE'] })
+    expect(wrapper.findAll('button').some(button => button.text() === '确认导入')).toBe(false)
+    wrapper.unmount()
+  })
+  it('shows an already confirmed replay as the original result without inviting another confirmation', async () => {
+    const wrapper = mountPanel(api({ createImportJob: vi.fn(async () => importDetail('CONFIRMED')) }), ['FILE_WRITE'])
+    await flushPromises(); await chooseCsv(wrapper)
+    await wrapper.findAll('button').find(button => button.text() === '解析 CSV 预览')!.trigger('click'); await flushPromises()
+    expect(wrapper.text()).toContain('已取回原任务的确认结果')
+    expect(wrapper.text()).not.toContain('请核对逐行建议后确认导入')
+    expect(wrapper.findAll('button').some(button => button.text() === '确认导入')).toBe(false)
+    wrapper.unmount()
+  })
+})

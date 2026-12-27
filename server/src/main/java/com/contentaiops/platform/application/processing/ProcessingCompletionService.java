@@ -40,8 +40,8 @@ public class ProcessingCompletionService {
         work.file().completeSecurityScan(target, now);
         files.updateSecurityStatus(work.file());
         tasks.markCompleted(work.task().id(), now);
-        RequestMetadata metadata = new RequestMetadata(
-                "worker-" + work.task().id(), "worker-" + work.task().id());
+        RequestMetadata metadata =
+                new RequestMetadata(work.task().requestId(), work.task().traceId());
         audit.recordSuccess(
                 AuditContext.subject(work.task().workspaceId(), null, "system:" + result.engine(), metadata),
                 AuditAction.FILE_SECURITY_SCAN,
@@ -60,5 +60,14 @@ public class ProcessingCompletionService {
         } else {
             tasks.markFailed(work.task().id(), now, error);
         }
+        audit.recordSuccess(
+                AuditContext.subject(
+                        work.task().workspaceId(),
+                        null,
+                        "system:security-scan",
+                        new RequestMetadata(work.task().requestId(), work.task().traceId())),
+                AuditAction.FILE_SECURITY_SCAN_FAILED,
+                "FileObject",
+                work.file().id());
     }
 }

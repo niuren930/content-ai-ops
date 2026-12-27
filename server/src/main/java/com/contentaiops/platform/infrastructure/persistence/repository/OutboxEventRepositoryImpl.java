@@ -7,7 +7,6 @@ import com.contentaiops.platform.infrastructure.mapper.OutboxEventMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.OutboxEventEntity;
 import java.time.OffsetDateTime;
 import java.util.Optional;
-import java.util.UUID;
 import org.springframework.stereotype.Repository;
 
 /** 事务性 Outbox 事件持久化适配器。 */
@@ -25,6 +24,8 @@ public class OutboxEventRepositoryImpl implements OutboxEventRepository {
     public void append(OutboxEvent event) {
         OutboxEventEntity entity = new OutboxEventEntity();
         entity.setId(event.id());
+        entity.setRequestId(event.requestId());
+        entity.setTraceId(event.traceId());
         entity.setWorkspaceId(event.workspaceId());
         entity.setAggregateType(event.aggregateType());
         entity.setAggregateId(event.aggregateId());
@@ -48,35 +49,36 @@ public class OutboxEventRepositoryImpl implements OutboxEventRepository {
 
     /** 标记事件成功中继。 */
     @Override
-    public void markPublished(UUID eventId, OffsetDateTime now) {
-        mapper.markPublished(eventId, now);
+    public boolean markPublished(OutboxEvent event, OffsetDateTime now) {
+        return mapper.markPublished(event, now) == 1;
     }
 
     /** 释放事件等待重试。 */
     @Override
-    public void markRetry(UUID eventId, OffsetDateTime availableAt, String lastError) {
-        mapper.markRetry(eventId, availableAt, truncateError(lastError));
+    public void markRetry(OutboxEvent event, OffsetDateTime availableAt, String lastError) {
+        mapper.markRetry(event, availableAt, truncateError(lastError));
     }
 
     /** 标记事件永久失败。 */
     @Override
-    public void markFailed(UUID eventId, String lastError) {
-        mapper.markFailed(eventId, truncateError(lastError));
+    public void markFailed(OutboxEvent event, String lastError) {
+        mapper.markFailed(event, truncateError(lastError));
     }
 
     /** 将实体还原为领域事件。 */
     private OutboxEvent toDomain(OutboxEventEntity entity) {
         return OutboxEvent.reconstitute(
-                entity.getId(),
-                entity.getWorkspaceId(),
-                entity.getAggregateType(),
-                entity.getAggregateId(),
-                entity.getEventType(),
-                entity.getPayload(),
-                OutboxStatus.valueOf(entity.getStatus()),
-                entity.getAttempts(),
-                entity.getAvailableAt(),
-                entity.getCreatedAt());
+                        entity.getId(),
+                        entity.getWorkspaceId(),
+                        entity.getAggregateType(),
+                        entity.getAggregateId(),
+                        entity.getEventType(),
+                        entity.getPayload(),
+                        OutboxStatus.valueOf(entity.getStatus()),
+                        entity.getAttempts(),
+                        entity.getAvailableAt(),
+                        entity.getCreatedAt())
+                .withTrace(entity.getRequestId(), entity.getTraceId());
     }
 
     /** 将错误摘要限制在数据库字段长度内。 */

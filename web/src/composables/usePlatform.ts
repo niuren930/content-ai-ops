@@ -78,6 +78,8 @@ export function usePlatform(client = new ApiClient()) {
   let assetFileRequestSequence = 0
   let workspaceRequestSequence = 0
   let workspaceListSequence = 0
+  /** 未知结果的创建命令在原空间和相同输入下复用，当前会话或命令身份改变时另建。 */
+  let pendingAssetCreate: { workspaceId: string; session: string; title: string; key: string } | null = null
 
   if (token.value) {
     client.setToken(token.value)
@@ -321,11 +323,15 @@ export function usePlatform(client = new ApiClient()) {
   async function createAsset(title: string) {
     const workspaceId = selectedWorkspaceId.value
     const requestId = workspaceRequestSequence
-    if (!workspaceId || !can('ASSET_WRITE')) return
+    if (!workspaceId || !can('ASSET_WRITE') || busy.value) return
+    if (pendingAssetCreate?.title !== title.trim() || pendingAssetCreate.workspaceId !== workspaceId || pendingAssetCreate.session !== token.value)
+      pendingAssetCreate = { workspaceId, session: token.value, title: title.trim(), key: crypto.randomUUID() }
+    const commandKey = pendingAssetCreate.key
     errorMessage.value = ''
     busy.value = true
     try {
-      await api.createAsset(workspaceId, title.trim())
+      await api.createAsset(workspaceId, title.trim(), commandKey)
+      if (pendingAssetCreate?.key === commandKey) pendingAssetCreate = null
       if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) await loadWorkspace()
     } catch (error) {
       if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.createAssetFailed)
@@ -522,6 +528,7 @@ export function usePlatform(client = new ApiClient()) {
 
   /** 清空所有本地会话、工作空间和业务数据状态。 */
   function clearSession() {
+    pendingAssetCreate = null
     token.value = ''
     user.value = null
     workspaces.value = []

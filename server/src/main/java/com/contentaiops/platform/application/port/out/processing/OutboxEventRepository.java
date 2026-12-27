@@ -3,7 +3,6 @@ package com.contentaiops.platform.application.port.out.processing;
 import com.contentaiops.platform.domain.processing.OutboxEvent;
 import java.time.OffsetDateTime;
 import java.util.Optional;
-import java.util.UUID;
 
 /** 事务性 Outbox 事件持久化端口。 */
 public interface OutboxEventRepository {
@@ -13,12 +12,12 @@ public interface OutboxEventRepository {
     /** 领取下一条待中继或租约已过期的事件，并递增尝试次数。 */
     Optional<OutboxEvent> claimNext(String workerId, OffsetDateTime now, OffsetDateTime staleBefore, int maxAttempts);
 
-    /** 将事件标记为中继完成。 */
-    void markPublished(UUID eventId, OffsetDateTime now);
+    /** 同空间、同领取次数且仍处理中才标记完成；返回 false 时不得创建或重置任务。 */
+    boolean markPublished(OutboxEvent event, OffsetDateTime now);
 
-    /** 将事件释放为待重试状态。 */
-    void markRetry(UUID eventId, OffsetDateTime availableAt, String lastError);
+    /** 仅当前领取可释放重试，迟到失败不能覆盖新领取。 */
+    void markRetry(OutboxEvent event, OffsetDateTime availableAt, String lastError);
 
-    /** 将超过重试上限的事件标记为永久失败。 */
-    void markFailed(UUID eventId, String lastError);
+    /** 仅当前领取可标记永久失败，已完成或过期领取保持原状态。 */
+    void markFailed(OutboxEvent event, String lastError);
 }

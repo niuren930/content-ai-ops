@@ -70,7 +70,14 @@ class AssetApplicationServiceTest {
 
     @BeforeEach
     void useFixedClock() {
-        service = new AssetApplicationService(assets, workspaces, access, audit, CLOCK);
+        service = new AssetApplicationService(
+                assets,
+                workspaces,
+                access,
+                audit,
+                CLOCK,
+                org.mockito.Mockito.mock(
+                        com.contentaiops.platform.application.command.CommandIdempotencyService.class));
     }
 
     @Test

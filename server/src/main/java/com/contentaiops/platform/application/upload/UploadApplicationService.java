@@ -4,6 +4,7 @@ import com.contentaiops.platform.application.asset.AssetApplicationService;
 import com.contentaiops.platform.application.asset.AssetVersionApplicationService;
 import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.command.CommandIdempotencyService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
@@ -22,6 +23,7 @@ import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.asset.AssetVersion;
 import com.contentaiops.platform.domain.asset.VersionContent;
 import com.contentaiops.platform.domain.audit.AuditAction;
+import com.contentaiops.platform.domain.command.CommandOperation;
 import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.file.SecurityStatus;
 import com.contentaiops.platform.domain.upload.ConfirmAction;
@@ -59,6 +61,9 @@ public class UploadApplicationService {
     private final AssetVersionApplicationService versionService;
     private final AssetFileApplicationService fileService;
     private final Clock clock;
+    /** 已接入创建命令的持久化幂等回执。 */
+    private final CommandIdempotencyService commands;
+
     private final com.contentaiops.platform.application.file.FileIntakeService intake;
 
     /** 注入上传任务所需仓储、存储、权限、审计、上传策略和资产用例依赖。 */
@@ -72,7 +77,8 @@ public class UploadApplicationService {
             AssetVersionApplicationService versionService,
             AssetFileApplicationService fileService,
             Clock clock,
-            com.contentaiops.platform.application.file.FileIntakeService intake) {
+            com.contentaiops.platform.application.file.FileIntakeService intake,
+            CommandIdempotencyService commands) {
         this.uploadJobs = uploadJobs;
         this.files = files;
         this.workspaces = workspaces;
@@ -82,6 +88,7 @@ public class UploadApplicationService {
         this.versionService = versionService;
         this.fileService = fileService;
         this.clock = clock;
+        this.commands = commands;
         this.intake = intake;
     }
 
@@ -91,6 +98,28 @@ public class UploadApplicationService {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
         UploadBatch batch = UploadBatch.create(context.workspaceId(), actorId, OffsetDateTime.now(clock));
         return uploadJobs.createBatch(batch);
+    }
+
+    /** 按空间、主体和 UUID 重试同一个批次创建；角色收回后不能借旧回执取回结果。 */
+    @Transactional
+    public UploadBatch createBatch(UUID workspaceId, UUID requestKey, UUID actorId, RequestMetadata request) {
+        access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        workspaces.lockQualification(workspaceId);
+        var context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        UUID id = commands.execute(
+                workspaceId,
+                actorId,
+                CommandOperation.UPLOAD_BATCH_CREATE,
+                requestKey,
+                java.util.Map.of(),
+                request,
+                () -> createBatch(workspaceId, actorId, request).id());
+        var batch = uploadJobs
+                .findBatch(workspaceId, id)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
+        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId))
+            throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
+        return batch;
     }
 
     /** 上传单个文件并执行服务端预检；预检失败或隔离也返回已落库任务及原因。 */
@@ -116,7 +145,7 @@ public class UploadApplicationService {
         workspaces.lockQualification(workspaceId);
         OffsetDateTime now = OffsetDateTime.now(clock);
         UploadBatch batch = resolveBatch(context, batchId, actorId, now);
-        UploadJob job = precheckAndStore(context, batch, command, content, actorId, now);
+        UploadJob job = precheckAndStore(context, batch, command, content, actorId, now, request);
         uploadJobs.create(job);
         audit.recordSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
@@ -133,7 +162,8 @@ public class UploadApplicationService {
             FileUploadCommand command,
             InputStream content,
             UUID actorId,
-            OffsetDateTime now) {
+            OffsetDateTime now,
+            RequestMetadata request) {
         try (var staged = intake.inspect(context.workspaceId(), command, phase -> {}, () -> false)) {
             if (!staged.passed())
                 return staged.quarantined()
@@ -158,7 +188,7 @@ public class UploadApplicationService {
                                 staged.failureCode(),
                                 staged.failureReason());
             try {
-                var stored = intake.store(context.workspaceId(), staged);
+                var stored = intake.store(context.workspaceId(), staged, request);
                 return UploadJob.ready(
                         context.workspaceId(),
                         batch.id(),
@@ -472,7 +502,7 @@ public class UploadApplicationService {
         OffsetDateTime now = OffsetDateTime.now(clock);
         if (uploadJobs.batchClosed(workspaceId, batch.id())) throw new ApplicationExceptions.Conflict("已取消的批次不能重试");
         // 使用替换文件自身文件名重新执行完整预检，允许纠正扩展名或内容；来源关系通过 retryOfJobId 保留。
-        UploadJob produced = precheckAndStore(context, batch, command, content, actorId, now);
+        UploadJob produced = precheckAndStore(context, batch, command, content, actorId, now, request);
         UploadJob retried = produced.withRetryOf(original.id());
         uploadJobs.create(retried);
         audit.recordSuccess(

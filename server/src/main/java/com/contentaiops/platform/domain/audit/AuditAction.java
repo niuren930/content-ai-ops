@@ -76,6 +76,8 @@ public enum AuditAction {
     IMPORT_JOB_CONFIRM,
     /** 完成文件恶意内容扫描。 */
     FILE_SECURITY_SCAN,
+    /** 文件安全扫描本次失败，原请求追踪保持，重试或终态另由任务记录。 */
+    FILE_SECURITY_SCAN_FAILED,
     /** 创建内容准备计划。 */
     PLAN_CREATE,
     /** 修改或启用内容准备计划。 */

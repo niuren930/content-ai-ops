@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { ImportRowDecisionPayload, PlatformApi } from '../api/platform'
 import type {
   Asset,
@@ -90,6 +90,12 @@ const importNotice = ref('')
 let jobsRequestSequence = 0
 let batchesRequestSequence = 0
 let batchDetailRequestSequence = 0
+/** CSV 输入、当前范围或权限改变后，旧预览和确认响应不再恢复详情。 */
+let importRequestSequence = 0
+/** 批次响应丢失后原选择继续使用同一键，避免第二次开始创建空批次。 */
+let pendingBatchCreate: { files: File[]; key: string } | null = null
+/** CSV 响应丢失后保留文件、映射和批次对应的命令身份。 */
+let pendingImportCreate: { file: File; batchId: string; mapping: string; key: string } | null = null
 let live = true
 
 onBeforeUnmount(() => {
@@ -100,6 +106,7 @@ onBeforeUnmount(() => {
   jobsRequestSequence += 1
   batchesRequestSequence += 1
   batchDetailRequestSequence += 1
+  importRequestSequence += 1
 })
 
 const canWrite = computed(() => props.permissions.includes('FILE_WRITE'))
@@ -594,7 +601,10 @@ async function startUpload() {
   notice.value = ''
   busy.value = true
   try {
-    const batch = await props.api.createUploadBatch(props.workspaceId)
+    if (!pendingBatchCreate || files.length !== pendingBatchCreate.files.length || files.some((file, index) => file !== pendingBatchCreate!.files[index]))
+      pendingBatchCreate = { files, key: crypto.randomUUID() }
+    const batch = await props.api.createUploadBatch(props.workspaceId, pendingBatchCreate.key)
+    pendingBatchCreate = null
     if (!live) return
     batches.value = [batch, ...batches.value.filter(item => item.id !== batch.id)]
     queueBatchId.value = batch.id
@@ -629,7 +639,7 @@ function applyImportDetail(detail: ImportJobDetail) {
 
 /** 读取选中的 CSV 文件与目标批次，生成逐行预览。 */
 async function previewImport() {
-  if (importBusy.value) return
+  if (importBusy.value || !canWrite.value) return
   if (!csvBatchId.value) {
     importError.value = '请先选择目标上传批次'
     return
@@ -640,19 +650,28 @@ async function previewImport() {
   }
   const workspaceId = props.workspaceId
   const file = csvFile.value
+  const batchId = csvBatchId.value
+  const requestId = ++importRequestSequence
   importBusy.value = true
   importError.value = ''
   importNotice.value = ''
   try {
-    const detail = await props.api.createImportJob(workspaceId, csvBatchId.value, file, buildMapping())
-    if (!live || props.workspaceId !== workspaceId) return
+    const mapping = buildMapping()
+    const mappingIdentity = JSON.stringify(mapping)
+    if (!pendingImportCreate || pendingImportCreate.file !== file || pendingImportCreate.batchId !== batchId || pendingImportCreate.mapping !== mappingIdentity)
+      pendingImportCreate = { file, batchId, mapping: mappingIdentity, key: crypto.randomUUID() }
+    const detail = await props.api.createImportJob(workspaceId, batchId, file, mapping, pendingImportCreate.key)
+    if (!live || requestId !== importRequestSequence || props.workspaceId !== workspaceId || !canWrite.value) return
+    pendingImportCreate = null
     applyImportDetail(detail)
-    importNotice.value = `已生成预览：共 ${detail.totalRows} 行，请核对逐行建议后确认导入`
+    importNotice.value = detail.status === 'CONFIRMED'
+      ? `已取回原任务的确认结果：共 ${detail.totalRows} 行，无需再次确认导入`
+      : `已生成预览：共 ${detail.totalRows} 行，请核对逐行建议后确认导入`
   } catch (cause) {
-    if (!live || props.workspaceId !== workspaceId) return
+    if (!live || requestId !== importRequestSequence || props.workspaceId !== workspaceId) return
     importError.value = messageOf(cause)
   } finally {
-    if (live && props.workspaceId === workspaceId) importBusy.value = false
+    if (live) importBusy.value = false
   }
 }
 
@@ -674,7 +693,7 @@ function importTargetOptions(row: ImportRow) {
 
 /** 确认导入任务：按逐行选择或预览建议写入草稿资产/版本或关联文件，并展示对账汇总。 */
 async function confirmImport() {
-  if (importBusy.value || !currentImport.value || currentImport.value.status !== 'PREVIEW') return
+  if (importBusy.value || !canWrite.value || !currentImport.value || currentImport.value.status !== 'PREVIEW') return
   const job = currentImport.value
   const decisions: ImportRowDecisionPayload[] = []
   for (const row of job.rows) {
@@ -693,23 +712,35 @@ async function confirmImport() {
     }
   }
   const workspaceId = props.workspaceId
+  const requestId = ++importRequestSequence
   importBusy.value = true
   importError.value = ''
   importNotice.value = ''
   try {
     const detail = await props.api.confirmImportJob(workspaceId, job.id, { decisions })
     if (!live || props.workspaceId !== workspaceId) return
+    emit('changed')
+    if (requestId !== importRequestSequence || !canWrite.value) return
     applyImportDetail(detail)
     importNotice.value = `导入完成：共 ${detail.totalRows} 行，新建 ${detail.createdCount}、追加 ${detail.appendedCount}、关联 ${detail.linkedCount}、跳过 ${detail.skippedCount}、待补证据 ${detail.pendingEvidenceCount}、失败 ${detail.failedCount}`
-    emit('changed')
     await Promise.all([loadJobs(), loadBatches()])
   } catch (cause) {
-    if (!live || props.workspaceId !== workspaceId) return
+    if (!live || requestId !== importRequestSequence || props.workspaceId !== workspaceId) return
     importError.value = messageOf(cause)
   } finally {
-    if (live && props.workspaceId === workspaceId) importBusy.value = false
+    if (live) importBusy.value = false
   }
 }
+
+/** 新输入须重新预览，不允许旧文件、旧批次或旧映射的结果继续提供确认入口。 */
+watch([() => props.workspaceId, canWrite, csvFile, csvBatchId, () => JSON.stringify(buildMapping())], () => {
+  importRequestSequence += 1
+  currentImport.value = null
+  importError.value = ''
+  importNotice.value = ''
+  for (const key of Object.keys(importActionDrafts)) delete importActionDrafts[Number(key)]
+  for (const key of Object.keys(importAssetDrafts)) delete importAssetDrafts[Number(key)]
+}, { flush: 'sync' })
 
 onMounted(() => {
   loadJobs()
@@ -925,11 +956,12 @@ onMounted(() => {
         <input
           class="csv-file-input"
           type="file"
+          :disabled="importBusy"
           accept=".csv,text/csv"
           aria-label="选择 CSV 导入文件"
           @change="onCsvFileChange"
         />
-        <select v-model="csvBatchId" aria-label="选择目标上传批次">
+        <select v-model="csvBatchId" aria-label="选择目标上传批次" :disabled="importBusy">
           <option value="" disabled>选择上传批次</option>
           <option v-for="batch in batches" :key="batch.id" :value="batch.id">
             批次 {{ batch.id.slice(0, 8) }} · {{ batch.createdAt.slice(0, 19).replace('T', ' ') }}
@@ -945,7 +977,7 @@ onMounted(() => {
         <div class="mapping-grid">
           <label v-for="field in mappingFields" :key="field.key">
             <span>{{ field.label }}<template v-if="field.required"> *</template></span>
-            <input v-model="importMapping[field.key]" :placeholder="field.key" :aria-label="`映射字段 ${field.key}`" />
+            <input v-model="importMapping[field.key]" :placeholder="field.key" :aria-label="`映射字段 ${field.key}`" :disabled="importBusy" />
           </label>
         </div>
       </details>

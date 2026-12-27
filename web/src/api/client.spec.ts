@@ -144,7 +144,7 @@ describe('PlatformApi', () => {
     const api = new PlatformApi({ request, upload } as unknown as ApiClient)
     await expect(api.uploadJob('workspace', new File(['x'], 'note.txt'), 'batch', {})).resolves.toEqual(saved)
     expect(upload).toHaveBeenCalledTimes(1)
-    expect(request).toHaveBeenLastCalledWith('/workspaces/workspace/upload-jobs/job/interrupt', { method: 'POST' })
+    expect(request).toHaveBeenLastCalledWith('/workspaces/workspace/upload-jobs/job/interrupt', { method: 'POST', headers: expect.objectContaining({ 'X-Trace-Id': expect.any(String) }) })
   })
 
   it('records an interrupted prepared upload before surfacing the network failure', async () => {
@@ -158,7 +158,7 @@ describe('PlatformApi', () => {
     const api = new PlatformApi({ request, upload } as unknown as ApiClient)
     const status = vi.fn()
     await expect(api.uploadJob('workspace', new File(['x'], 'note.txt'), 'batch', { onStatus: status })).rejects.toThrow('network')
-    expect(request).toHaveBeenLastCalledWith('/workspaces/workspace/upload-jobs/job/interrupt', { method: 'POST' })
+    expect(request).toHaveBeenLastCalledWith('/workspaces/workspace/upload-jobs/job/interrupt', { method: 'POST', headers: expect.objectContaining({ 'X-Trace-Id': expect.any(String) }) })
     expect(status).toHaveBeenCalledWith(failed)
   })
 
@@ -221,6 +221,18 @@ describe('ApiClient upload transport', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('retains request and trace identities when a successful upload response is malformed', async () => {
+    const requests = fakeTransport()
+    try {
+      const pending = new ApiClient().upload('/files', new FormData(), { traceId: 'upload-chain' })
+      const rejected = expect(pending).rejects.toMatchObject({ code: 'INVALID_RESPONSE', requestId: 'server-request', traceId: 'server-chain' })
+      requests[0]!.responseText = 'broken response'
+      requests[0]!.getResponseHeader.mockImplementation((...headers: unknown[]) => headers[0] === 'X-Trace-Id' ? 'server-chain' : 'server-request')
+      await requests[0]!.onload?.()
+      await rejected
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('aborts an in-flight request and does not clear a newer token after a late unauthorized response', async () => {
     const requests = fakeTransport()
     try {
@@ -243,5 +255,85 @@ describe('ApiClient upload transport', () => {
       await staleRejected
       expect(expired).not.toHaveBeenCalled()
     } finally { vi.unstubAllGlobals() }
+  })
+})
+
+
+describe('idempotent commands and trace headers', () => {
+  it('retries an unknown result with the same key, payload and trace and a new request identity', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('响应丢失'))
+      .mockResolvedValueOnce(jsonResponse({ data: { id: 'original' } }))
+    const client = new ApiClient({ fetchImpl })
+    await expect(client.command('/workspaces/a/assets', { method: 'POST', body: '{"title":"草稿"}' }, 'command-key')).resolves.toEqual({ id: 'original' })
+    const first = fetchImpl.mock.calls[0]![1]!
+    const second = fetchImpl.mock.calls[1]![1]!
+    const a = first.headers as Headers
+    const b = second.headers as Headers
+    expect(a.get('Idempotency-Key')).toBe('command-key')
+    expect(b.get('Idempotency-Key')).toBe('command-key')
+    expect(b.get('X-Trace-Id')).toBe(a.get('X-Trace-Id'))
+    expect(b.get('X-Request-Id')).not.toBe(a.get('X-Request-Id'))
+    expect(second.body).toBe(first.body)
+  })
+  it.each([400, 403, 409, 500])('does not retry a known business rejection %s', async status => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ detail: '业务拒绝' }, status))
+    const client = new ApiClient({ fetchImpl })
+    await expect(client.command('/commands', { method: 'POST' }, 'key')).rejects.toMatchObject({ status })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+  it('limits retries for upstream failures and reuses a multipart body without setting its boundary', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ detail: '上游超时' }, 504))
+    const client = new ApiClient({ fetchImpl })
+    const api = new PlatformApi(client)
+    const csv = new File(['title\n草稿'], 'data.csv', { type: 'text/csv' })
+    await expect(api.createImportJob('a', 'batch', csv, { title: 'title' }, 'csv-key')).rejects.toMatchObject({ status: 504 })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    expect(fetchImpl.mock.calls[1]![1]!.body).toBe(fetchImpl.mock.calls[0]![1]!.body)
+    for (const [, options] of fetchImpl.mock.calls) {
+      expect((options!.headers as Headers).get('Idempotency-Key')).toBe('csv-key')
+      expect((options!.headers as Headers).get('Content-Type')).toBeNull()
+    }
+  })
+  it('keeps caller trace headers and exposes the server trace when download fails', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse({ data: {} }))
+      .mockResolvedValueOnce(new Response('{"detail":"无权限"}', { status: 403, headers: { 'X-Trace-Id': 'server-trace' } }))
+    const client = new ApiClient({ fetchImpl })
+    await client.request('/health', { headers: { 'X-Request-Id': 'caller-request', 'X-Trace-Id': 'caller-trace' } })
+    expect((fetchImpl.mock.calls[0]![1]!.headers as Headers).get('X-Trace-Id')).toBe('caller-trace')
+    await expect(client.download('/files/a')).rejects.toMatchObject({ traceId: 'server-trace' })
+    expect((fetchImpl.mock.calls[1]![1]!.headers as Headers).get('X-Request-Id')).toBeTruthy()
+  })
+})
+
+
+describe('upload workflow correlation', () => {
+  it('keeps one trace across prepare, start, content and interruption recovery', async () => {
+    const request = vi.fn().mockResolvedValueOnce({ id: 'job', status: 'QUEUED' })
+      .mockResolvedValueOnce({ id: 'job', status: 'UPLOADING' }).mockResolvedValueOnce({ id: 'job', status: 'READY_FOR_CONFIRM' })
+    const upload = vi.fn().mockRejectedValue(new TypeError('传输响应丢失'))
+    const api = new PlatformApi({ request, upload } as unknown as ApiClient)
+    await api.uploadJob('space', new File(['content'], 'trace.txt'), 'batch', {})
+    const trace = request.mock.calls[0]![1].headers['X-Trace-Id'] as string
+    expect(trace).toBeTruthy()
+    expect(request.mock.calls[1]![1].headers['X-Trace-Id']).toBe(trace)
+    expect(upload.mock.calls[0]![2].traceId).toBe(trace)
+    expect(request.mock.calls[2]![1].headers['X-Trace-Id']).toBe(trace)
+  })
+})
+
+
+describe('command session isolation', () => {
+  it('does not resend an old command with a newly established session', async () => {
+    let rejectRequest!: (reason: unknown) => void
+    const fetchImpl = vi.fn<typeof fetch>(() => new Promise<Response>((_resolve, reject) => { rejectRequest = reject }))
+    const client = new ApiClient({ fetchImpl })
+    client.setToken('old-session')
+    const pending = client.command('/workspaces/a/assets', { method: 'POST', body: '{"title":"旧命令"}' }, 'old-key')
+    const rejected = expect(pending).rejects.toBeInstanceOf(TypeError)
+    client.setToken('new-session')
+    rejectRequest(new TypeError('旧请求响应未知'))
+    await rejected
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect((fetchImpl.mock.calls[0]![1]!.headers as Headers).get('satoken')).toBe('old-session')
   })
 })

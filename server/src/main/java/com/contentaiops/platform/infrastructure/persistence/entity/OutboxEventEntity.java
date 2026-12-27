@@ -125,4 +125,24 @@ public class OutboxEventEntity {
     public void setCreatedAt(OffsetDateTime createdAt) {
         this.createdAt = createdAt;
     }
+    /** 发起当前处理流程的请求标识，历史数据允许为空。 */
+    private String requestId;
+    /** 发起当前处理流程的链路标识，重试时保持。 */
+    private String traceId;
+    /** 获取原请求标识。 */
+    public String getRequestId() {
+        return requestId;
+    }
+    /** 设置原请求标识。 */
+    public void setRequestId(String requestId) {
+        this.requestId = requestId;
+    }
+    /** 获取原链路标识。 */
+    public String getTraceId() {
+        return traceId;
+    }
+    /** 设置原链路标识。 */
+    public void setTraceId(String traceId) {
+        this.traceId = traceId;
+    }
 }

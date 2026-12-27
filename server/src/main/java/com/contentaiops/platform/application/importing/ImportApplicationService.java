@@ -4,6 +4,7 @@ import com.contentaiops.platform.application.asset.AssetApplicationService;
 import com.contentaiops.platform.application.asset.AssetVersionApplicationService;
 import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
+import com.contentaiops.platform.application.command.CommandIdempotencyService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
@@ -28,6 +29,7 @@ import com.contentaiops.platform.domain.asset.AssetVersion;
 import com.contentaiops.platform.domain.asset.SourceLicense;
 import com.contentaiops.platform.domain.asset.VersionContent;
 import com.contentaiops.platform.domain.audit.AuditAction;
+import com.contentaiops.platform.domain.command.CommandOperation;
 import com.contentaiops.platform.domain.file.AssetFile;
 import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.file.SecurityStatus;
@@ -98,6 +100,8 @@ public class ImportApplicationService {
     private final ImportPolicy importPolicy;
     private final FileUploadPolicy filePolicy;
     private final Clock clock;
+    /** 已接入创建命令的持久化幂等回执。 */
+    private final CommandIdempotencyService commands;
 
     /** 注入导入任务所需仓储、上传批次、资产用例、权限、审计、解析器与策略依赖。 */
     public ImportApplicationService(
@@ -117,7 +121,8 @@ public class ImportApplicationService {
             ImportRowPlanner planner,
             ImportPolicy importPolicy,
             FileUploadPolicy filePolicy,
-            Clock clock) {
+            Clock clock,
+            CommandIdempotencyService commands) {
         this.importJobs = importJobs;
         this.uploadJobs = uploadJobs;
         this.assets = assets;
@@ -135,6 +140,7 @@ public class ImportApplicationService {
         this.importPolicy = importPolicy;
         this.filePolicy = filePolicy;
         this.clock = clock;
+        this.commands = commands;
     }
 
     /** 接收 UTF-8 CSV 并生成逐行预览；file_key 只能匹配指定上传批次内的文件。 */
@@ -157,6 +163,66 @@ public class ImportApplicationService {
         }
     }
 
+    /** CSV 创建重试绑定实际字节摘要、批次、文件名和映射；确认后的重放仍返回原任务当前状态。 */
+    @Transactional
+    public ImportJobDetail create(
+            UUID workspaceId,
+            UUID batchId,
+            FileUploadCommand command,
+            Map<String, String> requestedMapping,
+            UUID requestKey,
+            UUID actorId,
+            RequestMetadata request) {
+        try (InputStream input = command.content()) {
+            access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+            workspaces.lockQualification(workspaceId);
+            var context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+            if (batchId == null) throw new ApplicationExceptions.BadRequest(ErrorMessages.IMPORT_BATCH_REQUIRED);
+            var batch = uploadJobs
+                    .findBatch(workspaceId, batchId)
+                    .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
+            if (ContentScope.restrictedWriter(context) != null
+                    && !batch.createdBy().equals(actorId))
+                throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
+            byte[] bytes = readAll(input);
+            UUID id = commands.execute(
+                    workspaceId,
+                    actorId,
+                    CommandOperation.IMPORT_PREVIEW_CREATE,
+                    requestKey,
+                    Map.of(
+                            "batchId",
+                            batchId,
+                            "originalName",
+                            ContentFile.normalizeOriginalName(command.originalName()),
+                            "sha256",
+                            sha256(bytes),
+                            "mapping",
+                            requestedMapping == null ? Map.of() : requestedMapping),
+                    request,
+                    () -> create(
+                                    workspaceId,
+                                    batchId,
+                                    new FileUploadCommand(
+                                            command.originalName(),
+                                            command.contentType(),
+                                            bytes.length,
+                                            new java.io.ByteArrayInputStream(bytes)),
+                                    requestedMapping,
+                                    actorId,
+                                    request)
+                            .job()
+                            .id());
+            var job = requireVisible(context, id);
+            if (ContentScope.restrictedWriter(context) != null
+                    && !job.createdBy().equals(actorId))
+                throw new ApplicationExceptions.NotFound(ErrorMessages.IMPORT_JOB_NOT_FOUND);
+            return new ImportJobDetail(job, importJobs.findRows(workspaceId, id));
+        } catch (IOException error) {
+            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_READ_FAILED, error);
+        }
+    }
+
     /** 在调用方持有上传流所有权期间执行权限校验、批次检查、解析预览与任务落库。 */
     private ImportJobDetail createWithContent(
             UUID workspaceId,
@@ -166,6 +232,8 @@ public class ImportApplicationService {
             Map<String, String> requestedMapping,
             UUID actorId,
             RequestMetadata request) {
+        access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        workspaces.lockQualification(workspaceId);
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
         if (batchId == null) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.IMPORT_BATCH_REQUIRED);
@@ -173,7 +241,7 @@ public class ImportApplicationService {
         UploadBatch batch = uploadJobs
                 .findBatch(context.workspaceId(), batchId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
-        if (ContentScope.restrictedActor(context) != null && !batch.createdBy().equals(actorId)) {
+        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
         }
         String originalName = ContentFile.normalizeOriginalName(command.originalName());
@@ -299,11 +367,12 @@ public class ImportApplicationService {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
         // 文件生命周期和行级预校验在同一空间资格水位下，禁止预校验后被并发归档。
         workspaces.lockQualification(workspaceId);
+        context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
         // 锁定导入任务行串行化并发确认；受派范围成员只能确认本人创建的导入任务。
         ImportJob job = importJobs
                 .lockById(context.workspaceId(), importJobId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.IMPORT_JOB_NOT_FOUND));
-        if (ContentScope.restrictedActor(context) != null && !job.createdBy().equals(actorId)) {
+        if (ContentScope.restrictedWriter(context) != null && !job.createdBy().equals(actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.IMPORT_JOB_NOT_FOUND);
         }
         List<ImportRow> rows = importJobs.findRows(context.workspaceId(), job.id());

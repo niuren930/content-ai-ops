@@ -127,9 +127,16 @@ public class UploadController {
     /** 创建新的上传批次，用于归组连续上传的多个文件。 */
     @PostMapping("/upload-batches")
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<UploadBatchResponse> createBatch(@PathVariable UUID workspaceId) {
+    public ApiResponse<UploadBatchResponse> createBatch(
+            @PathVariable UUID workspaceId,
+            @org.springframework.web.bind.annotation.RequestHeader(value = "Idempotency-Key", required = false)
+                    UUID requestKey) {
+        var actor = currentUser.requireId();
+        var metadata = RequestMetadataFactory.current();
         return ApiResponse.success(UploadBatchResponse.from(
-                uploads.createBatch(workspaceId, currentUser.requireId(), RequestMetadataFactory.current())));
+                requestKey == null
+                        ? uploads.createBatch(workspaceId, actor, metadata)
+                        : uploads.createBatch(workspaceId, requestKey, actor, metadata)));
     }
 
     /** 分页查询上传批次，用于上传队列筛选和 CSV 导入选择目标批次。 */

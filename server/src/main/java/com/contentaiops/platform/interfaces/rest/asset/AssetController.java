@@ -56,9 +56,16 @@ public class AssetController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<AssetResponse> create(
-            @PathVariable UUID workspaceId, @Valid @RequestBody CreateAssetRequest request) {
-        return ApiResponse.success(AssetResponse.from(assets.create(
-                workspaceId, request.title(), currentUser.requireId(), RequestMetadataFactory.current())));
+            @PathVariable UUID workspaceId,
+            @Valid @RequestBody CreateAssetRequest request,
+            @org.springframework.web.bind.annotation.RequestHeader(value = "Idempotency-Key", required = false)
+                    UUID requestKey) {
+        var actor = currentUser.requireId();
+        var metadata = RequestMetadataFactory.current();
+        return ApiResponse.success(AssetResponse.from(
+                requestKey == null
+                        ? assets.create(workspaceId, request.title(), actor, metadata)
+                        : assets.create(workspaceId, request.title(), requestKey, actor, metadata)));
     }
 
     /** 查询当前工作空间内的单个资产。 */

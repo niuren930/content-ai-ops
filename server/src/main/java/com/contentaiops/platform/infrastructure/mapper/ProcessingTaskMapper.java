@@ -18,10 +18,10 @@ public interface ProcessingTaskMapper extends BaseMapper<ProcessingTaskEntity> {
             """
             INSERT INTO file_processing_task (
                 id, workspace_id, file_object_id, task_type, status, attempts, max_attempts,
-                available_at, created_at, updated_at
+                available_at, created_at, updated_at, request_id, trace_id
             ) VALUES (
                 #{id}, #{workspaceId}, #{fileObjectId}, #{taskType}, #{status}, #{attempts}, #{maxAttempts},
-                #{availableAt}, #{createdAt}, #{updatedAt}
+                #{availableAt}, #{createdAt}, #{updatedAt}, #{requestId}, #{traceId}
             )
             ON CONFLICT (workspace_id, file_object_id, task_type) DO NOTHING
             """)
@@ -38,7 +38,9 @@ public interface ProcessingTaskMapper extends BaseMapper<ProcessingTaskEntity> {
                 started_at = NULL,
                 finished_at = NULL,
                 last_error = NULL,
-                updated_at = #{now}
+                updated_at = #{now},
+                request_id = #{requestId},
+                trace_id = #{traceId}
             WHERE workspace_id = #{workspaceId}
               AND file_object_id = #{fileObjectId}
               AND task_type = #{taskType}
@@ -49,13 +51,15 @@ public interface ProcessingTaskMapper extends BaseMapper<ProcessingTaskEntity> {
             @Param("fileObjectId") UUID fileObjectId,
             @Param("taskType") String taskType,
             @Param("maxAttempts") int maxAttempts,
-            @Param("now") OffsetDateTime now);
+            @Param("now") OffsetDateTime now,
+            @Param("requestId") String requestId,
+            @Param("traceId") String traceId);
 
     /** 按工作空间、文件与任务类型查询幂等任务。 */
     @Select(
             """
             SELECT id, workspace_id, file_object_id, task_type, status, attempts, max_attempts,
-                   available_at, started_at, finished_at, last_error, created_at, updated_at
+                   available_at, started_at, finished_at, last_error, created_at, updated_at, request_id, trace_id
             FROM file_processing_task
             WHERE workspace_id = #{workspaceId}
               AND file_object_id = #{fileObjectId}
@@ -90,7 +94,7 @@ public interface ProcessingTaskMapper extends BaseMapper<ProcessingTaskEntity> {
                       task.finished_at,
                       task.last_error,
                       task.created_at,
-                      task.updated_at
+                      task.updated_at, task.request_id, task.trace_id
             """)
     List<ProcessingTaskEntity> failExpiredExhausted(
             @Param("now") OffsetDateTime now, @Param("leaseBefore") OffsetDateTime leaseBefore);
@@ -135,7 +139,7 @@ public interface ProcessingTaskMapper extends BaseMapper<ProcessingTaskEntity> {
                       task.finished_at,
                       task.last_error,
                       task.created_at,
-                      task.updated_at
+                      task.updated_at, task.request_id, task.trace_id
             """)
     ProcessingTaskEntity claimNext(@Param("now") OffsetDateTime now, @Param("leaseBefore") OffsetDateTime leaseBefore);
 

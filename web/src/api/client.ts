@@ -14,14 +14,17 @@ export class ApiError extends Error {
   readonly status: number
   readonly code: string
   readonly requestId: string
+  /** 服务端返回的链路标识，用于定位后台任务。 */
+  readonly traceId: string
 
   /** 使用状态码、稳定错误码和请求 ID 创建 API 异常。 */
-  constructor(message: string, status: number, code: string, requestId: string) {
+  constructor(message: string, status: number, code: string, requestId: string, traceId = requestId) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.requestId = requestId
+    this.traceId = traceId
   }
 }
 
@@ -50,7 +53,7 @@ export class ApiClient {
   /** 发送 HTTP 请求并返回响应外层结构中的业务数据。 */
   async request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const requestToken = this.token
-    const headers = new Headers(options.headers)
+    const headers = this.tracedHeaders(options.headers)
     // 认证信息通过 Sa-Token 约定的请求头传递。
     if (this.token) {
       headers.set('satoken', this.token)
@@ -82,27 +85,51 @@ export class ApiClient {
     return envelope.data
   }
 
+  /** 仅已接入服务端回执的创建命令可调用；网络结果未知或网关错误最多重试一次，始终复用键和链路。 */
+  async command<T>(path: string, options: RequestInit, requestKey: string = crypto.randomUUID()): Promise<T> {
+    const requestToken = this.token
+    const headers = new Headers(options.headers)
+    headers.set('Idempotency-Key', requestKey)
+    if (!headers.has('X-Trace-Id')) headers.set('X-Trace-Id', crypto.randomUUID())
+    try { return await this.request<T>(path, { ...options, headers }) }
+    catch (error) {
+      const retryable = error instanceof TypeError || (error instanceof ApiError && [502, 503, 504].includes(error.status))
+      if (!retryable || options.signal?.aborted || this.token !== requestToken) throw error
+      return this.request<T>(path, { ...options, headers })
+    }
+  }
+
+  /** 每次传输有独立请求标识，同一显式调用链可复用；不附带业务正文。 */
+  private tracedHeaders(input?: HeadersInit): Headers {
+    const headers = new Headers(input)
+    if (!headers.has('X-Request-Id')) headers.set('X-Request-Id', crypto.randomUUID())
+    if (!headers.has('X-Trace-Id')) headers.set('X-Trace-Id', crypto.randomUUID())
+    return headers
+  }
+
   /** 使用浏览器上传事件提供真实传输字节，AbortSignal 取消当前请求，错误仍沿用统一鉴权处理。 */
-  upload<T>(path: string, body: FormData, options: { signal?: AbortSignal; onProgress?: (loaded: number, total: number) => void } = {}): Promise<T> {
+  upload<T>(path: string, body: FormData, options: { signal?: AbortSignal; onProgress?: (loaded: number, total: number) => void; traceId?: string } = {}): Promise<T> {
     const requestToken = this.token
     return new Promise<T>((resolve, reject) => {
       const xhr = new XMLHttpRequest()
       const abort = () => xhr.abort()
       const cleanup = () => options.signal?.removeEventListener('abort', abort)
       xhr.open('POST', `${this.baseUrl}${path}`)
+      const traceHeaders = this.tracedHeaders(options.traceId ? { 'X-Trace-Id': options.traceId } : undefined)
+      traceHeaders.forEach((value, name) => xhr.setRequestHeader(name, value))
       if (requestToken) xhr.setRequestHeader('satoken', requestToken)
       xhr.upload.onprogress = (event) => options.onProgress?.(event.loaded, event.lengthComputable ? event.total : 0)
-      xhr.onerror = () => { cleanup(); reject(new ApiError('上传网络中断，请重试该文件', 0, 'UPLOAD_NETWORK_ERROR', 'unknown')) }
+      xhr.onerror = () => { cleanup(); reject(new ApiError('上传网络中断，请重试该文件', 0, 'UPLOAD_NETWORK_ERROR', traceHeaders.get('X-Request-Id')!, traceHeaders.get('X-Trace-Id')!)) }
       xhr.onabort = () => { cleanup(); reject(new DOMException('上传已取消', 'AbortError')) }
       xhr.onload = async () => {
         cleanup()
         if (xhr.status === 401 && this.token === requestToken) this.unauthorizedHandler?.()
         if (xhr.status < 200 || xhr.status >= 300) {
-          reject(await this.toError(new Response(xhr.responseText || '{}', { status: xhr.status || 500, headers: { 'Content-Type': 'application/json', 'X-Request-Id': xhr.getResponseHeader('X-Request-Id') || '' } })))
+          reject(await this.toError(new Response(xhr.responseText || '{}', { status: xhr.status || 500, headers: { 'Content-Type': 'application/json', 'X-Request-Id': xhr.getResponseHeader('X-Request-Id') || '', 'X-Trace-Id': xhr.getResponseHeader('X-Trace-Id') || '' } })))
           return
         }
         try { resolve((JSON.parse(xhr.responseText) as ApiResponse<T>).data) }
-        catch { reject(new ApiError('上传响应无法读取，请刷新任务状态', xhr.status, 'INVALID_RESPONSE', 'unknown')) }
+        catch { reject(new ApiError('上传响应无法读取，请刷新任务状态', xhr.status, 'INVALID_RESPONSE', xhr.getResponseHeader('X-Request-Id') || traceHeaders.get('X-Request-Id')!, xhr.getResponseHeader('X-Trace-Id') || traceHeaders.get('X-Trace-Id')!)) }
       }
       if (options.signal?.aborted) { reject(new DOMException('上传已取消', 'AbortError')); return }
       options.signal?.addEventListener('abort', abort, { once: true })
@@ -113,7 +140,7 @@ export class ApiClient {
   /** 下载二进制响应并复用统一的认证、错误与会话失效处理。 */
   async download(path: string): Promise<Blob> {
     const requestToken = this.token
-    const headers = new Headers()
+    const headers = this.tracedHeaders()
     if (this.token) {
       headers.set('satoken', this.token)
     }
@@ -141,6 +168,7 @@ export class ApiClient {
       response.status,
       body.code || 'REQUEST_FAILED',
       body.requestId || response.headers.get('X-Request-Id') || 'unknown',
+      response.headers.get('X-Trace-Id') || 'unknown',
     )
   }
 }

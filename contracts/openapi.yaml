@@ -4,7 +4,7 @@ openapi: 3.1.0
 info:
   title: "内容资产与 AI 运营平台接口"
   version: 0.5.0
-  description: "提供账号认证、工作空间隔离、成员多角色与显式受众、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核、发布清单、渠道回执、受控领取、撤回处置、反馈闭环、基础导出及审计接口。版本入库不等同于对外发放；发布清单锁定具体版本，领取后每次访问仍重新鉴权，复核当前受众、开放窗口、许可有效期和显式拒绝。"
+  description: "提供账号认证、工作空间隔离、成员多角色与显式受众、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核、发布清单、渠道回执、受控领取、撤回处置、反馈闭环、基础导出及审计接口。版本入库不等同于对外发放；发布清单锁定具体版本，领取后每次访问仍重新鉴权，复核当前受众、开放窗口、许可有效期和显式拒绝。所有 HTTP 请求接受 X-Request-Id 与 X-Trace-Id，并通过同名响应头回写服务端采用值；追踪标识不承担授权。通用成功命令回执目前接入资产、上传批次和 CSV 预览创建，其他接口沿用各自幂等键、状态或并发版本规则。"
 # 本地服务地址，客户端部署地址由各运行环境配置。
 servers:
   - description: "本地开发 API 服务地址。"
@@ -334,11 +334,15 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
-      description: "需要 ASSET_WRITE 权限。仅创建标题级草稿对象；文件上传、版本确认、许可核验、审核和入库须分别完成。"
+      description: "需要 ASSET_WRITE 权限。仅创建标题级草稿对象；文件上传、版本确认、许可核验、审核和入库须分别完成。可选 UUID 幂等键在空间、主体和操作内隔离；带键重复提交相同规范化标题返回原资产当前状态，异参返回 409，每次重新检查当前权限和对象归属。无键请求保留旧创建行为。"
       summary: "创建草稿资产"
       security: [{ SaToken: [] }]
       tags: ["内容资产"]
       operationId: createAsset
+      parameters:
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/TraceId'
       requestBody:
         description: "本次操作的请求数据，字段约束与中文含义见下方模型。"
         required: true
@@ -354,6 +358,8 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/assets/{assetId}:
     parameters:
@@ -1957,10 +1963,14 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
     post:
       summary: "创建上传批次"
-      description: "需要 FILE_WRITE 权限。创建一个空上传批次，用于把多个连续上传的文件归入同一队列分组；批次本身不包含文件，也不会创建资产或版本。"
+      description: "需要 FILE_WRITE 权限。创建一个空上传批次，用于把多个连续上传的文件归入同一队列分组；批次本身不包含文件，也不会创建资产或版本。可选 UUID 幂等键在空间、主体和操作内隔离，带键重放返回原批次当前状态；每次按当前成员和写入范围检查，无键请求保留旧行为。"
       security: [{ SaToken: [] }]
       tags: ["上传与导入"]
       operationId: createUploadBatch
+      parameters:
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/TraceId'
       responses:
         '201':
           description: "上传批次已创建"
@@ -1971,6 +1981,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/upload-batches/{batchId}:
     parameters:
@@ -2265,11 +2276,14 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
     post:
       summary: "上传 UTF-8 CSV 并生成导入预览"
-      description: "需要 FILE_WRITE 权限。使用 multipart/form-data 的 file 字段提交 UTF-8 CSV，必须通过 batchId 指定上传批次；file_key 只能匹配该批次内已上传且待确认或已登记的文件名，不能传本地路径或外部地址。服务端重新计算 CSV 大小与 SHA-256，按规范列名或中文别名自动识别表头，也可通过 mapping 指定目标字段到 CSV 列名的 JSON 映射；逐行校验必填字段、类型编码、日期、重复行键、文件匹配与重复候选，并生成新建资产、追加版本、关联重复、待补证据或失败建议。预览不写入资产或版本，返回 201 并保留逐行结果供确认。"
+      description: "需要 FILE_WRITE 权限。使用 multipart/form-data 的 file 字段提交 UTF-8 CSV，必须通过 batchId 指定上传批次；file_key 只能匹配该批次内已上传且待确认或已登记的文件名，不能传本地路径或外部地址。服务端重新计算 CSV 大小与 SHA-256，按规范列名或中文别名自动识别表头，也可通过 mapping 指定目标字段到 CSV 列名的 JSON 映射；逐行校验必填字段、类型编码、日期、重复行键、文件匹配与重复候选，并生成新建资产、追加版本、关联重复、待补证据或失败建议。预览不写入资产或版本，返回 201 并保留逐行结果供确认。可选 UUID 幂等键绑定批次、规范化文件名、实际 CSV 字节摘要和字段映射；映射键顺序不影响比对，同键异参返回 409。重放重新检查当前权限和写入归属，返回原任务当前状态，包括已确认状态；无键请求保留旧创建行为。"
       security: [{ SaToken: [] }]
       tags: ["上传与导入"]
       operationId: createImportJob
       parameters:
+        - $ref: '#/components/parameters/OptionalIdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/TraceId'
         - name: batchId
           in: query
           required: true
@@ -2529,6 +2543,26 @@ components:
       in: header
       name: satoken
   parameters:
+    # 创建命令的兼容可选键；浏览器创建资产、上传批次和导入预览时始终提供，重试复用原键。
+    OptionalIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: "可选 UUID 命令键，在空间、主体和业务操作内唯一；带键同参重放原对象当前状态，异参返回 409。成功回执与业务同事务保存且不自动过期，失败和回滚不消耗键，每次重放仍按当前权限授权；省略时保留旧行为。"
+      schema: { type: string, format: uuid }
+    # 追踪头最长一百二十八字符，缺失或不安全值由服务端另建；没有环境变量覆盖。
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: "本次 HTTP 请求标识，长度 1–128，仅允许字母、数字、点、下划线、冒号和连字符；缺失或非法时自动生成 UUID，响应同名头回写。每次传输应使用不同请求标识。"
+      schema: { type: string, maxLength: 128, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+    TraceId:
+      name: X-Trace-Id
+      in: header
+      required: false
+      description: "同一调用链标识，格式与请求标识相同；缺失或非法时自动生成 UUID，响应同名头回写。文件存储显式传入 Outbox、扫描任务及成功或失败审计；普通重试保持，新上传重启终态失败任务时使用新链路。"
+      schema: { type: string, maxLength: 128, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
     WorkspacePathId:
       description: "工作空间标识（UUID），所有业务对象须属于此空间。"
       name: workspaceId

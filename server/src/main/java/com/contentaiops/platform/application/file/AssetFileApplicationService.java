@@ -97,7 +97,7 @@ public class AssetFileApplicationService {
         }
         try (var staged = intake.inspect(workspaceId, command, phase -> {}, () -> false)) {
             if (!staged.passed()) throw new ApplicationExceptions.BadRequest(staged.failureReason());
-            ContentFile file = intake.store(workspaceId, staged).file();
+            ContentFile file = intake.store(workspaceId, staged, request).file();
             OffsetDateTime now = OffsetDateTime.now(clock);
             AssetFile attachment = assetFiles.createOrGet(
                     AssetFile.create(context.workspaceId(), assetId, file, context.actorId(), now));

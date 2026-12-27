@@ -165,7 +165,9 @@ class UploadApplicationServiceTest {
                                 new UploadPrechecker()),
                         new UploadPrechecker(),
                         outbox,
-                        CLOCK));
+                        CLOCK),
+                org.mockito.Mockito.mock(
+                        com.contentaiops.platform.application.command.CommandIdempotencyService.class));
     }
 
     private WorkspaceContext context(WorkspaceRole role) {

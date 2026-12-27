@@ -157,7 +157,9 @@ class ImportApplicationServiceTest {
                 new ImportRowPlanner(),
                 new ImportPolicy(100),
                 new FileUploadPolicy(4096),
-                CLOCK);
+                CLOCK,
+                org.mockito.Mockito.mock(
+                        com.contentaiops.platform.application.command.CommandIdempotencyService.class));
     }
 
     @Test

@@ -69,7 +69,12 @@ public class FileProcessingCoordinator {
         try {
             completions.complete(work, scanResult);
         } catch (RuntimeException completionFailure) {
-            log.error("提交文件扫描结果失败 taskId={}", work.task().id(), completionFailure);
+            log.error(
+                    "提交文件扫描结果失败 taskId={} requestId={} traceId={}",
+                    work.task().id(),
+                    work.task().requestId(),
+                    work.task().traceId(),
+                    completionFailure);
         }
         return new ProcessingRun(relayed, true);
     }
@@ -81,14 +86,21 @@ public class FileProcessingCoordinator {
         } catch (IOException | RuntimeException exception) {
             String error = safeError(exception);
             log.warn(
-                    "文件安全扫描失败 fileId={} taskId={} error={}",
+                    "文件安全扫描失败 fileId={} taskId={} requestId={} traceId={} error={}",
                     work.file().id(),
                     work.task().id(),
+                    work.task().requestId(),
+                    work.task().traceId(),
                     error);
             try {
                 completions.fail(work, error);
             } catch (RuntimeException completionFailure) {
-                log.error("记录文件扫描失败状态时发生异常 taskId={}", work.task().id(), completionFailure);
+                log.error(
+                        "记录文件扫描失败状态时发生异常 taskId={} requestId={} traceId={}",
+                        work.task().id(),
+                        work.task().requestId(),
+                        work.task().traceId(),
+                        completionFailure);
             }
         }
         return null;

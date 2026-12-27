@@ -36,9 +36,11 @@ public class OutboxEventDispatchService {
         if (!FILE_AGGREGATE.equals(event.aggregateType()) || !FILE_UPLOADED_EVENT.equals(event.eventType())) {
             throw new IllegalArgumentException("不支持的 Outbox 事件类型：" + event.eventType());
         }
+        // 先取得当前领取的状态更新权，再创建任务；两者同事务回滚，重复事件不能重置终态失败任务。
+        if (!outbox.markPublished(event, now)) return;
         tasks.createOrGet(
-                ProcessingTask.securityScan(event.workspaceId(), event.aggregateId(), now, policy.taskMaxAttempts()));
-        outbox.markPublished(event.id(), now);
+                ProcessingTask.securityScan(event.workspaceId(), event.aggregateId(), now, policy.taskMaxAttempts())
+                        .withTrace(event.requestId(), event.traceId()));
     }
 
     /** 在独立事务中记录失败，达到上限时永久失败，否则按退避时间重试。 */
@@ -46,9 +48,9 @@ public class OutboxEventDispatchService {
     public void recordFailure(OutboxEvent event, String error) {
         OffsetDateTime now = OffsetDateTime.now(clock);
         if (event.attempts() >= policy.outboxMaxAttempts()) {
-            outbox.markFailed(event.id(), error);
+            outbox.markFailed(event, error);
         } else {
-            outbox.markRetry(event.id(), now.plusSeconds(5L * event.attempts()), error);
+            outbox.markRetry(event, now.plusSeconds(5L * event.attempts()), error);
         }
     }
 }

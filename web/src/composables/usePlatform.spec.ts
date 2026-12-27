@@ -146,3 +146,23 @@ describe('workspace context', () => {
     expect(platform.fileBusy.value).toBe(false)
   })
 })
+
+
+describe('asset creation command recovery', () => {
+  it('keeps the same key after unknown results and a refresh of the same workspace', async () => {
+    let attempts = 0
+    const { platform, fetchImpl } = setup({
+      '/workspaces/a/members/me': () => response(membership('a', ['ASSET_READ', 'FILE_READ', 'ASSET_WRITE'])),
+      '/workspaces/a/assets': () => { if (++attempts < 3) throw new TypeError('结果未知'); return response(asset('a')) },
+    })
+    await platform.restoreSession()
+    await platform.createAsset('同一草稿')
+    expect(platform.errorMessage.value).toContain('结果未知')
+    await platform.refreshWorkspace()
+    await platform.createAsset('同一草稿')
+    const calls = fetchImpl.mock.calls.filter(([url]) => String(url).endsWith('/workspaces/a/assets'))
+    expect(calls).toHaveLength(3)
+    const keys = calls.map(([, options]) => (options!.headers as Headers).get('Idempotency-Key'))
+    expect(new Set(keys).size).toBe(1)
+  })
+})
