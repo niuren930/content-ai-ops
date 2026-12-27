@@ -43,6 +43,17 @@ public interface WorkOrderMapper {
             @Param("actorId") UUID actorId,
             @Param("requestKey") UUID requestKey);
 
+    /** 看板和明细导出使用完全相同的受派、审核和发布范围。 */
+    String READ_SCOPE =
+            """
+              AND (
+                CAST(#{readScope} AS text) = 'ALL'
+                  OR (CAST(#{readScope} AS text) LIKE '%ASSIGNEE%' AND assignee_id = #{actorId})
+                  OR (CAST(#{readScope} AS text) LIKE '%REVIEWER%' AND reviewer_id = #{actorId})
+                  OR (CAST(#{readScope} AS text) LIKE '%PUBLISHER%' AND status IN ('APPROVED','PUBLISHED'))
+              )
+            """;
+
     /** 按工作空间与状态分页查询制作单；readScope 非 ALL 时按指派、审核或发布范围收敛可见记录。 */
     @Select(
             """
@@ -56,14 +67,9 @@ public interface WorkOrderMapper {
             FROM work_order
             WHERE workspace_id = #{workspaceId}
               <if test="status != null">AND status = CAST(#{status} AS text)</if>
-              AND (
-                CAST(#{readScope} AS text) = 'ALL'
-                <if test="readScope != 'ALL'">
-                  OR (CAST(#{readScope} AS text) LIKE '%ASSIGNEE%' AND assignee_id = #{actorId})
-                  OR (CAST(#{readScope} AS text) LIKE '%REVIEWER%' AND reviewer_id = #{actorId})
-                  OR (CAST(#{readScope} AS text) LIKE '%PUBLISHER%' AND status IN ('APPROVED','PUBLISHED'))
-                </if>
-              )
+            """
+                    + READ_SCOPE
+                    + """
             ORDER BY created_at DESC, id DESC
             LIMIT #{limit} OFFSET #{offset}
             </script>

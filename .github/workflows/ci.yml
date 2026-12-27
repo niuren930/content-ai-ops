@@ -48,6 +48,12 @@ jobs:
         working-directory: .
         run: python3 scripts/run_acceptance.py --artifacts "$RUNNER_TEMP/content-ai-ops-acceptance"
 
+      - name: 验证资产列表和详情的并发性能基线
+        # 固定 1000 个资产、100 名成员和 50 个并发账号，每类 500 个正式样本，P95 上限 2000 毫秒。
+        # 仅在新容器及本机临时 API 上运行，样本量与时延门槛不接受环境变量覆盖。
+        working-directory: .
+        run: python3 scripts/run_performance.py --artifacts "$RUNNER_TEMP/content-ai-ops-performance"
+
       # 浏览器与 HTTP 演练复用同一 jar，浏览器另外创建独立 PostgreSQL，不访问业务卷。
       - uses: actions/setup-node@v4
         with:
@@ -75,6 +81,7 @@ jobs:
           path: |
             ${{ runner.temp }}/content-ai-ops-browser
             ${{ runner.temp }}/content-ai-ops-acceptance
+            ${{ runner.temp }}/content-ai-ops-performance/report.json
           # 单位为天，取值三天；报告不得指向真实业务环境或包含真实资料。
           retention-days: 3
           # 构建在验收前失败时允许没有报告，前面的失败状态仍使任务失败。

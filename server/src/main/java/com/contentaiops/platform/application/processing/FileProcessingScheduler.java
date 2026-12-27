@@ -29,7 +29,7 @@ public class FileProcessingScheduler {
         try {
             coordinator.runBatch(BATCH_SIZE);
         } catch (RuntimeException exception) {
-            log.error("文件异步处理调度轮次失败", exception);
+            log.error("文件异步处理调度轮次失败 error_type={}", exception.getClass().getSimpleName());
         }
     }
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { saveBlob } from '../api/download'
 import RequestFeedback from './RequestFeedback.vue'
 import { errorMessageOf as messageOf } from '../api/feedback'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -7,6 +8,8 @@ import type {
   Asset,
   ImportAction,
   ImportJobDetail,
+  ImportJobSummary,
+  PageResult,
   ImportRow,
   ImportRowResult,
   ImportSuggestion,
@@ -83,6 +86,12 @@ const importMapping = reactive<Record<string, string>>({
   valid_from: '',
   valid_to: '',
 })
+/** 历史列表仅用于下载，不恢复或改写当前导入表单。 */
+const importHistory = ref<PageResult<ImportJobSummary> | null>(null)
+/** 单独管理历史查询，避免状态误报为正在确认。 */
+const historyBusy = ref(false)
+/** 同一时刻最多保存一个错误附件。 */
+const downloadingErrors = ref(false)
 const currentImport = ref<ImportJobDetail | null>(null)
 const importActionDrafts = reactive<Record<number, ImportAction | ''>>({})
 const importAssetDrafts = reactive<Record<number, string>>({})
@@ -628,6 +637,7 @@ function buildMapping() {
 /** 应用导入任务详情并重置逐行动作与目标资产草稿，避免旧行残留。 */
 function applyImportDetail(detail: ImportJobDetail) {
   currentImport.value = detail
+  importHistory.value = null
   for (const key of Object.keys(importActionDrafts)) delete importActionDrafts[Number(key)]
   for (const key of Object.keys(importAssetDrafts)) delete importAssetDrafts[Number(key)]
   for (const row of detail.rows) {
@@ -690,6 +700,45 @@ function importTargetOptions(row: ImportRow) {
   return Array.from(options, ([id, label]) => ({ id, label }))
 }
 
+/** 按需查看当前账号有权读取的历史任务，不重新上传文件或确认导入。 */
+async function loadImportHistory(page = 0) {
+  if (!canWrite.value || historyBusy.value) return
+  const workspace = props.workspaceId
+  const sequence = importRequestSequence
+  const current = () => live && sequence === importRequestSequence && props.workspaceId === workspace && canWrite.value
+  historyBusy.value = true
+  importError.value = ''
+  try {
+    const result = await props.api.listImportJobs(workspace, { page, size: 10 })
+    if (current()) importHistory.value = result
+  } catch (cause) {
+    if (current()) {
+      importHistory.value = null
+      importError.value = messageOf(cause)
+    }
+  } finally {
+    if (live) historyBusy.value = false
+  }
+}
+
+/** 仅在当前作用域有效时保存附件，切换批次或空间即丢弃迟到响应。 */
+async function downloadErrors(job: ImportJobSummary) {
+  if (downloadingErrors.value || importBusy.value || !canWrite.value) return
+  const workspaceId = props.workspaceId
+  const sequence = ++importRequestSequence
+  const current = () => live && sequence === importRequestSequence && props.workspaceId === workspaceId && canWrite.value
+  downloadingErrors.value = true
+  importError.value = ''
+  try {
+    const blob = await props.api.downloadImportErrors(workspaceId, job.id)
+    if (current()) saveBlob(blob, `import-errors-${job.id}.csv`)
+  } catch (cause) {
+    if (current()) importError.value = messageOf(cause)
+  } finally {
+    if (live) downloadingErrors.value = false
+  }
+}
+
 /** 确认导入任务：按逐行选择或预览建议写入草稿资产/版本或关联文件，并展示对账汇总。 */
 async function confirmImport() {
   if (importBusy.value || !canWrite.value || !currentImport.value || currentImport.value.status !== 'PREVIEW') return
@@ -730,6 +779,9 @@ async function confirmImport() {
     if (live) importBusy.value = false
   }
 }
+
+/** 历史任务不随空间或授权切换保留。 */
+watch([() => props.workspaceId, canWrite], () => { importHistory.value = null }, { flush: 'sync' })
 
 /** 新输入须重新预览，不允许旧文件、旧批次或旧映射的结果继续提供确认入口。 */
 watch([() => props.workspaceId, canWrite, csvFile, csvBatchId, () => JSON.stringify(buildMapping())], () => {
@@ -984,14 +1036,38 @@ onMounted(() => { void reloadState() })
       <p v-if="importError" class="notice" role="alert">{{ importError }}</p>
       <p v-if="importNotice" class="success-notice" role="status">{{ importNotice }}</p>
 
+      <div class="inline-form">
+        <button type="button" class="secondary" :disabled="historyBusy || importBusy" @click="loadImportHistory()">{{ importHistory ? '刷新导入历史' : '查看导入历史' }}</button>
+        <button v-if="importHistory" type="button" class="secondary" :disabled="historyBusy" @click="importHistory = null">收起历史</button>
+      </div>
+      <div v-if="importHistory" class="table-panel" role="region" tabindex="0" aria-label="导入历史">
+        <table>
+          <thead><tr><th>导入文件</th><th>创建时间</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr v-for="job in importHistory.items" :key="job.id">
+              <td>{{ job.originalName }} · {{ job.id.slice(0, 8) }}</td>
+              <td>{{ new Date(job.createdAt).toLocaleString() }}</td>
+              <td>{{ job.status === 'PREVIEW' ? '待确认' : '已确认' }}</td>
+              <td><button class="secondary" type="button" :disabled="importBusy || downloadingErrors" @click="downloadErrors(job)">下载该任务错误 CSV</button></td>
+            </tr>
+            <tr v-if="!importHistory.items.length"><td colspan="4">暂无导入历史</td></tr>
+          </tbody>
+        </table>
+        <div v-if="importHistory.page || importHistory.hasMore" class="inline-form">
+          <button type="button" class="secondary" :disabled="historyBusy || !importHistory.page" @click="loadImportHistory(importHistory.page - 1)">上一页</button>
+          <button type="button" class="secondary" :disabled="historyBusy || !importHistory.hasMore" @click="loadImportHistory(importHistory.page + 1)">下一页</button>
+        </div>
+      </div>
       <template v-if="currentImport">
         <div class="page-heading">
           <div>
+            <p class="muted">错误明细包含失败和待补证据行，无问题时仅保留表头。</p>
             <h3>导入任务 {{ currentImport.originalName }}（{{ currentImport.status === 'PREVIEW' ? '待确认' : '已确认' }}）</h3>
             <p class="muted">
               共 {{ currentImport.totalRows }} 行：新建 {{ currentImport.createdCount }}、追加 {{ currentImport.appendedCount }}、关联 {{ currentImport.linkedCount }}、跳过 {{ currentImport.skippedCount }}、待补证据 {{ currentImport.pendingEvidenceCount }}、失败 {{ currentImport.failedCount }}；各项之和等于输入行数。
             </p>
           </div>
+          <button class="secondary" type="button" :disabled="importBusy || downloadingErrors || !canWrite" @click="downloadErrors(currentImport)">下载错误明细 CSV</button>
           <button
             v-if="currentImport.status === 'PREVIEW'"
             class="primary"

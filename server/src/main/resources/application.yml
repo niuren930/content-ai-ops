@@ -35,6 +35,9 @@ spring:
       max-request-size: ${CONTENT_AI_OPS_MAX_REQUEST_SIZE:26MB}
 # 平台自有存储、安全扫描和异步任务参数。
 content-ai-ops:
+  monitoring:
+    # 通过 CONTENT_AI_OPS_METRICS_SUMMARY_ENABLED 覆盖，默认 true，每 60 秒记录进程累计计数与存储卷字节，false 关闭该摘要及卷采样，不影响空间查询。
+    summary-enabled: ${CONTENT_AI_OPS_METRICS_SUMMARY_ENABLED:true}
   storage:
     # 本地文件存储根目录，相对路径以进程工作目录为基准；容器中应指向持久卷。
     root: ${CONTENT_AI_OPS_STORAGE_ROOT:./data/files}

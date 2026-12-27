@@ -1,11 +1,16 @@
 package com.contentaiops.platform.infrastructure.mapper;
 
+import com.contentaiops.platform.domain.export.BusinessSection;
 import com.contentaiops.platform.infrastructure.persistence.entity.BusinessExportRows;
 import java.util.List;
 import java.util.UUID;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.ResultType;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.SelectProvider;
+import org.apache.ibatis.session.ResultHandler;
 
 @Mapper
 public interface BusinessExportMapper {
@@ -55,11 +60,9 @@ public interface BusinessExportMapper {
             """)
     BusinessExportRows.CountRow counts(@Param("workspaceId") UUID workspaceId, @Param("actorId") UUID actorId);
 
-    /** 按创建时间与 ID 分页查询可导出文件对象清单，排除仍处于未完成暂存制作单流程中的文件。 */
-    @Select(
+    /** 摘要与明细共用文件有效性、受派范围与暂存排除条件。 */
+    String FILES =
             """
-            SELECT f.id AS file_id, f.original_name, f.size_bytes, f.mime_type, f.sha256,
-                   f.upload_status, f.security_status
             FROM file_object f
             WHERE f.workspace_id = #{workspaceId}
               AND EXISTS (
@@ -78,6 +81,16 @@ public interface BusinessExportMapper {
                       AND NOT (wo.path IN ('CREATE','SOURCE') AND wo.status = 'PUBLISHED')
                   )
               )
+            """;
+
+    /** 按创建时间与 ID 分页查询可导出文件对象清单，排除仍处于未完成暂存制作单流程中的文件。 */
+    @Select(
+            """
+            SELECT f.id AS file_id, f.original_name, f.size_bytes, f.mime_type, f.sha256,
+                   f.upload_status, f.security_status
+            """
+                    + FILES
+                    + """
             ORDER BY f.created_at, f.id
             LIMIT #{limit} OFFSET #{offset}
             """)
@@ -86,4 +99,15 @@ public interface BusinessExportMapper {
             @Param("actorId") UUID actorId,
             @Param("offset") long offset,
             @Param("limit") int limit);
+
+    /** 按游标逐行交付白名单字段，避免全空间数据同时驻留内存。 */
+    @SelectProvider(type = BusinessDetailSql.class, method = "select")
+    @Options(fetchSize = 250)
+    @ResultType(String.class)
+    void details(
+            @Param("section") BusinessSection section,
+            @Param("workspaceId") UUID workspaceId,
+            @Param("actorId") UUID actorId,
+            @Param("readScope") String readScope,
+            ResultHandler<String> handler);
 }

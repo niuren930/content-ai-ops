@@ -52,11 +52,12 @@ public class AssetApplicationService {
     }
 
     /** 列出工作空间内全部资产。 */
-    @Transactional(readOnly = true)
+    // 成功读取与审计共用一个连接，避免并发读占满连接池后再嵌套借用。
+    @Transactional
     public PageResult<Asset> list(UUID workspaceId, PageRequest page, UUID actorId, RequestMetadata request) {
         // 校验当前用户具备资产读取权限，不通过时由权限服务记录拒绝审计
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, request);
-        audit.recordReadSuccess(
+        audit.recordSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.ASSET_LIST,
                 "Asset",
@@ -107,7 +108,8 @@ public class AssetApplicationService {
     }
 
     /** 读取单个资产；查询条件始终携带 workspaceId，防止跨工作空间读取。 */
-    @Transactional(readOnly = true)
+    // 成功读取与审计共用一个连接，避免并发读占满连接池后再嵌套借用。
+    @Transactional
     public Asset get(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
         // 校验空间读权限，并对受范围限制的角色隐藏不可见资产
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, request);
@@ -122,7 +124,7 @@ public class AssetApplicationService {
         }
         Asset asset = assets.findById(context.workspaceId(), assetId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
-        audit.recordReadSuccess(
+        audit.recordSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.ASSET_READ,
                 "Asset",

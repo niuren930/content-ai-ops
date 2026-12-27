@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import RequestFeedback from './RequestFeedback.vue'
 import { errorMessageOf as messageOf } from '../api/feedback'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { saveBlob } from '../api/download'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { localInWorkspace, utcFromWorkspace } from '../api/time'
 import type { PlatformApi } from '../api/platform'
 import type {
@@ -87,17 +88,6 @@ const actionLabels: Record<string, string> = {
 
 function local(value: string | null | undefined) {
   return value ? localInWorkspace(value, props.timezone || 'UTC').slice(0, 16) : ''
-}
-
-function saveBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
 async function loadFeedback() {
@@ -239,6 +229,26 @@ async function loadExport() {
     exportResult.value = await props.api.businessExport(props.workspaceId)
   } catch (cause) {
     error.value = messageOf(cause)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 退出、切空间或离开面板后忽略迟到的下载。 */
+let live = true
+onBeforeUnmount(() => { live = false })
+
+/** 明细始终向服务器请求，不能从已有数量摘要推断。 */
+async function downloadDetails() {
+  if (!canExport.value || busy.value) return
+  const workspaceId = props.workspaceId
+  busy.value = true
+  error.value = ''
+  try {
+    const blob = await props.api.downloadBusinessDetails(workspaceId)
+    if (live && canExport.value && props.workspaceId === workspaceId) saveBlob(blob, `business-${workspaceId}.json`)
+  } catch (cause) {
+    if (live && props.workspaceId === workspaceId) error.value = messageOf(cause)
   } finally {
     busy.value = false
   }
@@ -404,14 +414,15 @@ onMounted(() => void loadAll())
 
     <section v-if="canExport" class="panel export-panel">
       <div class="plan-summary__heading">
-        <div><h2>基础业务导出</h2><p class="muted">只生成当前权限范围内的数量摘要和文件 SHA-256 清单，不包含内部存储路径。完整备份恢复仍属于后续验收。</p></div>
+        <div><h2>业务导出</h2><p class="muted">摘要提供数量和文件清单。JSON 明细按当前权限导出各类业务记录和有效文件摘要，不包含文件正文、内部存储路径或登录凭证。</p></div>
+        <button class="secondary" type="button" :disabled="busy" @click="downloadDetails">下载业务明细 JSON</button>
         <button class="primary" type="button" :disabled="busy" @click="loadExport">生成导出摘要</button>
       </div>
       <template v-if="exportResult">
         <div class="metric-grid export-metrics">
           <article v-for="(value, key) in exportResult.counts" :key="key"><span>{{ key }}</span><strong>{{ value }}</strong></article>
         </div>
-        <p v-if="!exportResult.fileManifestComplete" class="notice">文件数超过 1000，当前清单仅保留前 1000 项；完整备份仍须使用后续备份恢复能力。</p>
+        <p v-if="props.permissions.includes('FILE_READ') && !exportResult.fileManifestComplete" class="notice">摘要最多展示 1000 项。请下载业务明细查看全部可见的有效文件。</p>
         <div class="version-actions"><button class="secondary" type="button" @click="downloadExport">下载 JSON 摘要</button></div>
         <div v-if="exportResult.fileManifest.length" class="table-panel" tabindex="0" role="region" aria-label="反馈与导出明细，可横向滚动">
           <table>

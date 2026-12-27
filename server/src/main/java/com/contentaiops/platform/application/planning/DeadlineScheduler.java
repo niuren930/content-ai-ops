@@ -27,7 +27,8 @@ public class DeadlineScheduler {
             try {
                 service.freezeDeadlines(plan.workspaceId(), plan.id());
             } catch (RuntimeException error) {
-                LOG.error("计划截止留档失败 {}", plan.id(), error);
+                LOG.error(
+                        "计划截止留档失败 {} error_type={}", plan.id(), error.getClass().getSimpleName());
             }
         }
     }

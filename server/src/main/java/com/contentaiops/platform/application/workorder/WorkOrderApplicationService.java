@@ -15,6 +15,7 @@ import com.contentaiops.platform.application.port.out.file.FileStorage;
 import com.contentaiops.platform.application.port.out.planning.PlanningRepository;
 import com.contentaiops.platform.application.port.out.workorder.WorkOrderRepository;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
+import com.contentaiops.platform.application.workspace.ContentScope;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.*;
@@ -79,7 +80,12 @@ public class WorkOrderApplicationService {
         // 校验制作单查看权限，并按角色推导列表可见范围
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_READ, request);
         List<WorkOrder> fetched = orders.list(
-                workspaceId, actorId, readScope(context.membership()), status, page.offset(), page.fetchSize());
+                workspaceId,
+                actorId,
+                ContentScope.workOrderScope(context.membership()),
+                status,
+                page.offset(),
+                page.fetchSize());
         PageResult<WorkOrder> pageResult = PageResult.fromFetched(fetched, page);
         // 批量查询展示名，避免逐条制作单重复查询
         Map<UUID, String> displayNames = displayNames(workspaceId, pageResult.items());
@@ -656,19 +662,6 @@ public class WorkOrderApplicationService {
         if (!producer && !reviewer && !publisher) {
             throw new ApplicationExceptions.NotFound("制作单不存在");
         }
-    }
-
-    /** 根据角色与权限汇总制作单列表读取范围标识（ALL 或逗号分隔的角色范围）。 */
-    private String readScope(WorkspaceMembership membership) {
-        if (membership.roles().contains(WorkspaceRole.OPERATOR)
-                || membership.roles().contains(WorkspaceRole.VIEWER)) {
-            return "ALL";
-        }
-        List<String> scopes = new ArrayList<>();
-        if (membership.allows(WorkspacePermission.WORK_ORDER_EXECUTE)) scopes.add("ASSIGNEE");
-        if (membership.allows(WorkspacePermission.WORK_ORDER_REVIEW)) scopes.add("REVIEWER");
-        if (membership.allows(WorkspacePermission.ASSET_PUBLISH)) scopes.add("PUBLISHER");
-        return String.join(",", scopes);
     }
 
     /** 组装单条制作单视图并补充受派成员展示名。 */

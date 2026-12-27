@@ -70,11 +70,11 @@ public class FileProcessingCoordinator {
             completions.complete(work, scanResult);
         } catch (RuntimeException completionFailure) {
             log.error(
-                    "提交文件扫描结果失败 taskId={} requestId={} traceId={}",
+                    "提交文件扫描结果失败 task_id={} request_id={} trace_id={} error_type={}",
                     work.task().id(),
                     work.task().requestId(),
                     work.task().traceId(),
-                    completionFailure);
+                    completionFailure.getClass().getSimpleName());
         }
         return new ProcessingRun(relayed, true);
     }
@@ -84,9 +84,9 @@ public class FileProcessingCoordinator {
         try (InputStream content = storage.open(work.file().objectKey())) {
             return scanner.scan(content);
         } catch (IOException | RuntimeException exception) {
-            String error = safeError(exception);
+            String error = exception.getClass().getSimpleName();
             log.warn(
-                    "文件安全扫描失败 fileId={} taskId={} requestId={} traceId={} error={}",
+                    "文件安全扫描失败 fileId={} task_id={} request_id={} trace_id={} error_type={}",
                     work.file().id(),
                     work.task().id(),
                     work.task().requestId(),
@@ -96,19 +96,13 @@ public class FileProcessingCoordinator {
                 completions.fail(work, error);
             } catch (RuntimeException completionFailure) {
                 log.error(
-                        "记录文件扫描失败状态时发生异常 taskId={} requestId={} traceId={}",
+                        "记录文件扫描失败状态时发生异常 task_id={} request_id={} trace_id={} error_type={}",
                         work.task().id(),
                         work.task().requestId(),
                         work.task().traceId(),
-                        completionFailure);
+                        completionFailure.getClass().getSimpleName());
             }
         }
         return null;
-    }
-
-    /** 提取非空错误摘要用于任务表记录。 */
-    private String safeError(Exception exception) {
-        String message = exception.getMessage();
-        return message == null || message.isBlank() ? exception.getClass().getSimpleName() : message;
     }
 }

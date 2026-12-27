@@ -2,6 +2,7 @@ package com.contentaiops.platform.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -669,7 +670,15 @@ class PlatformFlowIT {
                 UUID.fromString(workspaceId),
                 UUID.fromString(fileId));
 
+        String metricsUrl = "/api/v1/workspaces/" + workspaceId + "/operations/metrics";
+        mockMvc.perform(get(metricsUrl).header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.queues[1].expired").value(1));
         processing.runBatch(100);
+        mockMvc.perform(get(metricsUrl).header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.queues[1].expired").value(0))
+                .andExpect(jsonPath("$.data.queues[1].failed").value(1));
 
         String taskStatus = jdbcTemplate.queryForObject(
                 "SELECT status FROM file_processing_task WHERE workspace_id = ? AND file_object_id = ?",
@@ -766,6 +775,202 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.data.lockVersion").value(2));
     }
 
+    /** 真实解析和下载同时覆盖危险公式、内嵌双引号、逗号和跨行文本。 */
+    @Test
+    void importErrorsEscapeEveryCellAndRespectRevocation() throws Exception {
+        String owner = registerAndLogin("csv-safe");
+        String workspace = createWorkspace(owner, "安全明细");
+        String producer = registerAndLogin("csv-writer");
+        var member = addMember(owner, workspace, producer, List.of("PRODUCER"));
+        String root = "/api/v1/workspaces/" + workspace;
+        String batch = createUploadBatchForTest(producer, root);
+        String csv = "external_key,title,type_code,file_key\n=1+1,\"@名称,\"\"引号\"\"\n第二行\",guide,+missing.txt\n";
+        String id = dataValue(
+                mockMvc.perform(multipart(root + "/import-jobs")
+                                .file(new MockMultipartFile(
+                                        "file", "errors.csv", "text/csv", csv.getBytes(StandardCharsets.UTF_8)))
+                                .param("batchId", batch)
+                                .header("satoken", producer))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        String path = root + "/import-jobs/" + id + "/errors.csv";
+        String text = mockMvc.perform(get(path).header("satoken", producer))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertThat(text).contains("\"'=1+1\"", "\"'@名称,\"\"引号\"\"\n第二行\"", "\"'+missing.txt\"");
+        updateMember(owner, workspace, member.path("userId").asText(), List.of("VIEWER"), "ACTIVE", 0)
+                .andExpect(status().isOk());
+        mockMvc.perform(get(path).header("satoken", producer)).andExpect(status().isForbidden());
+    }
+
+    /** 站内邀请必须由本人接受，过期、重发、撤销、跨空间和重复请求均不得产生额外成员。 */
+    @Test
+    void invitationsBindAccountAndExpireOrRotateAtomically() throws Exception {
+        String owner = registerAndLogin("invite-owner");
+        String target = registerAndLogin("invite-target");
+        String other = registerAndLogin("invite-other");
+        String workspace = createAdministrativeWorkspace(owner, "站内邀请");
+        String path = "/api/v1/workspaces/" + workspace + "/invitations";
+        String inbox = "/api/v1/workspaces/invitations";
+        String username = dataValue(
+                mockMvc.perform(get("/api/v1/auth/me").header("satoken", target))
+                        .andReturn(),
+                "username");
+        String body = objectMapper.writeValueAsString(
+                Map.of("username", username, "roles", List.of("CONSUMER", "VIEWER"), "audienceGroups", List.of("甲组")));
+        mockMvc.perform(post(path)
+                        .header("satoken", other)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post(path)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body.replace("VIEWER", "OWNER")))
+                .andExpect(status().isBadRequest());
+        String first = dataValue(
+                mockMvc.perform(post(path)
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        mockMvc.perform(post(path)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(inbox).header("satoken", other))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(get(inbox).header("satoken", target))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(first));
+        mockMvc.perform(get(path).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].username").value(username));
+        mockMvc.perform(post(path + "/" + first + "/accept").header("satoken", other))
+                .andExpect(status().isNotFound());
+        String secondSpace = createAdministrativeWorkspace(owner, "其他空间");
+        mockMvc.perform(post("/api/v1/workspaces/" + secondSpace + "/invitations/" + first + "/accept")
+                        .header("satoken", target))
+                .andExpect(status().isNotFound());
+        assertThat(countRows("membership", workspace)).isOne();
+        jdbcTemplate.update(
+                "UPDATE workspace_invitation SET issued_at=now()-interval '8 days',expires_at=now()-interval '1 day' WHERE id=?",
+                UUID.fromString(first));
+        mockMvc.perform(get(inbox).header("satoken", target))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(post(path + "/" + first + "/accept").header("satoken", target))
+                .andExpect(status().isConflict());
+        String second = dataValue(
+                mockMvc.perform(post(path + "/" + first + "/reissue").header("satoken", owner))
+                        .andExpect(status().isOk())
+                        .andReturn(),
+                "id");
+        assertThat(second).isNotEqualTo(first);
+        mockMvc.perform(post(path + "/" + first + "/accept").header("satoken", target))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(delete(path + "/" + second).header("satoken", owner)).andExpect(status().isNoContent());
+        mockMvc.perform(post(path + "/" + second + "/accept").header("satoken", target))
+                .andExpect(status().isNotFound());
+        String third = dataValue(
+                mockMvc.perform(post(path)
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        mockMvc.perform(post(path + "/" + third + "/accept").header("satoken", target))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.roles.length()").value(2))
+                .andExpect(jsonPath("$.data.audienceGroups[0]").value("甲组"));
+        mockMvc.perform(post(path + "/" + third + "/accept").header("satoken", target))
+                .andExpect(status().isNotFound());
+        assertThat(countRows("membership", workspace)).isEqualTo(2);
+        assertThat(countRows("workspace_invitation", workspace)).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id=? AND action='INVITATION_ACCEPT' AND outcome='SUCCESS'",
+                        Integer.class,
+                        UUID.fromString(workspace)))
+                .isOne();
+    }
+
+    /** 签发者撤权后不得继续授予管理员身份，直接添加同时清理待处理邀请。 */
+    @Test
+    void invitationRechecksIssuerAndDirectMembership() throws Exception {
+        String owner = registerAndLogin("issuer-owner");
+        String admin = registerAndLogin("issuer-admin");
+        String target = registerAndLogin("issuer-recipient");
+        String workspace = createAdministrativeWorkspace(owner, "邀请撤权");
+        String path = "/api/v1/workspaces/" + workspace + "/invitations";
+        String adminId = addMember(owner, workspace, admin, List.of("ADMIN"))
+                .path("userId")
+                .asText();
+        String username = dataValue(
+                mockMvc.perform(get("/api/v1/auth/me").header("satoken", target))
+                        .andReturn(),
+                "username");
+        String body = objectMapper.writeValueAsString(Map.of("username", username, "roles", List.of("ADMIN")));
+        String id = dataValue(
+                mockMvc.perform(post(path)
+                                .header("satoken", admin)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        updateMember(owner, workspace, adminId, List.of("VIEWER"), "ACTIVE", 0).andExpect(status().isOk());
+        mockMvc.perform(post(path + "/" + id + "/accept").header("satoken", target))
+                .andExpect(status().isConflict());
+        addMember(owner, workspace, target, List.of("CONSUMER"));
+        mockMvc.perform(post(path + "/" + id + "/accept").header("satoken", target))
+                .andExpect(status().isNotFound());
+        assertThat(currentMembership(target, workspace).path("roles").toString())
+                .isEqualTo("[\"CONSUMER\"]");
+        assertThat(countRows("workspace_invitation", workspace)).isZero();
+    }
+
+    /** 明细覆盖摘要上限以外的行，权限组合、跨空间与撤权必须在每次下载时重新检查。 */
+    @Test
+    void detailExportIsScopedAndNeverCappedAtPreviewSize() throws Exception {
+        String owner = registerAndLogin("detail-owner");
+        String viewer = registerAndLogin("detail-reader");
+        String workspace = createWorkspace(owner, "明细");
+        String url = "/api/v1/workspaces/" + workspace + "/exports/business/details";
+        String other = createWorkspace(owner, "隔离");
+        createAsset(owner, other, "不可泄漏的外部标题");
+        jdbcTemplate.update(
+                "INSERT INTO asset(workspace_id,title) SELECT ?, '明细条目'||n FROM generate_series(1,1001) n",
+                UUID.fromString(workspace));
+        mockMvc.perform(get(url).header("satoken", viewer)).andExpect(status().isForbidden());
+        var member = addMember(owner, workspace, viewer, List.of("VIEWER"));
+        var result = mockMvc.perform(get(url).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.assets.length()").value(1001))
+                .andExpect(jsonPath("$.members.length()").value(2))
+                .andExpect(jsonPath("$.auditEvents").isArray())
+                .andExpect(jsonPath("$.workOrders").isArray())
+                .andExpect(jsonPath("$.contentFiles").isArray())
+                .andReturn();
+        assertThat(result.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .doesNotContain("不可泄漏的外部标题", "password_hash", "object_key", "request_key");
+        mockMvc.perform(get(url).header("satoken", viewer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.members").doesNotExist())
+                .andExpect(jsonPath("$.auditEvents").doesNotExist())
+                .andExpect(jsonPath("$.assets.length()").value(1001));
+        updateMember(owner, workspace, member.path("userId").asText(), List.of("PRODUCER"), "ACTIVE", 0)
+                .andExpect(status().isOk());
+        mockMvc.perform(get(url).header("satoken", viewer)).andExpect(status().isForbidden());
+    }
+
     /** 同空间重复候选和管理员叠加制作角色的导出不得泄露其他人的对象。 */
     @Test
     void duplicateHintsAndExportRespectTheSameObjectScope() throws Exception {
@@ -792,6 +997,12 @@ class PlatformFlowIT {
                         .header("satoken", producer))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.duplicateAssets").isEmpty());
+        mockMvc.perform(get(root + "/exports/business/details").header("satoken", producer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assets").isEmpty())
+                .andExpect(jsonPath("$.assetVersions").isEmpty())
+                .andExpect(jsonPath("$.contentFiles").isEmpty())
+                .andExpect(jsonPath("$.members.length()").value(2));
         mockMvc.perform(get(root + "/exports/business").header("satoken", producer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.counts.assets").value(0))
@@ -1048,6 +1259,11 @@ class PlatformFlowIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("FAILED"))
                 .andExpect(jsonPath("$.data.failureCode").value("WORKSPACE_QUOTA_EXCEEDED"));
+        mockMvc.perform(get(root + "/operations/metrics").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quotaBytes").value(10))
+                .andExpect(jsonPath("$.data.usedBytes").value(6))
+                .andExpect(jsonPath("$.data.activity.uploadFailed").value(2));
         assertThat(jdbcTemplate.queryForObject(
                         "SELECT count(*) FROM file_object WHERE workspace_id=?",
                         Long.class,
@@ -2379,6 +2595,59 @@ class PlatformFlowIT {
                 .isEqualTo(1);
     }
 
+    /** 当前审计权限与空间隔离优先于按标识筛选，统计只包含本空间并且不产生成功审计噪声。 */
+    @Test
+    void metricsRespectScopeAndExposeOnlyOperationalMetadata() throws Exception {
+        var owner = registerAndLogin("metrics-owner");
+        var viewer = registerAndLogin("metrics-viewer");
+        var ws = createWorkspace(owner, "观测空间");
+        var other = createWorkspace(viewer, "另一空间");
+        addMember(owner, ws, viewer, List.of("VIEWER"));
+        var url = "/api/v1/workspaces/" + ws + "/operations/metrics";
+        mockMvc.perform(get(url)).andExpect(status().isUnauthorized());
+        mockMvc.perform(get(url).header("satoken", viewer)).andExpect(status().isForbidden());
+        mockMvc.perform(get(url).header("satoken", owner).param("correlation", "%"))
+                .andExpect(status().isBadRequest());
+        var wsId = UUID.fromString(ws);
+        jdbcTemplate.update(
+                """
+            INSERT INTO outbox_event(id,workspace_id,aggregate_type,aggregate_id,event_type,payload,status,attempts,
+              available_at,created_at,request_id,trace_id,last_error)
+            SELECT gen_random_uuid(),?, 'Unsupported',gen_random_uuid(),'UNKNOWN','{"private":"private-payload"}'::jsonb,
+            'FAILED',3,now(),now(),'local-request','shared-trace','private-error' FROM generate_series(1,21)
+            """,
+                wsId);
+        jdbcTemplate.update(
+                """
+            INSERT INTO outbox_event(id,workspace_id,aggregate_type,aggregate_id,event_type,payload,status,attempts,
+              available_at,created_at,request_id,trace_id)
+            VALUES (gen_random_uuid(),?,'Unsupported',gen_random_uuid(),'UNKNOWN','{}'::jsonb,
+              'FAILED',1,now(),now(),'foreign-request','shared-trace')
+            """,
+                UUID.fromString(other));
+        var response = mockMvc.perform(get(url).header("satoken", owner).param("correlation", "shared-trace"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.tasks.length()").value(20))
+                .andExpect(jsonPath("$.data.truncated").value(true))
+                .andExpect(jsonPath("$.data.queues[0].failed").value(21))
+                .andExpect(jsonPath("$.data.queues[0].retries").value(42))
+                .andExpect(jsonPath("$.data.queues[1].completed").value(0))
+                .andExpect(jsonPath("$.data.activity.auditDenied").value(1))
+                .andExpect(jsonPath("$.data.usedBytes").value(0))
+                .andReturn();
+        assertThat(response.getResponse().getContentAsString())
+                .doesNotContain("private-error", "private-payload", "foreign-request", "lastError", "objectKey");
+        mockMvc.perform(get(url).header("satoken", owner).param("correlation", "foreign-request"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.tasks.length()").value(0))
+                .andExpect(jsonPath("$.data.activity.auditSuccess")
+                        .value(dataNode(response)
+                                .path("activity")
+                                .path("auditSuccess")
+                                .asInt()));
+    }
+
     /** 文件请求、Outbox、任务与系统审计跨线程保持同一显式追踪，不读取工作线程中的旧 HTTP 上下文。 */
     @Test
     void uploadTraceFlowsThroughOutboxTaskAndAudit() throws Exception {
@@ -2406,6 +2675,15 @@ class PlatformFlowIT {
                 UUID.fromString(id));
         assertThat(event).containsEntry("request_id", "upload-origin").containsEntry("trace_id", "trace-origin");
         processing.runBatch(100);
+        mockMvc.perform(get(root + "/operations/metrics")
+                        .header("satoken", owner)
+                        .param("correlation", "upload-origin"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.tasks.length()").value(2))
+                .andExpect(jsonPath("$.data.tasks[0].traceId").value("trace-origin"))
+                .andExpect(jsonPath("$.data.queues[0].completed").value(1))
+                .andExpect(jsonPath("$.data.queues[1].completed").value(1))
+                .andExpect(jsonPath("$.data.usedBytes").value("traceable original bytes".length()));
         var task = jdbcTemplate.queryForMap(
                 "SELECT request_id,trace_id,status FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
                 UUID.fromString(ws),
@@ -2445,6 +2723,14 @@ class PlatformFlowIT {
                 UUID.fromString(ws),
                 UUID.fromString(id));
         processing.runBatch(100);
+        mockMvc.perform(get(root + "/operations/metrics")
+                        .header("satoken", owner)
+                        .param("correlation", "retry-trace"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.queues[1].retrying").value(1))
+                .andExpect(jsonPath("$.data.queues[1].retries").value(1))
+                .andExpect(jsonPath("$.data.tasks[0].attempts").value(2))
+                .andExpect(jsonPath("$.data.tasks[0].availableAt").exists());
         assertThat(jdbcTemplate.queryForObject(
                         "SELECT count(*) FROM audit_event WHERE workspace_id=? AND object_id=? AND action='FILE_SECURITY_SCAN_FAILED' AND trace_id='retry-trace'",
                         Integer.class,
@@ -3738,6 +4024,25 @@ class PlatformFlowIT {
                 .readTree(previewResult.getResponse().getContentAsString(StandardCharsets.UTF_8))
                 .path("data");
         String importJobId = previewData.path("id").asText();
+        String errorsPath = "/api/v1/workspaces/" + workspaceId + "/import-jobs/" + importJobId + "/errors.csv";
+        String errorCsv = mockMvc.perform(get(errorsPath).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().contentTypeCompatibleWith("text/csv"))
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertThat(errorCsv)
+                .startsWith("\uFEFF原始行号")
+                .contains("\"7\",\"IMP-404\"", "FILE_NOT_FOUND", "IMP-PENDING", "PENDING_EVIDENCE")
+                .doesNotContain("IMP-CREATE", "IMP-LINK", "IMP-SKIP");
+        assertThat(errorCsv.lines().count()).isEqualTo(3);
+        String restricted = registerAndLogin("errors-producer");
+        addMember(owner, workspaceId, restricted, List.of("PRODUCER"));
+        mockMvc.perform(get(errorsPath).header("satoken", restricted)).andExpect(status().isNotFound());
+        mockMvc.perform(get(errorsPath.replace(workspaceId, createWorkspace(owner, "另一导入空间")))
+                        .header("satoken", owner))
+                .andExpect(status().isNotFound());
         JsonNode previewRows = previewData.path("rows");
         assertThat(importRow(previewRows, 2).path("suggestedResult").asText()).isEqualTo("CREATE_ASSET");
         assertThat(importRow(previewRows, 2).path("fileMatched").asBoolean()).isTrue();
@@ -3790,6 +4095,15 @@ class PlatformFlowIT {
         assertThat(importRow(confirmedRows, 7).path("resultStatus").asText()).isEqualTo("FAILED");
         assertThat(importRow(confirmedRows, 7).path("resultCode").asText()).isEqualTo("FILE_NOT_FOUND");
 
+        String completedCsv = mockMvc.perform(get(errorsPath).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertThat(completedCsv)
+                .contains(importRow(confirmedRows, 5).path("resultAssetId").asText(), "FILE_NOT_FOUND")
+                .doesNotContain("IMP-SKIP", "IMP-CREATE");
+        assertThat(completedCsv.lines().count()).isEqualTo(3);
         assertThat(uploadJobStatus(workspaceId, manualJobId)).isEqualTo("IMPORTED");
         assertThat(uploadJobStatus(workspaceId, duplicateJobId)).isEqualTo("IMPORTED");
         assertThat(uploadJobStatus(workspaceId, newJobId)).isEqualTo("IMPORTED");

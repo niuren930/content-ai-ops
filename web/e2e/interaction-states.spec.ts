@@ -41,6 +41,19 @@ test('浏览器验证键盘导航、离线输入保留、策略冲突恢复和�
       await context.close()
     }
 
+    await test.step('管理员邀请并重发，已有账号通过概览确认加入', async () => {
+      await page.getByLabel('受邀用户名').fill(sessions.accounts.consumer.username)
+      await page.getByLabel('邀请受众组').fill('consultants')
+      await act(page, 'POST', `/api/v1/workspaces/${first.id}/invitations`, () => page.getByRole('button', { name: '发送邀请' }).click(), 201)
+      await act(page, 'POST', /\/invitations\/[^/]+\/reissue$/, () => page.getByRole('button', { name: '重发邀请' }).click())
+      const recipient = await sessions.page('consumer')
+      await expect(recipient.locator('.invitations')).toContainText('consultants')
+      await act(recipient, 'POST', /\/invitations\/[^/]+\/accept$/, () => recipient.getByRole('button', { name: '接受邀请' }).click())
+      await expect(recipient.locator('.topbar h2')).toHaveText(first.name)
+      await expect(recipient.getByRole('button', { name: '接受邀请' })).toHaveCount(0)
+      await expect(recipient.getByRole('navigation')).not.toContainText('成员与权限')
+    })
+
     const second = await createWorkspace(page, '交互状态空间 B')
     await page.getByLabel('工作空间名称').fill('只属于空间 B 的未提交输入')
     await page.getByRole('combobox', { name: '当前工作空间', exact: true }).selectOption(first.id)

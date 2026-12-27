@@ -6,6 +6,8 @@ import type {
   LoginResponse,
   Member,
   MemberUpdate,
+  MemberInvitation,
+  WorkspaceMetrics,
   WorkspaceRole,
   AssetVersion,
   VersionContent,
@@ -166,6 +168,50 @@ export interface ReceiptPayload {
 export class PlatformApi {
   /** 注入底层 HTTP 客户端。 */
   constructor(private readonly client: ApiClient) {}
+
+  /** 仅请求当前空间的审计级指标，按标识精确筛选任务。 */
+  workspaceMetrics(workspaceId: string, correlation: string) {
+    const query = correlation ? `?correlation=${encodeURIComponent(correlation)}` : ''
+    return this.client.request<WorkspaceMetrics>(`/workspaces/${workspaceId}/operations/metrics${query}`)
+  }
+
+  /** 管理员查本空间邀请，未指定空间时只查本人收件箱。 */
+  invitations(workspaceId: string | undefined, page: number) {
+    const base = workspaceId ? `/workspaces/${workspaceId}` : '/workspaces'
+    return this.client.request<PageResult<MemberInvitation>>(`${base}/invitations?page=${page}&size=20`)
+  }
+
+  /** 冻结用户名、角色组合和受众组，不直接授予权限。 */
+  invite(workspaceId: string, username: string, roles: WorkspaceRole[], audienceGroups: string[]) {
+    return this.client.request<MemberInvitation>(`/workspaces/${workspaceId}/invitations`, {
+      method: 'POST', body: JSON.stringify({ username, roles, audienceGroups }),
+    })
+  }
+
+  /** 重发时沿用原邀请范围，旧标识立即失效。 */
+  reissueInvitation(item: MemberInvitation) {
+    return this.client.request<MemberInvitation>(`/workspaces/${item.workspaceId}/invitations/${item.id}/reissue`, { method: 'POST' })
+  }
+
+  /** 撤销当前签发，不自动重试。 */
+  revokeInvitation(item: MemberInvitation) {
+    return this.client.request<void>(`/workspaces/${item.workspaceId}/invitations/${item.id}`, { method: 'DELETE' })
+  }
+
+  /** 受邀人不能在接受时改写授权参数。 */
+  acceptInvitation(item: MemberInvitation) {
+    return this.client.request<Member>(`/workspaces/${item.workspaceId}/invitations/${item.id}/accept`, { method: 'POST' })
+  }
+
+  /** 每次下载由服务端重验导出权与对象可见范围。 */
+  downloadBusinessDetails(workspaceId: string) {
+    return this.client.download(`/workspaces/${workspaceId}/exports/business/details`)
+  }
+
+  /** 获取当前导入任务的失败和待补证据行。 */
+  downloadImportErrors(workspaceId: string, jobId: string) {
+    return this.client.download(`/workspaces/${workspaceId}/import-jobs/${jobId}/errors.csv`)
+  }
 
   /** 注册新用户。 */
   register(payload: RegisterPayload) {

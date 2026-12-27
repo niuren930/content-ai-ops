@@ -201,6 +201,16 @@ class Scenario:
         self.check(failed["status"] == "FAILED" and failed["failureCode"] == "EMPTY_FILE", "空文件必须保留逐项失败原因")
         recovered = self.upload("retry-file.txt", "修正后的合成文件".encode(), batch=retry_batch, retry_of=failed["id"])
         self.check(recovered["retryOfJobId"] == failed["id"], "单项重试必须关联原失败身份")
+        # 按真实的重试传输请求追踪后台任务，上传重试和扫描自动重试分开统计。
+        content_path = root + "/upload-jobs/" + recovered["id"] + "/content"
+        trace = next(r["traceId"] for r in reversed(self.report["requests"]) if r["path"] == content_path)
+        metrics = self.request("GET", root + "/operations/metrics?correlation=" + trace, "a_admin")
+        self.check(metrics["activity"]["uploadFailed"] >= 1 and metrics["activity"]["uploadRetries"] == 1,
+                   "失败上传及其重试各自保留")
+        self.check({(t["kind"], t["status"], t["traceId"]) for t in metrics["tasks"]}
+                   == {("OUTBOX", "PUBLISHED", trace), ("SCAN", "COMPLETED", trace)}, "重试传输链路应包含已中继和已扫描任务")
+        self.check(0 < metrics["usedBytes"] < metrics["quotaBytes"], "空间已用容量与有效配额可核对")
+        self.request("GET", root + "/operations/metrics", "a_operator", expected=403)
         self.check(self.request("GET", root + "/upload-jobs/" + failed["id"], "a_operator")["status"] == "FAILED", "重试不能覆盖原失败历史")
         guide_bytes = "合成复习指南第一版".encode()
         first_job = self.upload("guide-v1.txt", guide_bytes)
@@ -320,7 +330,14 @@ class Scenario:
         exported = self.request("GET", root + "/exports/business", "a_operator")
         self.check(exported["counts"]["releases"] == 1 and exported["counts"]["feedbacks"] == 1, "业务导出应包含当前空间的一份清单和一份反馈")
         self.check(b_asset not in json.dumps(exported), "A 导出不得包含 B 对象")
+        details = self.request("GET", root + "/exports/business/details", "a_operator")
+        self.check(len(details["releaseItems"]) == 3 and len(details["workOrders"]) == 1 and len(details["feedbacks"]) == 1, "明细包含三项清单、一张制作单和一份反馈")
+        self.check("members" not in details and "auditEvents" not in details and b_asset not in json.dumps(details), "运营明细不得含成员、审计及其他空间资产")
         self.begin("归档与成员停用恢复真值")
+        # 已有账号仅收到邀请，不应获得另一空间的授权。恢复后须核对相同的签发标识。
+        invitation = self.request("POST", root + "/invitations", "a_admin",
+                                  {"username": self.accounts["b_consumer"]["username"], "roles": ["VIEWER"]}, 201)
+        self.request("GET", root + "/assets", "b_consumer", expected=403)
         archive_job = self.upload("archive.txt", "归档后仍需备份的合成字节".encode())
         self.asset_from_job(archive_job, "业务归档样例")
         file_view = self.request("GET", root + "/files/" + archive_job["fileId"] + "/lifecycle", "a_operator")
@@ -332,6 +349,7 @@ class Scenario:
         self.request("PUT", root + "/members/" + operator["userId"], "a_admin", {"roles": ["OPERATOR"], "status": "ACTIVE", "deniedPermissions": ["EXPORT_DATA"], "lockVersion": operator["lockVersion"]})
         self.request("GET", root + "/exports/business", "a_operator", expected=403)
         self.fixtures = {"asset": first_asset, "guideVersion": v2["id"], "guideFile": revised["fileId"], "guideSha256": revised["sha256"], "orderPath": order_path, "download": download, "releasePath": release_path, "feedbackPath": feedback_path, "archivedFile": archive_job["fileId"], "otherAsset": b_asset}
+        self.fixtures["invitationId"] = invitation["id"]
         return self.fixtures
 
     def after_restore(self, base_url):
@@ -345,6 +363,10 @@ class Scenario:
         self.request("GET", root + "/assets", "a_admin", expected=403)
         self.request("GET", root + "/assets", "a_producer", expected=403)
         self.request("GET", root + "/exports/business", "a_operator", expected=403)
+        self.request("GET", root + "/exports/business/details", "a_operator", expected=403)
+        inbox = self.request("GET", "/workspaces/invitations", "b_consumer")
+        self.check([item["id"] for item in inbox["items"]] == [self.fixtures["invitationId"]], "恢复后待接受邀请保留原签发标识")
+        self.request("GET", root + "/assets", "b_consumer", expected=403)
         for role in ROLES:
             self.request("GET", self.ws["b"] + "/assets", "a_" + role, expected=403)
         guide = self.request("GET", root + "/assets/" + self.fixtures["asset"], "a_operator")
@@ -359,3 +381,6 @@ class Scenario:
         self.check(self.request("GET", root + "/files/" + self.fixtures["archivedFile"] + "/lifecycle", "a_operator")["lifecycleStatus"] == "ARCHIVED", "恢复后归档状态保留")
         audits = self.request("GET", root + "/audit?size=100", "a_admin")
         self.check(bool(audits["items"]), "恢复后审计可以按当前管理权限查询")
+        metrics = self.request("GET", root + "/operations/metrics", "a_admin")
+        self.check(metrics["activity"]["uploadRetries"] == 1 and metrics["activity"]["auditDenied"] > 0,
+                   "恢复后上传重试和拒绝审计指标应保留")

@@ -5,6 +5,7 @@ import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.audit.AuditEvent;
 import com.contentaiops.platform.domain.audit.AuditOutcome;
 import com.contentaiops.platform.infrastructure.mapper.AuditEventMapper;
+import com.contentaiops.platform.infrastructure.monitoring.OperationalMetrics;
 import com.contentaiops.platform.infrastructure.persistence.entity.AuditEventEntity;
 import java.util.List;
 import java.util.UUID;
@@ -13,10 +14,14 @@ import org.springframework.stereotype.Repository;
 /** 审计事件持久化适配器。 */
 @Repository
 public class AuditEventRepositoryImpl implements AuditEventRepository {
+    /** 跟随当前事务提交的低基数观测。 */
+    private final OperationalMetrics metrics;
+
     private final AuditEventMapper mapper;
 
     /** 创建审计事件持久化适配器并注入 Mapper。 */
-    public AuditEventRepositoryImpl(AuditEventMapper mapper) {
+    public AuditEventRepositoryImpl(AuditEventMapper mapper, OperationalMetrics metrics) {
+        this.metrics = metrics;
         this.mapper = mapper;
     }
 
@@ -36,6 +41,7 @@ public class AuditEventRepositoryImpl implements AuditEventRepository {
         entity.setTraceId(event.traceId());
         entity.setCreatedAt(event.createdAt());
         mapper.insert(entity);
+        metrics.audit(event.outcome());
     }
 
     /** 按工作空间和分页窗口查询最近审计事件。 */

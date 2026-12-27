@@ -259,7 +259,7 @@ public class WorkspaceApplicationService {
     }
 
     /** 将角色字符串集合解析为合法角色枚举集合，空集合或非法角色返回 400。 */
-    private Set<WorkspaceRole> parseRoles(Set<String> roles) {
+    static Set<WorkspaceRole> parseRoles(Set<String> roles) {
         if (roles == null || roles.isEmpty()) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE);
         }

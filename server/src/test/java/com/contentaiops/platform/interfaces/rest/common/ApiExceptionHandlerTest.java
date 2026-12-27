@@ -11,7 +11,32 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.util.unit.DataSize;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
+@org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
 class ApiExceptionHandlerTest {
+    /** 数据库、未知异常和请求原始路径都可能包含凭证，日志只保留关联标识和错误分类。 */
+    @Test
+    void logsAreCorrelatedWithoutExceptionPayload(org.springframework.boot.test.system.CapturedOutput output) {
+        RequestContext.set("safe-request", "safe-trace");
+        var request = new MockHttpServletRequest("GET", "/private-path-marker");
+        handler.handleUnexpected(new RuntimeException("private-credential-marker"), request);
+        handler.handleDataConflict(
+                new org.springframework.dao.DataIntegrityViolationException("private-sql-marker"), request);
+        handler.handleStorageFailure(
+                new ApplicationExceptions.StorageFailure("存储异常", new RuntimeException("private-store-marker")),
+                request);
+        org.assertj.core.api.Assertions.assertThat(output.getAll())
+                .contains(
+                        "request_id=safe-request trace_id=safe-trace",
+                        "event=storage",
+                        "event=integrity",
+                        "event=unexpected")
+                .doesNotContain(
+                        "private-credential-marker",
+                        "private-sql-marker",
+                        "private-path-marker",
+                        "private-store-marker");
+    }
+
     private final ApiExceptionHandler handler = new ApiExceptionHandler(DataSize.ofMegabytes(25));
 
     @AfterEach

@@ -4,6 +4,7 @@ import com.contentaiops.platform.application.port.out.processing.OutboxEventRepo
 import com.contentaiops.platform.domain.processing.OutboxEvent;
 import com.contentaiops.platform.domain.processing.OutboxStatus;
 import com.contentaiops.platform.infrastructure.mapper.OutboxEventMapper;
+import com.contentaiops.platform.infrastructure.monitoring.OperationalMetrics;
 import com.contentaiops.platform.infrastructure.persistence.entity.OutboxEventEntity;
 import java.time.OffsetDateTime;
 import java.util.Optional;
@@ -12,10 +13,14 @@ import org.springframework.stereotype.Repository;
 /** 事务性 Outbox 事件持久化适配器。 */
 @Repository
 public class OutboxEventRepositoryImpl implements OutboxEventRepository {
+    /** 跟随当前事务提交的低基数观测。 */
+    private final OperationalMetrics metrics;
+
     private final OutboxEventMapper mapper;
 
     /** 创建 Outbox 仓储并注入 Mapper。 */
-    public OutboxEventRepositoryImpl(OutboxEventMapper mapper) {
+    public OutboxEventRepositoryImpl(OutboxEventMapper mapper, OperationalMetrics metrics) {
+        this.metrics = metrics;
         this.mapper = mapper;
     }
 
@@ -44,25 +49,31 @@ public class OutboxEventRepositoryImpl implements OutboxEventRepository {
     public Optional<OutboxEvent> claimNext(
             String workerId, OffsetDateTime now, OffsetDateTime staleBefore, int maxAttempts) {
         return Optional.ofNullable(mapper.claimNext(workerId, now, staleBefore, maxAttempts))
-                .map(this::toDomain);
+                .map(this::toDomain)
+                .map(event -> {
+                    metrics.outbox(event, "STARTED");
+                    return event;
+                });
     }
 
     /** 标记事件成功中继。 */
     @Override
     public boolean markPublished(OutboxEvent event, OffsetDateTime now) {
-        return mapper.markPublished(event, now) == 1;
+        if (mapper.markPublished(event, now) != 1) return false;
+        metrics.outbox(event, "PUBLISHED");
+        return true;
     }
 
     /** 释放事件等待重试。 */
     @Override
     public void markRetry(OutboxEvent event, OffsetDateTime availableAt, String lastError) {
-        mapper.markRetry(event, availableAt, truncateError(lastError));
+        if (mapper.markRetry(event, availableAt, truncateError(lastError)) == 1) metrics.outbox(event, "RETRY");
     }
 
     /** 标记事件永久失败。 */
     @Override
     public void markFailed(OutboxEvent event, String lastError) {
-        mapper.markFailed(event, truncateError(lastError));
+        if (mapper.markFailed(event, truncateError(lastError)) == 1) metrics.outbox(event, "FAILED");
     }
 
     /** 将实体还原为领域事件。 */

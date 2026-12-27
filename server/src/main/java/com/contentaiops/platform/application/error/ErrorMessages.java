@@ -243,12 +243,6 @@ public final class ErrorMessages {
     /** 角色权限不足提示。 */
     public static final String ROLE_FORBIDDEN = "当前角色无权执行此操作";
 
-    /** 数据完整性冲突日志模板。 */
-    public static final String LOG_DATA_INTEGRITY_CONFLICT = "数据完整性冲突：{}";
-
-    /** 未处理异常日志模板。 */
-    public static final String LOG_UNHANDLED_EXCEPTION = "未处理的系统异常 requestId={} path={}";
-
     /** 生成单文件大小超限提示。 */
     public static String fileTooLarge(long maxBytes) {
         long mebibyte = 1024L * 1024L;

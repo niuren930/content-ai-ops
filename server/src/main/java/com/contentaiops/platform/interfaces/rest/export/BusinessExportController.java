@@ -24,6 +24,18 @@ public class BusinessExportController {
         this.user = user;
     }
 
+    /** 下载业务明细，仅在应用层完成权限校验后设置附件头。 */
+    @GetMapping("/business/details")
+    public void details(@PathVariable UUID workspaceId, jakarta.servlet.http.HttpServletResponse response)
+            throws java.io.IOException {
+        exports.details(workspaceId, user.requireId(), RequestMetadataFactory.current(), () -> {
+            response.setContentType("application/json");
+            response.setHeader("Content-Disposition", "attachment; filename=business-" + workspaceId + ".json");
+            response.setHeader("Cache-Control", "no-store");
+            return response.getOutputStream();
+        });
+    }
+
     /** 获取按当前权限裁剪的基础业务导出摘要。 */
     @GetMapping("/business")
     public ApiResponse<ExportResponse> business(@PathVariable UUID workspaceId) {

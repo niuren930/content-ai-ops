@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import type { UploadJob } from '../src/types/api'
+import type { UploadJob, WorkspaceMetrics } from '../src/types/api'
 import { Sessions, act, createWorkspace, navigate, roles, row } from './support'
 
 /** 真实浏览器只在越权探针中读取已登录会话，绝不注入令牌或伪造接口响应。 */
@@ -75,6 +75,7 @@ test('浏览器验证双空间六角色隔离、同文去重边界、显式拒�
     await denied(operatorA, rootA + `/assets/${importedB.resultAssetId}`, 404, '只属于空间 B 的私有标题')
     await denied(operatorA, rootA + `/files/${importedB.fileId}/lifecycle`, 404, importedB.fileId!)
     await denied(operatorA, rootB + '/exports/business', 403, workspaceB.id)
+    await denied(operatorA, rootB + '/exports/business/details', 403, workspaceB.id)
     await navigate(operatorA, '内容资产')
     await expect(operatorA.getByRole('table').first()).not.toContainText('只属于空间 B 的私有标题')
 
@@ -84,6 +85,7 @@ test('浏览器验证双空间六角色隔离、同文去重边界、显式拒�
     await row(page, first.accounts.operator.displayName).getByRole('button', { name: '配置角色与状态', exact: true }).click()
     await page.getByLabel('明确禁止的操作权限').fill('EXPORT_DATA')
     await act(page, 'PUT', /\/members\/[^/]+$/, () => page.getByRole('button', { name: '保存配置', exact: true }).click())
+    await act(operatorA, 'GET', rootA + '/exports/business/details', () => operatorA.getByRole('button', { name: '下载业务明细 JSON' }).click(), 403)
     await act(operatorA, 'GET', rootA + '/exports/business', () => operatorA.getByRole('button', { name: '生成导出摘要' }).click(), 403)
     await expect(operatorA.getByRole('alert')).toBeVisible()
     await navigate(operatorA, '概览')
@@ -96,6 +98,18 @@ test('浏览器验证双空间六角色隔离、同文去重边界、显式拒�
     await denied(operatorA, rootA + '/assets', 403, importedA.resultAssetId!)
     await navigate(page, '审计记录')
     await expect(page.getByRole('table')).toContainText('MEMBERSHIP_UPDATE')
+    // 真实上传的链路可以查到同一空间的中继与扫描，内容角色没有观测权限。
+    await denied(operatorB, rootB + '/operations/metrics', 403, workspaceB.id)
+    const metricsPath = rootA + '/operations/metrics'
+    const metrics = await act<WorkspaceMetrics>(page, 'GET', metricsPath, () => page.getByRole('button', { name: '查看监控' }).click())
+    expect(metrics.usedBytes).toBe(importedA.sizeBytes)
+    const trace = metrics.tasks.find(task => task.kind === 'SCAN')?.traceId
+    expect(trace).toBeTruthy()
+    await page.getByLabel('请求或链路 ID').fill(trace!)
+    const selected = await act<WorkspaceMetrics>(page, 'GET', metricsPath, () => page.getByRole('button', { name: '查询任务' }).click())
+    expect(selected.tasks.map(task => task.kind).sort()).toEqual(['OUTBOX', 'SCAN'])
+    await expect(page.getByRole('region', { name: '后台任务明细' })).toContainText(trace!)
+    await expect(page.getByRole('region', { name: '任务与容量监控' })).not.toContainText('只属于空间 B 的私有标题')
   } finally {
     try { await first.finish() } finally {
       try { await second.finish() } finally { await context.close() }

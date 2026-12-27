@@ -823,3 +823,38 @@ describe('CSV preview identity and stale responses', () => {
     wrapper.unmount()
   })
 })
+
+describe('导入错误明细下载', () => {
+  it('历史记录按需读取，下载失败只重试读取，不确认或重传文件', async () => {
+    const client = api({
+      listImportJobs: vi.fn(async () => page([importDetail('CONFIRMED')])),
+      downloadImportErrors: vi.fn().mockRejectedValue(new Error('任务已不可见')),
+    })
+    const wrapper = mountPanel(client, ['FILE_WRITE'])
+    await flushPromises()
+    expect(client.listImportJobs).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(button => button.text() === '查看导入历史')!.trigger('click')
+    await flushPromises()
+    await wrapper.get('[aria-label="导入历史"] tbody button').trigger('click')
+    await flushPromises()
+    expect(client.downloadImportErrors).toHaveBeenCalledWith('workspace-1', 'import-1')
+    expect(wrapper.text()).toContain('任务已不可见')
+    expect(client.createImportJob).not.toHaveBeenCalled()
+    expect(client.confirmImportJob).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('撤权后重新授权也不展示旧的导入历史响应', async () => {
+    let finish!: (result: ReturnType<typeof page<ImportJobDetail>>) => void
+    const client = api({ listImportJobs: vi.fn(() => new Promise(resolve => { finish = resolve })) })
+    const wrapper = mountPanel(client, ['FILE_WRITE'])
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '查看导入历史')!.trigger('click')
+    await wrapper.setProps({ permissions: [] })
+    await wrapper.setProps({ permissions: ['FILE_WRITE'] })
+    finish(page([importDetail('CONFIRMED')]))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('import.csv')
+    wrapper.unmount()
+  })
+})

@@ -144,8 +144,10 @@ public interface ProcessingTaskMapper extends BaseMapper<ProcessingTaskEntity> {
     ProcessingTaskEntity claimNext(@Param("now") OffsetDateTime now, @Param("leaseBefore") OffsetDateTime leaseBefore);
 
     /** 标记任务完成。 */
-    @Update(
-            """
+    @Select(
+            affectData = true,
+            value =
+                    """
             UPDATE file_processing_task
             SET status = 'COMPLETED',
                 finished_at = #{now},
@@ -153,12 +155,15 @@ public interface ProcessingTaskMapper extends BaseMapper<ProcessingTaskEntity> {
                 last_error = NULL
             WHERE id = #{taskId}
               AND status = 'PROCESSING'
+            RETURNING id,attempts,request_id,trace_id
             """)
-    int markCompleted(@Param("taskId") UUID taskId, @Param("now") OffsetDateTime now);
+    ProcessingTaskEntity markCompleted(@Param("taskId") UUID taskId, @Param("now") OffsetDateTime now);
 
     /** 标记任务等待下一次重试。 */
-    @Update(
-            """
+    @Select(
+            affectData = true,
+            value =
+                    """
             UPDATE file_processing_task
             SET status = 'PENDING',
                 available_at = #{availableAt},
@@ -168,15 +173,18 @@ public interface ProcessingTaskMapper extends BaseMapper<ProcessingTaskEntity> {
                 last_error = #{lastError}
             WHERE id = #{taskId}
               AND status = 'PROCESSING'
+            RETURNING id,attempts,request_id,trace_id
             """)
-    int markRetry(
+    ProcessingTaskEntity markRetry(
             @Param("taskId") UUID taskId,
             @Param("availableAt") OffsetDateTime availableAt,
             @Param("lastError") String lastError);
 
     /** 标记任务永久失败。 */
-    @Update(
-            """
+    @Select(
+            affectData = true,
+            value =
+                    """
             UPDATE file_processing_task
             SET status = 'FAILED',
                 finished_at = #{now},
@@ -184,7 +192,8 @@ public interface ProcessingTaskMapper extends BaseMapper<ProcessingTaskEntity> {
                 last_error = #{lastError}
             WHERE id = #{taskId}
               AND status = 'PROCESSING'
+            RETURNING id,attempts,request_id,trace_id
             """)
-    int markFailed(
+    ProcessingTaskEntity markFailed(
             @Param("taskId") UUID taskId, @Param("now") OffsetDateTime now, @Param("lastError") String lastError);
 }

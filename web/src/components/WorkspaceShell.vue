@@ -4,7 +4,9 @@ import RequestFeedback from './RequestFeedback.vue'
 import type { Asset, AssetFile, AuditEvent, Member, MemberAudienceUpdate, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
 import AuditPanel from './AuditPanel.vue'
+import OperationsPanel from './OperationsPanel.vue'
 import UploadPolicyPanel from './UploadPolicyPanel.vue'
+import InvitationPanel from './InvitationPanel.vue'
 import MembersPanel from './MembersPanel.vue'
 import OverviewPanel from './OverviewPanel.vue'
 import type { PlatformApi } from '../api/platform'
@@ -176,14 +178,16 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         <h1>工作空间数据加载失败</h1>
         <p>请重新读取工作空间，或使用左侧选择器切换空间。</p>
       </div>
+      <template v-else-if="props.page === 'overview'">
       <OverviewPanel
-        v-else-if="props.page === 'overview'"
         :asset-count="can('ASSET_READ') ? props.assets.length : null"
         :member-count="can('WORKSPACE_MANAGE_MEMBERS') ? props.members.length : null"
         :audit-count="can('WORKSPACE_VIEW_AUDIT') ? props.auditEvents.length : null"
         :busy="props.busy"
         @create-workspace="emit('createWorkspace', $event)"
       />
+      <InvitationPanel v-if="props.api" :key="props.user?.id" :api="props.api" @joined="emit('refreshWorkspace')" />
+      </template>
       <template v-else-if="props.page === 'assets' && can('ASSET_READ')">
       <AssetsPanel
         :key="props.selectedWorkspaceId"
@@ -261,9 +265,14 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         @update-member="forwardUpdateMember"
         @update-member-audiences="forwardUpdateMemberAudiences"
       />
+      <InvitationPanel v-if="props.api && !props.membersDenied" :key="`invite/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
       <FileRetentionPanel v-if="props.api" :key="`retention/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
       </template>
-      <AuditPanel v-else-if="props.page === 'audit' && can('WORKSPACE_VIEW_AUDIT')" :events="props.auditEvents" :denied="props.auditDenied" />
+      <template v-else-if="props.page === 'audit' && can('WORKSPACE_VIEW_AUDIT')">
+        <AuditPanel :events="props.auditEvents" :denied="props.auditDenied">
+          <OperationsPanel v-if="props.api && !props.auditDenied" :key="props.selectedWorkspaceId" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
+        </AuditPanel>
+      </template>
       <div v-else class="notice">
         <p role="alert">当前角色无权打开此页面，请返回概览或重新选择工作空间。</p>
         <button class="secondary" type="button" @click="emit('setPage', 'overview')">返回概览</button>

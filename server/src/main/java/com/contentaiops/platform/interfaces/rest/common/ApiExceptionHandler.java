@@ -111,8 +111,12 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ApplicationExceptions.StorageFailure.class)
     public ResponseEntity<ApiError> handleStorageFailure(
             ApplicationExceptions.StorageFailure exception, HttpServletRequest request) {
-        // 完整异常仅写入服务端日志，响应体只返回业务可展示信息，避免泄露存储路径
-        log.error("文件存储操作失败 requestId={} path={}", RequestContext.requestId(), request.getRequestURI(), exception);
+        // 只写固定分类和异常类型，异常消息与堆栈可能含 SQL、凭证或文件路径。
+        log.error(
+                "event=storage request_id={} trace_id={} error_type={}",
+                RequestContext.requestId(),
+                RequestContext.traceId(),
+                exception.getClass().getSimpleName());
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "FILE_STORAGE_ERROR", exception.getMessage(), request);
     }
 
@@ -170,19 +174,24 @@ public class ApiExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiError> handleDataConflict(
             DataIntegrityViolationException exception, HttpServletRequest request) {
-        // 数据库内部原因仅记录告警日志，对外统一返回通用冲突提示
+        // 只写固定分类和异常类型，异常消息与堆栈可能含 SQL、凭证或文件路径。
         log.warn(
-                ErrorMessages.LOG_DATA_INTEGRITY_CONFLICT,
-                exception.getMostSpecificCause().getMessage());
+                "event=integrity request_id={} trace_id={} error_type={}",
+                RequestContext.requestId(),
+                RequestContext.traceId(),
+                exception.getClass().getSimpleName());
         return error(HttpStatus.CONFLICT, "CONFLICT", ErrorMessages.RESOURCE_CONFLICT, request);
     }
 
     /** 兜底处理未预期异常，隐藏内部细节并输出可关联的请求日志。 */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiError> handleUnexpected(Exception exception, HttpServletRequest request) {
-        // 记录带请求 ID 与路径的错误日志，响应隐藏内部异常细节
+        // 只写固定分类和异常类型，异常消息与堆栈可能含 SQL、凭证或文件路径。
         log.error(
-                ErrorMessages.LOG_UNHANDLED_EXCEPTION, RequestContext.requestId(), request.getRequestURI(), exception);
+                "event=unexpected request_id={} trace_id={} error_type={}",
+                RequestContext.requestId(),
+                RequestContext.traceId(),
+                exception.getClass().getSimpleName());
         return error(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", ErrorMessages.INTERNAL_SERVER_ERROR, request);
     }
 

@@ -29,7 +29,11 @@ public class UploadRecoveryScheduler {
             try {
                 sessions.expire(job);
             } catch (RuntimeException error) {
-                org.slf4j.LoggerFactory.getLogger(UploadRecoveryScheduler.class).warn("上传超时收敛失败 {}", job.id(), error);
+                org.slf4j.LoggerFactory.getLogger(UploadRecoveryScheduler.class)
+                        .warn(
+                                "上传超时收敛失败 {} error_type={}",
+                                job.id(),
+                                error.getClass().getSimpleName());
             }
         }
     }

@@ -72,6 +72,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -342,6 +343,19 @@ public class ImportApplicationService {
         List<ImportJob> fetched =
                 importJobs.list(context.workspaceId(), createdBy, batchId, status, page.offset(), page.fetchSize());
         return PageResult.fromFetched(fetched, page);
+    }
+
+    /** 复用导入详情的当前空间和本人范围校验，导出时重新读取确认结果。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public byte[] errors(UUID workspaceId, UUID importJobId, UUID actorId, RequestMetadata request) {
+        var detail = get(workspaceId, importJobId, actorId, request);
+        var bytes = ImportErrorCsv.encode(detail.rows());
+        audit.recordReadSuccess(
+                AuditContext.actor(workspaceId, actorId, request),
+                AuditAction.IMPORT_ERRORS_DOWNLOAD,
+                "ImportJob",
+                importJobId);
+        return bytes;
     }
 
     /** 查询单个导入任务详情与逐行预览/结果。 */

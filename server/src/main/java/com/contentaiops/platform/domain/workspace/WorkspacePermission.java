@@ -56,6 +56,6 @@ public enum WorkspacePermission {
     FEEDBACK_READ,
     /** 对反馈分流、转行动、转下一轮需求、关闭、不采纳或重开。 */
     FEEDBACK_MANAGE,
-    /** 导出当前权限范围内的业务摘要和文件摘要清单。 */
+    /** 导出当前权限范围内的业务摘要、业务明细和文件摘要清单。 */
     EXPORT_DATA
 }

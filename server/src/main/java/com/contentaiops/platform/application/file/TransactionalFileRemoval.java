@@ -49,7 +49,10 @@ public class TransactionalFileRemoval {
                         storage.put(file.objectKey(), backup);
                     } catch (IOException | RuntimeException error) {
                         // 双重存储故障保留副本，禁止清理唯一剩余字节，交由运维恢复。
-                        LOG.error("文件 {} 回滚恢复失败，已保留清理副本", file.id(), error);
+                        LOG.error(
+                                "文件 {} 回滚恢复失败，已保留清理副本 error_type={}",
+                                file.id(),
+                                error.getClass().getSimpleName());
                         return;
                     }
                 }
@@ -67,7 +70,7 @@ public class TransactionalFileRemoval {
         try {
             Files.deleteIfExists(path);
         } catch (IOException error) {
-            LOG.error("文件物理清理临时副本未移除", error);
+            LOG.error("文件物理清理临时副本未移除 error_type={}", error.getClass().getSimpleName());
         }
     }
 }

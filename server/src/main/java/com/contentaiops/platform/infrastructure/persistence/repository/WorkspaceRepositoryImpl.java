@@ -150,6 +150,7 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                     "membership_workspace_user_key",
                     "membership_workspace_id_subject_key");
         }
+        membershipMapper.clearInvitation(workspaceId, userId);
         // 写入多角色关联记录
         for (WorkspaceRole role : roles) {
             membershipMapper.insertRole(workspaceId, userId, role.name());

@@ -123,5 +123,17 @@ public enum AuditAction {
     /** 分流、处理、关闭、不采纳或重开反馈。 */
     FEEDBACK_MANAGE,
     /** 生成当前权限范围内的业务导出摘要。 */
-    EXPORT_CREATE
+    EXPORT_CREATE,
+    /** 生成当前权限范围内的业务明细。 */
+    EXPORT_DETAILS,
+    /** 下载导入失败及待补证据行。 */
+    IMPORT_ERRORS_DOWNLOAD,
+    /** 签发站内邀请。 */
+    INVITATION_ISSUE,
+    /** 重新签发并作废旧邀请。 */
+    INVITATION_REISSUE,
+    /** 撤销未接受的邀请。 */
+    INVITATION_REVOKE,
+    /** 受邀账号确认加入空间。 */
+    INVITATION_ACCEPT
 }

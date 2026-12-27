@@ -35,24 +35,20 @@ public class OutboxRelayService {
         try {
             dispatch.publish(event);
         } catch (RuntimeException exception) {
-            String error = safeError(exception);
+            String error = exception instanceof IllegalArgumentException
+                    ? "不支持的 Outbox 事件类型"
+                    : exception.getClass().getSimpleName();
             try {
                 dispatch.recordFailure(event, error);
             } catch (RuntimeException recordFailure) {
                 log.error(
-                        "记录 Outbox 中继失败状态异常 eventId={} requestId={} traceId={}",
+                        "记录 Outbox 中继失败状态异常 event_id={} request_id={} trace_id={} error_type={}",
                         event.id(),
                         event.requestId(),
                         event.traceId(),
-                        recordFailure);
+                        recordFailure.getClass().getSimpleName());
             }
         }
         return true;
-    }
-
-    /** 生成非空且不暴露异常栈的错误摘要。 */
-    private String safeError(RuntimeException exception) {
-        String message = exception.getMessage();
-        return message == null || message.isBlank() ? exception.getClass().getSimpleName() : message;
     }
 }

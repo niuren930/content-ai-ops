@@ -7,6 +7,7 @@ import com.contentaiops.platform.domain.processing.ProcessingTask;
 import com.contentaiops.platform.domain.processing.ProcessingTaskStatus;
 import com.contentaiops.platform.domain.processing.ProcessingTaskType;
 import com.contentaiops.platform.infrastructure.mapper.ProcessingTaskMapper;
+import com.contentaiops.platform.infrastructure.monitoring.OperationalMetrics;
 import com.contentaiops.platform.infrastructure.persistence.entity.ProcessingTaskEntity;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -17,10 +18,14 @@ import org.springframework.stereotype.Repository;
 /** 文件处理任务持久化适配器。 */
 @Repository
 public class ProcessingTaskRepositoryImpl implements ProcessingTaskRepository {
+    /** 跟随当前事务提交的低基数观测。 */
+    private final OperationalMetrics metrics;
+
     private final ProcessingTaskMapper mapper;
 
     /** 创建任务仓储并注入 Mapper。 */
-    public ProcessingTaskRepositoryImpl(ProcessingTaskMapper mapper) {
+    public ProcessingTaskRepositoryImpl(ProcessingTaskMapper mapper, OperationalMetrics metrics) {
+        this.metrics = metrics;
         this.mapper = mapper;
     }
 
@@ -64,33 +69,35 @@ public class ProcessingTaskRepositoryImpl implements ProcessingTaskRepository {
     /** 原子领取下一条可处理任务。 */
     @Override
     public Optional<ProcessingTask> claimNext(OffsetDateTime now, OffsetDateTime leaseBefore) {
-        return Optional.ofNullable(mapper.claimNext(now, leaseBefore)).map(this::toDomain);
+        var row = mapper.claimNext(now, leaseBefore);
+        metrics.scan(row, "STARTED");
+        return Optional.ofNullable(row).map(this::toDomain);
     }
 
     /** 回收租约过期且达到上限的任务。 */
     @Override
     public List<ProcessingTask> failExpiredExhausted(OffsetDateTime now, OffsetDateTime leaseBefore) {
-        return mapper.failExpiredExhausted(now, leaseBefore).stream()
-                .map(this::toDomain)
-                .toList();
+        var expired = mapper.failExpiredExhausted(now, leaseBefore);
+        expired.forEach(task -> metrics.scan(task, "FAILED"));
+        return expired.stream().map(this::toDomain).toList();
     }
 
     /** 标记任务完成。 */
     @Override
     public void markCompleted(UUID taskId, OffsetDateTime now) {
-        mapper.markCompleted(taskId, now);
+        metrics.scan(mapper.markCompleted(taskId, now), "COMPLETED");
     }
 
     /** 标记任务等待重试。 */
     @Override
     public void markRetry(UUID taskId, OffsetDateTime availableAt, String lastError) {
-        mapper.markRetry(taskId, availableAt, truncateError(lastError));
+        metrics.scan(mapper.markRetry(taskId, availableAt, truncateError(lastError)), "RETRY");
     }
 
     /** 标记任务永久失败。 */
     @Override
     public void markFailed(UUID taskId, OffsetDateTime now, String lastError) {
-        mapper.markFailed(taskId, now, truncateError(lastError));
+        metrics.scan(mapper.markFailed(taskId, now, truncateError(lastError)), "FAILED");
     }
 
     /** 将实体还原为领域任务。 */

@@ -25,8 +25,10 @@ import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -95,6 +97,17 @@ public class ImportController {
                 currentUser.requireId(),
                 RequestMetadataFactory.current());
         return ApiResponse.success(PageResponse.from(result, ImportJobResponse::from));
+    }
+
+    /** 下载当前预览或确认结果的错误清单，无问题时仅返回表头。 */
+    @GetMapping("/import-jobs/{importJobId}/errors.csv")
+    public ResponseEntity<byte[]> errors(@PathVariable UUID workspaceId, @PathVariable UUID importJobId) {
+        var bytes = imports.errors(workspaceId, importJobId, currentUser.requireId(), RequestMetadataFactory.current());
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .contentType(MediaType.parseMediaType("text/csv;charset=UTF-8"))
+                .header("Content-Disposition", "attachment; filename=import-errors-" + importJobId + ".csv")
+                .body(bytes);
     }
 
     /** 查询单个导入任务详情及逐行预览/结果。 */

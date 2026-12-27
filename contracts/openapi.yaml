@@ -4,7 +4,7 @@ openapi: 3.1.0
 info:
   title: "内容资产与 AI 运营平台接口"
   version: 0.5.0
-  description: "提供账号认证、工作空间隔离、成员多角色与显式受众、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核、发布清单、渠道回执、受控领取、撤回处置、反馈闭环、基础导出及审计接口。版本入库不等同于对外发放；发布清单锁定具体版本，领取后每次访问仍重新鉴权，复核当前受众、开放窗口、许可有效期和显式拒绝。所有 HTTP 请求接受 X-Request-Id 与 X-Trace-Id，并通过同名响应头回写服务端采用值；追踪标识不承担授权。通用成功命令回执目前接入资产、上传批次和 CSV 预览创建，其他接口沿用各自幂等键、状态或并发版本规则。"
+  description: "提供账号认证、工作空间隔离、成员多角色与显式受众、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核、发布清单、渠道回执、受控领取、撤回处置、反馈闭环、站内邀请、摘要与明细导出、导入错误下载及审计接口。版本入库不等同于对外发放；发布清单锁定具体版本，领取后每次访问仍重新鉴权，复核当前受众、开放窗口、许可有效期和显式拒绝。所有 HTTP 请求接受 X-Request-Id 与 X-Trace-Id，并通过同名响应头回写服务端采用值；追踪标识不承担授权。通用成功命令回执目前接入资产、上传批次和 CSV 预览创建，其他接口沿用各自幂等键、状态或并发版本规则。"
 # 本地服务地址，客户端部署地址由各运行环境配置。
 servers:
   - description: "本地开发 API 服务地址。"
@@ -165,6 +165,176 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/invitations:
+    get:
+      summary: "分页查看本人收到的邀请"
+      description: "仅返回登录账号收到的未过期邀请，接受前不授予空间访问权。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: myInvitations
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "分页查看本人收到的邀请成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseInvitationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/invitations:
+    get:
+      summary: "分页管理空间邀请"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。包含过期后可重发的邀请，按签发时间倒序排列。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: listInvitations
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "分页管理空间邀请成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseInvitationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: "签发站内成员邀请"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。绑定已注册账号，冻结角色和受众，七天有效。不得授予 OWNER。已有邀请或已是成员时返回 409。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: issueInvitation
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      requestBody:
+        description: "受邀账号、角色与初始受众范围。"
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IssueInvitation' }
+      responses:
+        '201':
+          description: "签发站内成员邀请成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseInvitation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/invitations/{invitationId}:
+    delete:
+      summary: "撤销站内邀请"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。撤销后旧标识失效，已失效或不属于本空间的标识返回 404。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: revokeInvitation
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/InvitationPathId'
+      responses:
+        '204':
+          description: "撤销站内邀请成功。"
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/invitations/{invitationId}/reissue:
+    post:
+      summary: "重新签发邀请"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。沿用原账号、角色和受众，重新计算七天有效期并替换标识，原邀请立即失效。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: reissueInvitation
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/InvitationPathId'
+      responses:
+        '200':
+          description: "重新签发邀请成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseInvitation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/invitations/{invitationId}/accept:
+    post:
+      summary: "接受站内邀请"
+      description: "仅限指定账号。受邀人无需已有成员身份。复查签发人管理权限、有效期和成员唯一性，成功后旧标识失效。非本人或已消费的邀请返回 404，到期或签发人失权返回 409。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: acceptInvitation
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/InvitationPathId'
+      responses:
+        '200':
+          description: "接受站内邀请成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseMembership' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/exports/business/details:
+    get:
+      summary: "下载业务明细 JSON"
+      description: "需要 EXPORT_DATA 权限，按当前成员的栏目读权和对象范围在同一快照输出附件。无权栏目省略，可见的空栏目返回空数组。不受摘要一千项上限影响，禁止缓存，不含存储路径、幂等键或文件正文。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: downloadBusinessDetails
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      responses:
+        '200':
+          description: "下载业务明细 JSON成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BusinessDetails' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/import-jobs/{importJobId}/errors.csv:
+    get:
+      summary: "下载导入错误明细 CSV"
+      description: "需要 FILE_WRITE 权限，沿用导入详情可见范围。按物理行号输出 FAILED 和 PENDING_EVIDENCE，预览用建议，确认后用实际结果。包含外部编号、标题、文件键、错误码、说明、缺失字段与证据、资产和版本标识及修复建议。无问题时只有表头。按双引号规则转义，对公式前缀添加单引号，禁止缓存。"
+      security: [{ SaToken: [] }]
+      tags: ["上传与导入"]
+      operationId: downloadImportErrors
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ImportJobPathId'
+      responses:
+        '200':
+          description: "下载导入错误明细 CSV成功。"
+          content:
+            text/csv:
+              schema: { type: string, format: binary, description: "带字节序标记的 UTF-8 错误明细附件。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/members:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
@@ -289,6 +459,29 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/operations/metrics:
+    get:
+      summary: "查询工作空间任务、容量和审计指标"
+      description: "仅限 WORKSPACE_VIEW_AUDIT。返回单空间一致性快照，任务按创建时间倒序取最近 20 条。过滤仅作用于明细，不返回文件名、对象键、原始异常或内容。成功查询不增加审计计数，拒绝访问独立审计。"
+      operationId: workspaceMetrics
+      tags: ["工作空间"]
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: correlation
+          in: query
+          description: "精确匹配请求 ID 或链路 ID，省略时查询最近任务。"
+          schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+      responses:
+        '200':
+          description: "按空间隔离且禁止缓存的指标快照"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseWorkspaceMetrics' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/audit:
     get:
@@ -2623,6 +2816,12 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    InvitationPathId:
+      name: invitationId
+      in: path
+      required: true
+      description: "本次邀请签发标识，重发后旧标识失效。"
+      schema: { type: string, format: uuid }
     ImportJobPathId:
       description: "CSV 导入任务标识（UUID），须属于路径指定的工作空间且在当前用户的可见范围内。"
       name: importJobId
@@ -2932,6 +3131,383 @@ components:
       description: "角色：OWNER 所有者、ADMIN 管理员、OPERATOR 运营、PRODUCER 制作人、REVIEWER 审核人、PUBLISHER 发布负责人、CONSUMER 内容使用者、VIEWER 只读成员。管理角色不自动获得正文权限。"
       type: string
       enum: [OWNER, ADMIN, OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER, VIEWER]
+    ApiResponseWorkspaceMetrics:
+      title: "工作空间观测响应"
+      description: "统一响应信封，包含当前空间的观测快照。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/WorkspaceMetrics', description: "工作空间观测快照。" }
+    WorkspaceMetrics:
+      title: "工作空间指标快照"
+      description: "仅限当前工作空间的工作空间指标快照。"
+      type: object
+      required: [observedAt, quotaBytes, usedBytes, activity, queues, tasks, truncated]
+      properties:
+        observedAt: { type: string, format: date-time, description: "观测时刻，带时区偏移。" }
+        quotaBytes: { type: integer, format: int64, minimum: 0, description: "部署与工作空间限制取较小值，单位字节。" }
+        usedBytes: { type: integer, format: int64, minimum: 0, description: "去重文件占用字节，包含归档，排除已物理删除。" }
+        activity: { $ref: '#/components/schemas/WorkspaceActivity', description: "上传和审计统计。" }
+        queues: { type: array, items: { $ref: '#/components/schemas/QueueMetrics' }, description: "中继与扫描队列，空队列各项为零。" }
+        tasks: { type: array, items: { $ref: '#/components/schemas/TaskObservation' }, description: "最近二十条匹配的任务元数据。" }
+        truncated: { type: boolean, description: "是否还有未显示的匹配任务。" }
+    WorkspaceActivity:
+      title: "上传与审计统计"
+      description: "仅限当前工作空间的上传与审计统计。"
+      type: object
+      required: [uploading, uploadFailed, quarantined, uploadRetries, auditSuccess, auditDenied]
+      properties:
+        uploading: { type: integer, format: int64, minimum: 0, description: "排队、重试、传输或预检中的上传任务数。" }
+        uploadFailed: { type: integer, format: int64, minimum: 0, description: "保留的失败上传记录数，包含重试前失败。" }
+        quarantined: { type: integer, format: int64, minimum: 0, description: "隔离上传任务数。" }
+        uploadRetries: { type: integer, format: int64, minimum: 0, description: "关联原上传任务的重试记录数。" }
+        auditSuccess: { type: integer, format: int64, minimum: 0, description: "观测时刻前二十四小时成功审计数，左闭右开。" }
+        auditDenied: { type: integer, format: int64, minimum: 0, description: "同一时间窗内的拒绝审计数。" }
+    QueueMetrics:
+      title: "当前队列统计"
+      description: "仅限当前工作空间的当前队列统计。"
+      type: object
+      required: [kind, pending, processing, failed, completed, retrying, retries, expired, oldestReadySeconds]
+      properties:
+        kind: { type: string, enum: [OUTBOX, SCAN], description: "异步队列种类。" }
+        pending: { type: integer, format: int64, minimum: 0, description: "待领取总数，含退避。" }
+        processing: { type: integer, format: int64, minimum: 0, description: "执行中总数，含租约已过期。" }
+        failed: { type: integer, format: int64, minimum: 0, description: "终态失败数。" }
+        completed: { type: integer, format: int64, minimum: 0, description: "已中继或已完成数。" }
+        retrying: { type: integer, format: int64, minimum: 0, description: "待领取中至少尝试过一次的任务数。" }
+        retries: { type: integer, format: int64, minimum: 0, description: "保留任务当前尝试次数扣除首次领取后之和，任务重置后重新累计。" }
+        expired: { type: integer, format: int64, minimum: 0, description: "执行中超过租约的任务数。" }
+        oldestReadySeconds: { type: integer, format: int64, minimum: 0, description: "已到可执行时间但未领取的最长等待秒数，未到期或无等待时为零。" }
+    TaskObservation:
+      title: "任务追踪元数据"
+      description: "仅限当前工作空间的任务追踪元数据。"
+      type: object
+      required: [kind, id, status, attempts, createdAt]
+      properties:
+        kind: { type: string, enum: [OUTBOX, SCAN], description: "异步队列种类。" }
+        id: { type: string, format: uuid, description: "事件或扫描任务标识。" }
+        status: { type: string, enum: [PENDING, PROCESSING, PUBLISHED, COMPLETED, FAILED], description: "当前持久化状态。" }
+        attempts: { type: integer, minimum: 0, description: "领取次数，含首次。" }
+        createdAt: { type: string, format: date-time, description: "创建时刻，带时区偏移。" }
+        availableAt: { type: string, format: date-time, description: "待领取时的最早可执行时间。" }
+        requestId: { type: string, description: "来源请求标识，历史数据可能缺失。" }
+        traceId: { type: string, description: "来源链路标识，历史数据可能缺失。" }
+    IssueInvitation:
+      title: "签发邀请请求"
+      description: "指定已有账号的初始权限范围。"
+      type: object
+      required: [username, roles]
+      properties:
+        username: { type: string, minLength: 1, maxLength: 160, description: "已注册的受邀用户名。" }
+        roles:
+          type: array
+          description: "接受后获得的角色，禁止授予所有者身份。"
+          minItems: 1
+          maxItems: 7
+          uniqueItems: true
+          items: { type: string, enum: [ADMIN, OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER, VIEWER] }
+        audienceGroups:
+          type: array
+          description: "接受后生效的受众组，省略或空集合表示未分配。"
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 160, pattern: '^[^,]+$' }
+    Invitation:
+      title: "站内邀请"
+      description: "一次签发的不可修改授权摘要。"
+      type: object
+      required: [id, workspaceId, workspaceName, username, roles, audienceGroups, issuedAt, expiresAt]
+      properties:
+        id: { type: string, format: uuid, description: "签发标识。" }
+        workspaceId: { type: string, format: uuid, description: "目标空间标识。" }
+        workspaceName: { type: string, description: "目标空间名称。" }
+        issuedAt: { type: string, format: date-time, description: "签发时刻，包含时区偏移。" }
+        expiresAt: { type: string, format: date-time, description: "到期时刻，包含时区偏移，不含该时刻。" }
+        username: { type: string, minLength: 1, maxLength: 160, description: "已注册的受邀用户名。" }
+        roles:
+          type: array
+          description: "接受后获得的角色，禁止授予所有者身份。"
+          minItems: 1
+          maxItems: 7
+          uniqueItems: true
+          items: { type: string, enum: [ADMIN, OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER, VIEWER] }
+        audienceGroups:
+          type: array
+          description: "接受后生效的受众组，省略或空集合表示未分配。"
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 160, pattern: '^[^,]+$' }
+    InvitationPage:
+      title: "邀请分页"
+      description: "邀请分页，字段约束与业务含义见各属性说明。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items:
+          description: "当前页的数据列表。"
+          type: array
+          items: { $ref: '#/components/schemas/Invitation' }
+        page: { type: integer, minimum: 0 , description: "当前页码，从 0 开始。"}
+        size: { type: integer, minimum: 1, maximum: 100 , description: "请求的每页条数，范围 1 至 100。"}
+        hasMore: { type: boolean , description: "是否仍有下一页，可据此继续分页。"}
+    ApiResponseInvitation:
+      title: "站内邀请响应"
+      description: "统一响应信封，data 为站内邀请。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/Invitation' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
+    ApiResponseInvitationPage:
+      title: "邀请分页响应"
+      description: "统一响应信封，data 为邀请分页。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/InvitationPage' , description: "接口实际返回的数据，具体结构由各接口响应模型定义。"}
+    BusinessDetails:
+      title: "按当前权限生成的业务明细附件"
+      description: "业务数据以数组分组，每行只含指定的业务字段。行内使用下划线字段名，时间带时区偏移，标识为 UUID，文件大小为字节。无查看权限的数组整体省略。"
+      type: object
+      additionalProperties: false
+      required: [workspaceId, generatedAt]
+      properties:
+        workspaceId: { type: string, format: uuid, description: "导出所属空间标识。" }
+        generatedAt: { type: string, format: date-time, description: "本次快照生成时间。" }
+        members:
+          type: array
+          description: "成员管理权限可见的成员和授权范围。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [user_id, username, display_name, status, roles, audience_groups, denied_permissions]
+            properties:
+              user_id: { type: string, format: uuid, description: "成员账号标识。" }
+              username: { type: string, description: "登录名。" }
+              display_name: { type: string, description: "展示名。" }
+              status: { type: string, description: "当前记录状态。" }
+              roles: { type: array, items: { type: string }, description: "角色代码集合。" }
+              audience_groups: { type: array, items: { type: string }, description: "受众组集合。" }
+              denied_permissions: { type: array, items: { type: string }, description: "显式拒绝的操作权限代码集合。" }
+        assets:
+          type: array
+          description: "可见资产及当前正式版。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title, status, current_version_id, created_at, updated_at]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              title: { type: string, description: "业务标题。" }
+              status: { type: string, description: "当前记录状态。" }
+              current_version_id: { type: [string, "null"], format: uuid, description: "当前正式版本标识。" }
+              created_at: { type: string, format: date-time, description: "创建时间。" }
+              updated_at: { type: string, format: date-time, description: "最后更新时间。" }
+        assetVersions:
+          type: array
+          description: "本人创建或受派审核的版本，运营、发布和只读角色可读全部业务版本。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, asset_id, version_number, previous_version_id, status, license_status, title, type_code, tags, created_by, reviewer_id, created_at]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              asset_id: { type: string, format: uuid, description: "资产标识。" }
+              version_number: { type: integer, description: "资产内版本序号。" }
+              previous_version_id: { type: [string, "null"], format: uuid, description: "前序版本标识。" }
+              status: { type: string, description: "当前记录状态。" }
+              license_status: { type: string, description: "许可核验状态。" }
+              title: { type: string, description: "业务标题。" }
+              type_code: { type: string, description: "资料类型代码。" }
+              tags: { type: array, items: { type: string }, description: "标签集合。" }
+              created_by: { type: string, format: uuid, description: "创建账号标识。" }
+              reviewer_id: { type: [string, "null"], format: uuid, description: "审核人账号标识。" }
+              created_at: { type: string, format: date-time, description: "创建时间。" }
+        contentFiles:
+          type: array
+          description: "有效关联且生命周期为 ACTIVE 的文件摘要。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, original_name, size_bytes, mime_type, sha256, upload_status, security_status, lifecycle_status]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              original_name: { type: string, description: "文件原始名称。" }
+              size_bytes: { type: integer, format: int64, description: "文件大小，单位为字节。" }
+              mime_type: { type: [string, "null"], description: "文件媒体类型。" }
+              sha256: { type: string, description: "文件内容的十六进制摘要。" }
+              upload_status: { type: string, description: "上传状态。" }
+              security_status: { type: string, description: "安全扫描状态。" }
+              lifecycle_status: { type: string, description: "文件生命周期状态。" }
+        plans:
+          type: array
+          description: "准备计划及使用窗口。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title, status, owner_id, purpose, audience, channel, region, timezone, use_from, use_until, preparation_deadline, revision_no]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              title: { type: string, description: "业务标题。" }
+              status: { type: string, description: "当前记录状态。" }
+              owner_id: { type: string, format: uuid, description: "计划负责人账号标识。" }
+              purpose: { type: string, description: "使用目的。" }
+              audience: { type: string, description: "目标受众。" }
+              channel: { type: string, description: "渠道。" }
+              region: { type: string, description: "使用地域。" }
+              timezone: { type: string, description: "业务时区标识。" }
+              use_from: { type: string, format: date-time, description: "使用窗口开始时间。" }
+              use_until: { type: string, format: date-time, description: "使用窗口结束时间。" }
+              preparation_deadline: { type: string, format: date-time, description: "准备截止时间。" }
+              revision_no: { type: integer, description: "当前修订序号。" }
+        requirements:
+          type: array
+          description: "当前需求修订。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, plan_id, stable_key, status, revision_no, title, type_code, quantity, required, deadline_at]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              plan_id: { type: string, format: uuid, description: "计划标识。" }
+              stable_key: { type: string, description: "需求稳定业务键。" }
+              status: { type: string, description: "当前记录状态。" }
+              revision_no: { type: integer, description: "当前修订序号。" }
+              title: { type: string, description: "业务标题。" }
+              type_code: { type: string, description: "资料类型代码。" }
+              quantity: { type: integer, description: "需求数量，单位为份。" }
+              required: { type: boolean, description: "是否必需。" }
+              deadline_at: { type: string, format: date-time, description: "需求截止时间。" }
+        gaps:
+          type: array
+          description: "缺口与预占情况。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, plan_id, requirement_id, audience, status, missing_quantity, reserved_quantity, fulfilled_quantity, closed_at]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              plan_id: { type: string, format: uuid, description: "计划标识。" }
+              requirement_id: { type: string, format: uuid, description: "需求标识。" }
+              audience: { type: string, description: "目标受众。" }
+              status: { type: string, description: "当前记录状态。" }
+              missing_quantity: { type: integer, description: "缺件数量，单位为份。" }
+              reserved_quantity: { type: integer, description: "已预占份数。" }
+              fulfilled_quantity: { type: integer, description: "已履行份数。" }
+              closed_at: { type: [string, "null"], format: date-time, description: "关闭时间。" }
+        workOrders:
+          type: array
+          description: "与制作看板相同可见范围的制作单。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, plan_id, requirement_id, gap_id, path, title, type_code, status, assignee_id, reviewer_id, due_at, published_at]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              plan_id: { type: string, format: uuid, description: "计划标识。" }
+              requirement_id: { type: string, format: uuid, description: "需求标识。" }
+              gap_id: { type: string, format: uuid, description: "缺口标识。" }
+              path: { type: string, description: "制作路径代码。" }
+              title: { type: string, description: "业务标题。" }
+              type_code: { type: string, description: "资料类型代码。" }
+              status: { type: string, description: "当前记录状态。" }
+              assignee_id: { type: [string, "null"], format: uuid, description: "受派账号标识。" }
+              reviewer_id: { type: [string, "null"], format: uuid, description: "审核人账号标识。" }
+              due_at: { type: string, format: date-time, description: "交稿期限。" }
+              published_at: { type: [string, "null"], format: date-time, description: "入库发布时间。" }
+        releases:
+          type: array
+          description: "发布清单及当前修订。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, plan_id, status, revision_id, revision_no, title, purpose, audience, channel, region, open_from, open_until]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              plan_id: { type: string, format: uuid, description: "计划标识。" }
+              status: { type: string, description: "当前记录状态。" }
+              revision_id: { type: string, format: uuid, description: "清单当前修订标识。" }
+              revision_no: { type: integer, description: "当前修订序号。" }
+              title: { type: string, description: "业务标题。" }
+              purpose: { type: string, description: "使用目的。" }
+              audience: { type: string, description: "目标受众。" }
+              channel: { type: string, description: "渠道。" }
+              region: { type: string, description: "使用地域。" }
+              open_from: { type: string, format: date-time, description: "开放领取开始时间。" }
+              open_until: { type: string, format: date-time, description: "开放领取结束时间。" }
+        releaseItems:
+          type: array
+          description: "发布清单当前修订中的版本项。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, release_id, release_revision_id, asset_id, asset_version_id, title, type_code]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              release_id: { type: string, format: uuid, description: "发布清单标识。" }
+              release_revision_id: { type: string, format: uuid, description: "发布清单修订标识。" }
+              asset_id: { type: string, format: uuid, description: "资产标识。" }
+              asset_version_id: { type: string, format: uuid, description: "资产版本标识。" }
+              title: { type: string, description: "业务标题。" }
+              type_code: { type: string, description: "资料类型代码。" }
+        claims:
+          type: array
+          description: "可见领取及失效时间。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, release_id, release_item_id, asset_version_id, consumer_id, status, claimed_at, invalidated_at]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              release_id: { type: string, format: uuid, description: "发布清单标识。" }
+              release_item_id: { type: string, format: uuid, description: "发布清单项标识。" }
+              asset_version_id: { type: string, format: uuid, description: "资产版本标识。" }
+              consumer_id: { type: string, format: uuid, description: "领取人账号标识。" }
+              status: { type: string, description: "当前记录状态。" }
+              claimed_at: { type: string, format: date-time, description: "领取时间。" }
+              invalidated_at: { type: [string, "null"], format: date-time, description: "失效时间。" }
+        feedbacks:
+          type: array
+          description: "本人反馈或业务角色可读的空间反馈。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, asset_id, asset_version_id, release_id, claim_id, scenario, content, reporter_id, status, resolution, created_at, closed_at]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              asset_id: { type: string, format: uuid, description: "资产标识。" }
+              asset_version_id: { type: string, format: uuid, description: "资产版本标识。" }
+              release_id: { type: [string, "null"], format: uuid, description: "发布清单标识。" }
+              claim_id: { type: [string, "null"], format: uuid, description: "关联领取标识。" }
+              scenario: { type: string, description: "使用场景。" }
+              content: { type: string, description: "反馈内容。" }
+              reporter_id: { type: string, format: uuid, description: "反馈提交人标识。" }
+              status: { type: string, description: "当前记录状态。" }
+              resolution: { type: string, description: "处置结果。" }
+              created_at: { type: string, format: date-time, description: "创建时间。" }
+              closed_at: { type: [string, "null"], format: date-time, description: "关闭时间。" }
+        auditEvents:
+          type: array
+          description: "审计查看权限下的事件和追踪信息。"
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, actor_user_id, action, object_type, object_id, outcome, request_id, trace_id, created_at]
+            properties:
+              id: { type: string, format: uuid, description: "记录标识。" }
+              actor_user_id: { type: [string, "null"], format: uuid, description: "实际操作人账号标识。" }
+              action: { type: string, description: "审计动作代码。" }
+              object_type: { type: [string, "null"], description: "审计对象类型。" }
+              object_id: { type: [string, "null"], format: uuid, description: "审计对象标识。" }
+              outcome: { type: string, description: "操作结果。" }
+              request_id: { type: [string, "null"], description: "原请求标识。" }
+              trace_id: { type: [string, "null"], description: "原追踪标识。" }
+              created_at: { type: string, format: date-time, description: "创建时间。" }
     AddMemberRequest:
       title: "添加成员请求"
       description: "添加已有账号；role 和 roles 二选一，推荐使用 roles，不允许显式分配 OWNER。"

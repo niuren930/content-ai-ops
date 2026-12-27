@@ -52,12 +52,19 @@ infrastructure   → common.context
 
 修改成员配置时，先用 `FOR NO KEY UPDATE` 锁定工作空间行，再复核操作者权限、比较成员版本，并确保至少保留一名有效管理员。角色替换和成员状态更新在同一事务提交。这一锁模式能串行处理并发移除操作，同时允许独立审计事务取得外键校验所需的键共享锁。
 
+## 任务观测和容量
+
+`OperationsService` 先校验当前成员的 `WORKSPACE_VIEW_AUDIT`，再通过只读端口在同一可重复读快照中汇总任务、容量和审计。`OperationsMapper` 所有任务来源单独绑定空间，追踪过滤仅收窄明细。配额计量直接复用上传入口的 `effective` 与 `sumStoredBytes`。实例存储卷信息仅进入进程指标与运维日志。
+
+持久化适配器在领取或迁移实际命中时登记提交回调。`OperationalMetrics` 在事务成功后发布固定标签计数和任务日志。`InstanceMetrics` 单独采样本地文件卷并输出进程累计值，不读取文件内容。参见[监控操作与实测基线](performance-and-monitoring.md)。
+
 ## 事务、审计与并发
 
 | 场景 | 事务约定 |
 | --- | --- |
 | 写操作成功 | `recordSuccess` 加入业务事务，业务回滚时审计一并回滚。 |
-| 读操作成功 | `recordReadSuccess` 使用 `REQUIRES_NEW` 独立提交，避免在只读事务中写入。 |
+| 资产列表和详情读取成功 | `recordSuccess` 加入当前可写事务。审计与读取共用一个连接，避免并发读占满连接池后再嵌套借用。查询失败时不提交成功审计。 |
+| 其他需要成功审计的只读事务 | `recordReadSuccess` 使用 `REQUIRES_NEW` 独立提交，避免在只读事务中写入。 |
 | 权限拒绝 | `recordDenied` 使用 `REQUIRES_NEW` 独立提交，保留被拒绝的访问记录。 |
 
 更新可变聚合时携带加载时的预期版本。资产更新在 `UPDATE` 的 `WHERE` 条件中同时匹配 `id`、`workspace_id` 和 `lock_version`，影响零行按并发冲突处理。

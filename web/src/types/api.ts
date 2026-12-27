@@ -872,3 +872,99 @@ export interface FileRetentionPolicy {
   physicalDeletionEnabled: boolean
   lockVersion: number
 }
+
+/** 站内邀请只展示冻结授权范围，不传账号凭证。 */
+export interface MemberInvitation {
+  /** 唯一签发标识，重发会更换。 */
+  id: string
+  /** 即将加入的空间。 */
+  workspaceId: string
+  /** 受邀人确认的空间名称。 */
+  workspaceName: string
+  /** 已注册的受邀用户名。 */
+  username: string
+  /** 接受后授予的角色。 */
+  roles: WorkspaceRole[]
+  /** 接受后生效的受众组。 */
+  audienceGroups: string[]
+  /** 本次签发时间。 */
+  issuedAt: string
+  /** 到期瞬间即失效。 */
+  expiresAt: string
+}
+
+/** 工作空间指标快照，仅限当前空间。 */
+export interface WorkspaceMetrics {
+  /** 观测时刻，带时区偏移。 */
+  observedAt: string
+  /** 部署与工作空间限制取较小值，单位字节。 */
+  quotaBytes: number
+  /** 去重文件占用字节，包含归档，排除已物理删除。 */
+  usedBytes: number
+  /** 上传和审计统计。 */
+  activity: WorkspaceActivity
+  /** 中继与扫描队列，空队列各项为零。 */
+  queues: QueueMetrics[]
+  /** 最近二十条匹配的任务元数据。 */
+  tasks: TaskObservation[]
+  /** 是否还有未显示的匹配任务。 */
+  truncated: boolean
+}
+
+/** 上传与审计统计，仅限当前空间。 */
+export interface WorkspaceActivity {
+  /** 排队、重试、传输或预检中的上传任务数。 */
+  uploading: number
+  /** 保留的失败上传记录数，包含重试前失败。 */
+  uploadFailed: number
+  /** 隔离上传任务数。 */
+  quarantined: number
+  /** 关联原上传任务的重试记录数。 */
+  uploadRetries: number
+  /** 观测时刻前二十四小时成功审计数，左闭右开。 */
+  auditSuccess: number
+  /** 同一时间窗内的拒绝审计数。 */
+  auditDenied: number
+}
+
+/** 当前队列统计，仅限当前空间。 */
+export interface QueueMetrics {
+  /** 异步队列种类。 */
+  kind: 'OUTBOX' | 'SCAN'
+  /** 待领取总数，含退避。 */
+  pending: number
+  /** 执行中总数，含租约已过期。 */
+  processing: number
+  /** 终态失败数。 */
+  failed: number
+  /** 已中继或已完成数。 */
+  completed: number
+  /** 待领取中至少尝试过一次的任务数。 */
+  retrying: number
+  /** 保留任务当前尝试次数扣除首次领取后之和，任务重置后重新累计。 */
+  retries: number
+  /** 执行中超过租约的任务数。 */
+  expired: number
+  /** 已到可执行时间但未领取的最长等待秒数，未到期或无等待时为零。 */
+  oldestReadySeconds: number
+}
+
+/** 任务追踪元数据，仅限当前空间。 */
+export interface TaskObservation {
+  /** 异步队列种类。 */
+  kind: 'OUTBOX' | 'SCAN'
+  /** 事件或扫描任务标识。 */
+  id: string
+  /** 当前持久化状态。 */
+  status: 'PENDING' | 'PROCESSING' | 'PUBLISHED' | 'COMPLETED' | 'FAILED'
+  /** 领取次数，含首次。 */
+  attempts: number
+  /** 创建时刻，带时区偏移。 */
+  createdAt: string
+  /** 待领取时的最早可执行时间。 */
+  availableAt?: string
+  /** 来源请求标识，历史数据可能缺失。 */
+  requestId?: string
+  /** 来源链路标识，历史数据可能缺失。 */
+  traceId?: string
+}

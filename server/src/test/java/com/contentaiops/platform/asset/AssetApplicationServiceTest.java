@@ -153,7 +153,7 @@ class AssetApplicationServiceTest {
         verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_READ, REQUEST);
         verify(assets).findByWorkspace(workspaceId, 0L, 21);
         verify(audit)
-                .recordReadSuccess(
+                .recordSuccess(
                         AuditContext.actor(workspaceId, actorId, REQUEST), AuditAction.ASSET_LIST, "Asset", null);
     }
 
@@ -171,5 +171,6 @@ class AssetApplicationServiceTest {
                 ApplicationExceptions.NotFound.class, () -> service.get(workspaceId, stagingAssetId, actorId, REQUEST));
         verify(assets, never()).findById(workspaceId, stagingAssetId);
         verify(audit, never()).recordReadSuccess(any(), any(), any(), any());
+        verify(audit, never()).recordSuccess(any(), any(), any(), any());
     }
 }

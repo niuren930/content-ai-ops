@@ -151,7 +151,7 @@ def exercise(jar, artifacts, report):
         report["sourceVerification"] = verify(source_db, source_files, bundle)
         manifest = json.loads((bundle / "manifest.json").read_text())
         # 固定真值独立于恢复时计数，不能把恢复库本身当作唯一期望来源。
-        truth = {"workspace": 2, "user_account": 12, "membership": 12, "work_order": 1,
+        truth = {"workspace": 2, "user_account": 12, "membership": 12, "workspace_invitation": 1, "work_order": 1,
                  "deliverable_version": 2, "deliverable_review": 2, "content_release": 1,
                  "release_item": 3, "content_claim": 1, "feedback": 1, "feedback_action": 1,
                  "planning_plan": 2, "planning_requirement": 3, "membership_permission_deny": 1}
