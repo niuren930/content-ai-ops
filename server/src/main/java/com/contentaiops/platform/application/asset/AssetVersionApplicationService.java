@@ -138,6 +138,8 @@ public class AssetVersionApplicationService {
                     && !attachment.createdBy().equals(actorId)) {
                 throw new ApplicationExceptions.Forbidden("只能将本人提交的文件登记为新版本");
             }
+            if (attachment.file().lifecycleStatus() != com.contentaiops.platform.domain.file.FileLifecycleStatus.ACTIVE)
+                throw new ApplicationExceptions.Conflict("已归档或物理清理的文件不能创建版本或提交稿件");
             if (Set.of(SecurityStatus.INFECTED, SecurityStatus.SCAN_FAILED)
                     .contains(attachment.file().securityStatus())) {
                 throw new ApplicationExceptions.Conflict("隔离或安全检查失败的文件不能确认登记");

@@ -25,6 +25,9 @@ public interface ContentFileRepository {
     /** 统计工作空间内全部文件对象记录的字节总数，用于上传配额判断。 */
     long sumStoredBytes(UUID workspaceId);
 
+    /** 空间资格锁后锁定引用文件，调用方随后重读生命周期并在同一事务建立关联。 */
+    void lockForUse(UUID workspaceId, UUID fileId);
+
     /** 将指定文件标记为已确认导入，允许后续被版本引用发布。 */
     void markImported(UUID workspaceId, UUID fileId);
 }

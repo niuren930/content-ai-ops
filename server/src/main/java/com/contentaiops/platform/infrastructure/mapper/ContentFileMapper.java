@@ -11,13 +11,17 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
+    /** 在固定空间锁顺序之后锁定文件，防止并发归档后仍创建引用。 */
+    @Select("SELECT id FROM file_object WHERE workspace_id=#{workspaceId} AND id=#{fileId} FOR UPDATE")
+    UUID lockForUse(@Param("workspaceId") UUID workspaceId, @Param("fileId") UUID fileId);
     /** 将状态为 UPLOADED 的文件对象标记为已导入并原子递增乐观锁版本号，条件不满足时返回 0。 */
     @Update(
-            "UPDATE file_object SET upload_status = 'IMPORTED', updated_at = now(), lock_version = lock_version + 1 WHERE workspace_id = #{workspaceId} AND id = #{fileId} AND upload_status = 'UPLOADED'")
+            "UPDATE file_object SET upload_status = 'IMPORTED', updated_at = now(), lock_version = lock_version + 1 WHERE workspace_id = #{workspaceId} AND id = #{fileId} AND upload_status = 'UPLOADED' AND lifecycle_status = 'ACTIVE'")
     int markImported(@Param("workspaceId") UUID workspaceId, @Param("fileId") UUID fileId);
 
     /** 汇总工作空间内已存文件对象的字节总数。 */
-    @Select("SELECT COALESCE(SUM(size_bytes), 0) FROM file_object WHERE workspace_id = #{workspaceId}")
+    @Select(
+            "SELECT COALESCE(SUM(size_bytes), 0) FROM file_object WHERE workspace_id = #{workspaceId} AND lifecycle_status <> 'DELETED'")
     long sumStoredBytes(@Param("workspaceId") UUID workspaceId);
 
     /** 按工作空间与文件 ID 联合查询，防止跨租户读取。 */
@@ -25,7 +29,7 @@ public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
             """
             SELECT id, workspace_id, original_name, size_bytes, mime_type, sha256, object_key,
                    upload_status, security_status, content_processing_status, storage_revision,
-                   created_at, updated_at, lock_version
+                   created_at, updated_at, lock_version, lifecycle_status
             FROM file_object
             WHERE workspace_id = #{workspaceId} AND id = #{fileId}
             """)
@@ -36,7 +40,7 @@ public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
             """
             SELECT id, workspace_id, original_name, size_bytes, mime_type, sha256, object_key,
                    upload_status, security_status, content_processing_status, storage_revision,
-                   created_at, updated_at, lock_version
+                   created_at, updated_at, lock_version, lifecycle_status
             FROM file_object
             WHERE workspace_id = #{workspaceId}
               AND sha256 = #{sha256}
@@ -48,17 +52,23 @@ public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
             @Param("sha256") String sha256,
             @Param("storageRevision") int storageRevision);
 
+    /** 按摘要读取最新修订，已清理对象保留墓碑供新上传分配下一修订。 */
+    @Select(
+            "SELECT * FROM file_object WHERE workspace_id=#{workspaceId} AND sha256=#{sha256} ORDER BY storage_revision DESC LIMIT 1")
+    ContentFileEntity selectLatestByWorkspaceAndSha(
+            @Param("workspaceId") UUID workspaceId, @Param("sha256") String sha256);
+
     /** 依赖工作空间、摘要与修订唯一键幂等插入，冲突时由调用方回查已有记录。 */
     @Insert(
             """
             INSERT INTO file_object (
                 id, workspace_id, original_name, size_bytes, mime_type, sha256, object_key,
                 upload_status, security_status, content_processing_status, storage_revision,
-                created_at, updated_at, lock_version
+                created_at, updated_at, lock_version, lifecycle_status
             ) VALUES (
                 #{id}, #{workspaceId}, #{originalName}, #{sizeBytes}, #{mimeType}, #{sha256}, #{objectKey},
                 #{uploadStatus}, #{securityStatus}, #{contentProcessingStatus}, #{storageRevision},
-                #{createdAt}, #{updatedAt}, #{lockVersion}
+                #{createdAt}, #{updatedAt}, #{lockVersion}, #{lifecycleStatus}
             )
             ON CONFLICT (workspace_id, sha256, storage_revision) DO NOTHING
             """)

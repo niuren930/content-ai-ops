@@ -115,6 +115,7 @@ public class AssetFileApplicationService {
     public AssetFile attachExistingFile(
             UUID workspaceId, UUID assetId, UUID fileId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        files.lockForUse(workspaceId, fileId);
         Asset asset = requireAsset(context.workspaceId(), assetId);
         if (ContentScope.restrictedWriter(context) != null && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
@@ -124,6 +125,8 @@ public class AssetFileApplicationService {
         }
         ContentFile file = files.findById(context.workspaceId(), fileId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.FILE_NOT_FOUND));
+        if (file.lifecycleStatus() != com.contentaiops.platform.domain.file.FileLifecycleStatus.ACTIVE)
+            throw new ApplicationExceptions.Conflict("文件已归档或物理清理，请先恢复可用文件");
         if (file.securityStatus() == SecurityStatus.INFECTED) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_QUARANTINED);
         }

@@ -5,6 +5,7 @@ import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
 import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.file.ContentProcessingStatus;
+import com.contentaiops.platform.domain.file.FileLifecycleStatus;
 import com.contentaiops.platform.domain.file.SecurityStatus;
 import com.contentaiops.platform.domain.file.UploadStatus;
 import com.contentaiops.platform.infrastructure.mapper.ContentFileMapper;
@@ -19,10 +20,24 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
     private final ContentFileMapper mapper;
     private final com.contentaiops.platform.infrastructure.mapper.WorkspaceMapper workspaces;
 
+    /** 引用创建先取空间锁，再取文件锁，保持与生命周期变更一致的顺序。 */
+    @Override
+    public void lockForUse(UUID workspaceId, UUID fileId) {
+        workspaces.lockQualification(workspaceId);
+        if (mapper.lockForUse(workspaceId, fileId) == null)
+            throw new ApplicationExceptions.NotFound(ErrorMessages.FILE_NOT_FOUND);
+    }
+
     /** 将状态为 UPLOADED 的文件对象标记为已导入。 */
     @Override
     public void markImported(UUID workspaceId, UUID fileId) {
-        mapper.markImported(workspaceId, fileId);
+        if (mapper.markImported(workspaceId, fileId) == 0) {
+            var current = findById(workspaceId, fileId)
+                    .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.FILE_NOT_FOUND));
+            if (current.lifecycleStatus() != FileLifecycleStatus.ACTIVE
+                    || current.uploadStatus() != UploadStatus.IMPORTED)
+                throw new ApplicationExceptions.Conflict("文件已归档或清理，不能登记");
+        }
     }
 
     /** 创建文件对象持久化适配器并注入 Mapper。 */
@@ -48,7 +63,7 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
     /** 按工作空间与 SHA-256 摘要查找首个存储修订。 */
     @Override
     public Optional<ContentFile> findBySha256(UUID workspaceId, String sha256) {
-        return Optional.ofNullable(mapper.selectOneByWorkspaceAndSha(workspaceId, sha256, 1))
+        return Optional.ofNullable(mapper.selectLatestByWorkspaceAndSha(workspaceId, sha256))
                 .map(this::toDomain);
     }
 
@@ -91,12 +106,14 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
                 file.storageRevision(),
                 file.createdAt(),
                 file.updatedAt(),
-                file.lockVersion() + 1);
+                file.lockVersion() + 1,
+                file.lifecycleStatus());
     }
 
     /** 将领域文件对象转换为持久化实体。 */
     private ContentFileEntity toEntity(ContentFile file) {
         ContentFileEntity entity = new ContentFileEntity();
+        entity.setLifecycleStatus(file.lifecycleStatus().name());
         entity.setId(file.id());
         entity.setWorkspaceId(file.workspaceId());
         entity.setOriginalName(file.originalName());
@@ -130,6 +147,7 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
                 entity.getStorageRevision(),
                 entity.getCreatedAt(),
                 entity.getUpdatedAt(),
-                entity.getLockVersion());
+                entity.getLockVersion(),
+                FileLifecycleStatus.valueOf(entity.getLifecycleStatus()));
     }
 }

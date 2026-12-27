@@ -205,13 +205,21 @@ public class FileIntakeService {
         var limits = policies.effective(workspaceId);
         if (!limits.allowedExtensions().contains(staged.extension()) || staged.sizeBytes() > limits.maxFileSizeBytes())
             throw new ApplicationExceptions.Conflict("上传期间空间限制已变更，请按最新限制重新上传");
-        ContentFile existing = files.findBySha256(workspaceId, staged.sha256()).orElse(null);
+        ContentFile latest = files.findBySha256(workspaceId, staged.sha256()).orElse(null);
+        if (latest != null
+                && latest.lifecycleStatus() == com.contentaiops.platform.domain.file.FileLifecycleStatus.ARCHIVED)
+            throw new ApplicationExceptions.Conflict("同摘要文件已归档，请先在文件保留页面恢复，不能通过重传绕过归档");
+        ContentFile existing = latest != null
+                        && latest.lifecycleStatus() != com.contentaiops.platform.domain.file.FileLifecycleStatus.DELETED
+                ? latest
+                : null;
+        int revision = latest == null ? 1 : latest.storageRevision() + (existing == null ? 1 : 0);
         if (existing == null && staged.sizeBytes() > limits.workspaceQuotaBytes() - files.sumStoredBytes(workspaceId))
             throw new ApplicationExceptions.BadRequest("工作空间存储配额不足，配额 " + limits.workspaceQuotaBytes() + " 字节");
         try {
             if (existing != null) {
                 ensureStored(existing, staged.path());
-                verify(existing, staged.sha256());
+                verifyStored(existing);
                 outbox.append(OutboxEvent.fileUploaded(workspaceId, existing.id(), OffsetDateTime.now(clock)));
                 return new Stored(existing, existing.id());
             }
@@ -225,12 +233,13 @@ public class FileIntakeService {
                     staged.mimeType(),
                     staged.sha256(),
                     key,
-                    OffsetDateTime.now(clock));
+                    OffsetDateTime.now(clock),
+                    revision);
             // 注册在写入之前，即使写入部分失败也由事务回滚清理唯一候选对象。
             cleanupOnRollback(key);
             storage.put(key, staged.path());
             try {
-                verify(candidate, staged.sha256());
+                verifyStored(candidate);
             } catch (RuntimeException failure) {
                 delete(key);
                 throw failure;
@@ -239,7 +248,7 @@ public class FileIntakeService {
             if (!resolved.id().equals(id)) {
                 delete(key);
                 ensureStored(resolved, staged.path());
-                verify(resolved, staged.sha256());
+                verifyStored(resolved);
             }
             outbox.append(OutboxEvent.fileUploaded(workspaceId, resolved.id(), OffsetDateTime.now(clock)));
             return new Stored(resolved, resolved.id().equals(id) ? null : resolved.id());
@@ -271,13 +280,18 @@ public class FileIntakeService {
         if (!storage.exists(file.objectKey())) storage.put(file.objectKey(), path);
     }
     /** 回读对象校验服务端摘要，避免损坏对象被复用。 */
-    private void verify(ContentFile file, String sha) throws IOException {
+    public void verifyStored(ContentFile file) throws IOException {
         try (InputStream input = storage.open(file.objectKey())) {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[BUFFER_SIZE];
             int read;
-            while ((read = input.read(buf)) != -1) digest.update(buf, 0, read);
-            if (!HexFormat.of().formatHex(digest.digest()).equals(sha))
+            long actualSize = 0;
+            while ((read = input.read(buf)) != -1) {
+                actualSize += read;
+                digest.update(buf, 0, read);
+            }
+            if (actualSize != file.sizeBytes()
+                    || !HexFormat.of().formatHex(digest.digest()).equals(file.sha256()))
                 throw new ApplicationExceptions.BadRequest("存储对象摘要核对失败，请重新上传");
         } catch (NoSuchAlgorithmException error) {
             throw new IllegalStateException(error);

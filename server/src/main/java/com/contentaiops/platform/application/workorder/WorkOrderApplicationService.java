@@ -385,8 +385,9 @@ public class WorkOrderApplicationService {
             String notes,
             UUID actorId,
             RequestMetadata request) {
-        // 校验制作执行权限，加锁并校验乐观锁版本
+        // 空间锁串行化稿件引用与文件归档，随后检查制作执行权限和制作单版本。
         access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_EXECUTE, request);
+        workspaces.lockQualification(workspaceId);
         WorkOrder current = locked(workspaceId, workOrderId, expectedVersion);
         // 幂等校验：同一制作单内相同提交人幂等键重复提交时，内容一致则返回已有稿件
         DeliverableVersion existing = orders.findDeliverableByRequest(workspaceId, workOrderId, actorId, requestKey)
@@ -410,6 +411,8 @@ public class WorkOrderApplicationService {
             if (!attachment.createdBy().equals(actorId)) {
                 throw new ApplicationExceptions.Forbidden("只能提交本人上传的稿件文件");
             }
+            if (attachment.file().lifecycleStatus() != com.contentaiops.platform.domain.file.FileLifecycleStatus.ACTIVE)
+                throw new ApplicationExceptions.Conflict("已归档或物理清理的文件不能创建版本或提交稿件");
             if (Set.of(SecurityStatus.INFECTED, SecurityStatus.SCAN_FAILED)
                     .contains(attachment.file().securityStatus())) {
                 throw new ApplicationExceptions.Conflict("隔离或安全检查失败的文件不能提交审核");
@@ -523,7 +526,8 @@ public class WorkOrderApplicationService {
         for (UUID fileId : deliverable.fileIds()) {
             ContentFile file = files.findById(workspaceId, fileId)
                     .orElseThrow(() -> new ApplicationExceptions.NotFound("稿件文件不存在"));
-            if (file.securityStatus() != SecurityStatus.CLEAN) {
+            if (file.lifecycleStatus() != com.contentaiops.platform.domain.file.FileLifecycleStatus.ACTIVE
+                    || file.securityStatus() != SecurityStatus.CLEAN) {
                 throw new ApplicationExceptions.Conflict("稿件文件必须通过安全扫描后才能发布");
             }
             if (!file.sha256().equals(deliverable.fileDigests().get(fileId))) {

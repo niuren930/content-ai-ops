@@ -14,6 +14,17 @@ public class ContentFileEntity {
     private UUID id;
     /** 所属工作空间 ID。 */
     private UUID workspaceId;
+    /** 文件业务生命周期，与扫描和上传状态独立。 */
+    private String lifecycleStatus;
+    /** 返回文件生命周期，未填充的旧测试投影默认为可用。 */
+    public String getLifecycleStatus() {
+        return lifecycleStatus == null ? "ACTIVE" : lifecycleStatus;
+    }
+    /** 设置文件生命周期。 */
+    public void setLifecycleStatus(String value) {
+        lifecycleStatus = value;
+    }
+
     /** 原始文件名。 */
     private String originalName;
     /** 文件字节数。 */

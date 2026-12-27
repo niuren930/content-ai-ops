@@ -27,6 +27,8 @@ public enum FileDownloadPolicy {
 
     /** 仅允许扫描通过的文件继续下载，风险和失败返回禁止访问，未完成返回冲突。 */
     public void requireClean(ContentFile file) {
+        if (file.lifecycleStatus() != com.contentaiops.platform.domain.file.FileLifecycleStatus.ACTIVE)
+            throw new ApplicationExceptions.Conflict("文件已归档或物理清理，不能下载");
         switch (file.securityStatus()) {
             case CLEAN -> {}
             case INFECTED -> throw new ApplicationExceptions.Forbidden(quarantined);

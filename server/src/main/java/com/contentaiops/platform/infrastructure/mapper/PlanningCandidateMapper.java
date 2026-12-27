@@ -36,7 +36,7 @@ public interface PlanningCandidateMapper {
                      LIMIT 1))
             LEFT JOIN LATERAL (
                 SELECT count(*) AS file_count,
-                       count(*) FILTER (WHERE fo.security_status <> 'CLEAN' OR fo.upload_status <> 'IMPORTED') AS unsafe_count,
+                       count(*) FILTER (WHERE fo.security_status <> 'CLEAN' OR fo.upload_status <> 'IMPORTED' OR fo.lifecycle_status != 'ACTIVE') AS unsafe_count,
                        coalesce(string_agg(fo.sha256, '|' ORDER BY fo.sha256), '') AS logical_digest
                 FROM asset_version_file avf
                 JOIN file_object fo
@@ -71,7 +71,7 @@ public interface PlanningCandidateMapper {
              <foreach collection="versionIds" item="versionId" open="(" separator="," close=")">#{versionId}</foreach>
             LEFT JOIN LATERAL (
                 SELECT count(*) AS file_count,
-                       count(*) FILTER (WHERE fo.security_status != 'CLEAN' OR fo.upload_status != 'IMPORTED') AS unsafe_count,
+                       count(*) FILTER (WHERE fo.security_status != 'CLEAN' OR fo.upload_status != 'IMPORTED' OR fo.lifecycle_status != 'ACTIVE') AS unsafe_count,
                        coalesce(string_agg(fo.sha256, '|' ORDER BY fo.sha256), '') AS logical_digest
                 FROM asset_version_file avf
                 JOIN file_object fo

@@ -2,6 +2,16 @@ package com.contentaiops.platform.domain.audit;
 
 /** 审计动作代码。与数据库中保存的字符串一一对应，新增动作时在此登记。 */
 public enum AuditAction {
+    /** 查看文件生命周期元数据。 */
+    FILE_LIFECYCLE_READ,
+    /** 业务归档文件并保留字节。 */
+    FILE_ARCHIVE,
+    /** 核对完整性后恢复文件。 */
+    FILE_RESTORE,
+    /** 二次确认后物理清理无引用文件。 */
+    FILE_PURGE,
+    /** 管理员修改空间文件保留策略。 */
+    FILE_RETENTION_UPDATE,
     /** 管理员修改空间上传限制。 */
     UPLOAD_POLICY_UPDATE,
     /** 上传尝试因网络或后台超时收敛而失败。 */

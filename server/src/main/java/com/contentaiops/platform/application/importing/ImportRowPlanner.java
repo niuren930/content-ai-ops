@@ -611,6 +611,33 @@ public class ImportRowPlanner {
                     "匹配到的文件对象不存在，请重新上传：" + fileKey,
                     now);
         }
+        if (file.lifecycleStatus() != com.contentaiops.platform.domain.file.FileLifecycleStatus.ACTIVE) {
+            return failedRow(
+                    workspaceId,
+                    importJobId,
+                    record.rowNo(),
+                    externalKey,
+                    rawData,
+                    title,
+                    typeCode,
+                    fileKey,
+                    scenarioCode,
+                    tags,
+                    sourceLabel,
+                    licenseRef,
+                    validFromRaw,
+                    validToRaw,
+                    validFrom,
+                    validUntil,
+                    matchedJob.id(),
+                    file.id(),
+                    normalizedFileKey,
+                    missingFields,
+                    missingEvidence,
+                    "FILE_ARCHIVED",
+                    "文件已归档或物理清理，禁止导入：" + fileKey,
+                    now);
+        }
         if (file.securityStatus() == SecurityStatus.INFECTED) {
             return failedRow(
                     workspaceId,

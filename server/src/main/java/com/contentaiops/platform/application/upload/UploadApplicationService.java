@@ -222,6 +222,8 @@ public class UploadApplicationService {
         ContentFile file = files.findById(context.workspaceId(), job.fileObjectId())
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.FILE_NOT_FOUND));
         // 异步安全扫描可能在上传后更新状态，确认前再次拦截风险或扫描失败文件。
+        if (file.lifecycleStatus() != com.contentaiops.platform.domain.file.FileLifecycleStatus.ACTIVE)
+            throw new ApplicationExceptions.Conflict("文件已归档或物理清理，请先恢复可用文件");
         if (file.securityStatus() == SecurityStatus.INFECTED || file.securityStatus() == SecurityStatus.SCAN_FAILED) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.UPLOAD_FILE_BLOCKED);
         }

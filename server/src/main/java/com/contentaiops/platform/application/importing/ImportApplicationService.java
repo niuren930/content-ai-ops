@@ -297,6 +297,8 @@ public class ImportApplicationService {
             UUID actorId,
             RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
+        // 文件生命周期和行级预校验在同一空间资格水位下，禁止预校验后被并发归档。
+        workspaces.lockQualification(workspaceId);
         // 锁定导入任务行串行化并发确认；受派范围成员只能确认本人创建的导入任务。
         ImportJob job = importJobs
                 .lockById(context.workspaceId(), importJobId)
@@ -500,6 +502,9 @@ public class ImportApplicationService {
                 files.findById(context.workspaceId(), row.fileObjectId()).orElse(null);
         if (file == null) {
             return RowOutcome.failed(row, action, target, previous, "FILE_NOT_FOUND", "匹配的文件对象不存在");
+        }
+        if (file.lifecycleStatus() != com.contentaiops.platform.domain.file.FileLifecycleStatus.ACTIVE) {
+            return RowOutcome.failed(row, action, target, previous, "FILE_ARCHIVED", "文件已归档或物理清理，禁止导入");
         }
         if (file.securityStatus() == SecurityStatus.INFECTED) {
             return RowOutcome.failed(row, action, target, previous, "FILE_BLOCKED", "文件存在安全风险，禁止导入");

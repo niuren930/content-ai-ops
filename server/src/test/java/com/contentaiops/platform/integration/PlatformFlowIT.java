@@ -77,6 +77,8 @@ class PlatformFlowIT {
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("content-ai-ops.storage.root", () -> STORAGE_ROOT.toString());
         registry.add("content-ai-ops.processing.scheduling-enabled", () -> "false");
+        // 锁竞争超过十秒必须使测试失败，防止独立审计等待外层事务时无限挂起。
+        registry.add("spring.datasource.hikari.connection-init-sql", () -> "SET lock_timeout = '10s'");
     }
 
     @Autowired
@@ -1275,6 +1277,754 @@ class PlatformFlowIT {
         assertThat(jdbcTemplate.queryForObject(
                         "SELECT count(*) FROM asset WHERE workspace_id=?", Long.class, UUID.fromString(workspace)))
                 .isZero();
+    }
+
+    @Autowired
+    private com.contentaiops.platform.application.port.out.file.ContentFileRepository lifecycleFiles;
+
+    @Autowired
+    private com.contentaiops.platform.application.port.out.file.FileStorage lifecycleStorage;
+
+    @Autowired
+    private com.contentaiops.platform.application.file.FileLifecycleService fileLifecycle;
+
+    @Autowired
+    private org.springframework.transaction.PlatformTransactionManager lifecycleTransactions;
+
+    /** 默认删除归档保留字节，旧版本拒绝，损坏内容不能恢复或复用。 */
+    @Test
+    void fileArchiveRestoreAndIntegrityPreserveOriginalBytesAndSafety() throws Exception {
+        String owner = registerAndLogin("life-archive");
+        String ws = createWorkspace(owner, "归档恢复");
+        String asset = createAsset(owner, ws, "生命周期草稿");
+        String root = "/api/v1/workspaces/" + ws;
+        byte[] bytes = "lifecycle source".getBytes(StandardCharsets.UTF_8);
+        String id = dataValue(
+                uploadFile(owner, ws, asset, "source.txt", "text/plain", bytes)
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        processing.runBatch(100);
+        var current = fileLifecycleForTest(owner, root, id);
+        long version = current.path("lockVersion").asLong();
+        mockMvc.perform(post(root + "/files/" + id + "/archive")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", version + 1, "reason", "错误版本"))))
+                .andExpect(status().isConflict());
+        var archived =
+                dataNode(mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                                        root + "/files/" + id)
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(
+                                        Map.of("lockVersion", version, "reason", "不再使用"))))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.lifecycleStatus").value("ARCHIVED"))
+                        .andReturn());
+        var file = lifecycleFiles
+                .findById(UUID.fromString(ws), UUID.fromString(id))
+                .orElseThrow();
+        assertThat(lifecycleStorage.exists(file.objectKey())).isTrue();
+        assertThat(lifecycleFiles.sumStoredBytes(UUID.fromString(ws))).isEqualTo(bytes.length);
+        mockMvc.perform(get(root + "/files")
+                        .param("lifecycleStatus", "ARCHIVED")
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].fileId").value(id))
+                .andExpect(jsonPath("$.data.items.length()").value(1));
+        mockMvc.perform(get(root + "/files/" + id + "/content").header("satoken", owner))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(root + "/assets/" + asset + "/files").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].lifecycleStatus").value("ARCHIVED"));
+        uploadFile(owner, ws, asset, "again.txt", "text/plain", bytes).andExpect(status().isConflict());
+        Files.write(STORAGE_ROOT.resolve(file.objectKey()), "corrupt".getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(post(root + "/files/" + id + "/restore")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion", archived.path("lockVersion").asLong(), "reason", "核对恢复"))))
+                .andExpect(status().isBadRequest());
+        assertThat(fileLifecycleForTest(owner, root, id).path("lifecycleStatus").asText())
+                .isEqualTo("ARCHIVED");
+        Files.write(STORAGE_ROOT.resolve(file.objectKey()), bytes);
+        mockMvc.perform(post(root + "/files/" + id + "/restore")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion", archived.path("lockVersion").asLong(), "reason", "补正后恢复"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lifecycleStatus").value("ACTIVE"))
+                .andExpect(jsonPath("$.data.securityStatus").value("CLEAN"));
+        mockMvc.perform(get(root + "/files/" + id + "/content").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(bytes));
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id=? AND object_id=? AND action IN ('FILE_ARCHIVE','FILE_RESTORE')",
+                        Long.class,
+                        UUID.fromString(ws),
+                        UUID.fromString(id)))
+                .isEqualTo(2);
+    }
+
+    /** 只读组合角色不扩大生命周期写入范围，共享去重对象也不能由制作人全局改动。 */
+    @Test
+    void fileLifecycleSeparatesReadWriteAndSharedOwnership() throws Exception {
+        String owner = registerAndLogin("life-scope-owner");
+        String producer = registerAndLogin("life-scope-producer");
+        String outsider = registerAndLogin("life-scope-outside");
+        String ws = createWorkspace(owner, "生命周期范围");
+        addMember(owner, ws, producer, List.of("VIEWER", "PRODUCER"));
+        String root = "/api/v1/workspaces/" + ws;
+        String asset = createAsset(owner, ws, "他人草稿");
+        byte[] bytes = "shared lifecycle".getBytes(StandardCharsets.UTF_8);
+        String id = dataValue(
+                uploadFile(owner, ws, asset, "shared.txt", "text/plain", bytes)
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        var visible = fileLifecycleForTest(producer, root, id);
+        assertThat(visible.path("canManage").asBoolean()).isFalse();
+        mockMvc.perform(post(root + "/files/" + id + "/archive")
+                        .header("satoken", producer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion", visible.path("lockVersion").asLong(), "reason", "越权"))))
+                .andExpect(status().isNotFound());
+        String ownAsset = createAsset(producer, ws, "本人草稿");
+        uploadFile(producer, ws, ownAsset, "shared.txt", "text/plain", bytes)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.fileId").value(id));
+        assertThat(fileLifecycleForTest(producer, root, id).path("canManage").asBoolean())
+                .isFalse();
+        String own = dataValue(
+                uploadFile(
+                                producer,
+                                ws,
+                                ownAsset,
+                                "own.txt",
+                                "text/plain",
+                                "mine only".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        var ownView = fileLifecycleForTest(producer, root, own);
+        mockMvc.perform(post(root + "/files/" + own + "/archive")
+                        .header("satoken", producer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion", ownView.path("lockVersion").asLong(), "reason", "本人归档"))))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(root + "/files").header("satoken", outsider)).andExpect(status().isForbidden());
+        String privateId = dataValue(
+                uploadFile(
+                                owner,
+                                ws,
+                                asset,
+                                "private.txt",
+                                "text/plain",
+                                "private source".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        var member = currentMembership(producer, ws);
+        updateMember(
+                        owner,
+                        ws,
+                        member.path("userId").asText(),
+                        List.of("PRODUCER"),
+                        "ACTIVE",
+                        member.path("lockVersion").asLong())
+                .andExpect(status().isOk());
+        mockMvc.perform(get(root + "/files/" + privateId + "/lifecycle").header("satoken", producer))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get(root + "/files")
+                        .param("lifecycleStatus", "ARCHIVED")
+                        .header("satoken", producer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].fileId").value(own));
+        String otherWs = createWorkspace(owner, "另一个空间");
+        mockMvc.perform(get("/api/v1/workspaces/" + otherWs + "/files/" + id + "/lifecycle")
+                        .header("satoken", owner))
+                .andExpect(status().isNotFound());
+    }
+
+    /** 归档与不可变版本确认使用同一空间锁，不能提交引用归档文件的版本。 */
+    @Test
+    void archiveRacingVersionConfirmationNeverBreaksFrozenReferences() throws Exception {
+        String owner = registerAndLogin("life-race");
+        String ws = createWorkspace(owner, "归档引用竞争");
+        String root = "/api/v1/workspaces/" + ws;
+        String asset = createAsset(owner, ws, "版本目标");
+        var upload = dataNode(
+                uploadJob(owner, ws, "", "race.txt", "text/plain", "race source".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn());
+        String file = upload.path("fileId").asText();
+        String job = upload.path("id").asText();
+        long version =
+                fileLifecycleForTest(owner, root, file).path("lockVersion").asLong();
+        String body = objectMapper.writeValueAsString(Map.of(
+                "action",
+                "APPEND_VERSION",
+                "assetId",
+                asset,
+                "content",
+                Map.of("title", "并发稿件", "typeCode", "guide", "fileIds", List.of(file), "sourceLicense", Map.of())));
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var archive = executor.submit(() -> {
+                if (!gate.await(10, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("并发归档等待超时");
+                return mockMvc.perform(post(root + "/files/" + file + "/archive")
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(
+                                        Map.of("lockVersion", version, "reason", "归档竞争"))))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus();
+            });
+            var confirm = executor.submit(() -> {
+                if (!gate.await(10, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("并发确认等待超时");
+                return mockMvc.perform(post(root + "/upload-jobs/" + job + "/confirm")
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body))
+                        .andReturn()
+                        .getResponse()
+                        .getStatus();
+            });
+            gate.countDown();
+            assertThat(List.of(
+                            archive.get(10, java.util.concurrent.TimeUnit.SECONDS),
+                            confirm.get(10, java.util.concurrent.TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+        var after = fileLifecycleForTest(owner, root, file);
+        if (after.path("lifecycleStatus").asText().equals("ARCHIVED")) {
+            mockMvc.perform(post(root + "/files/" + file + "/restore")
+                            .header("satoken", owner)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "lockVersion", after.path("lockVersion").asLong(), "reason", "验证版本保护"))))
+                    .andExpect(status().isOk());
+            mockMvc.perform(post(root + "/upload-jobs/" + job + "/confirm")
+                            .header("satoken", owner)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isOk());
+        }
+        var frozen = fileLifecycleForTest(owner, root, file);
+        assertThat(frozen.path("archiveBlockers").toString()).contains("ASSET_VERSION");
+        mockMvc.perform(post(root + "/files/" + file + "/archive")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("lockVersion", frozen.path("lockVersion").asLong(), "reason", "不可破坏快照"))))
+                .andExpect(status().isConflict());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM asset_version_file vf JOIN file_object fo ON fo.workspace_id=vf.workspace_id AND fo.id=vf.file_id WHERE vf.workspace_id=? AND fo.lifecycle_status!='ACTIVE'",
+                        Long.class,
+                        UUID.fromString(ws)))
+                .isZero();
+    }
+
+    /** 管理身份只配置保留策略，不隐式获得文件正文或清理权限。 */
+    @Test
+    void fileRetentionPolicyEnforcesAdminVersionAndContentPermission() throws Exception {
+        String admin = registerAndLogin("life-policy-admin");
+        String ws = createAdministrativeWorkspace(admin, "保留配置");
+        String root = "/api/v1/workspaces/" + ws;
+        mockMvc.perform(get(root + "/file-retention-policy").header("satoken", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.minimumRetentionDays").value(30))
+                .andExpect(jsonPath("$.data.physicalDeletionEnabled").value(false));
+        mockMvc.perform(get(root + "/files").header("satoken", admin)).andExpect(status().isForbidden());
+        mockMvc.perform(put(root + "/file-retention-policy")
+                        .header("satoken", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"minimumRetentionDays\":0,\"physicalDeletionEnabled\":true,\"lockVersion\":0}"))
+                .andExpect(status().isBadRequest());
+        setRetentionForTest(admin, root, 1, true, 0);
+        mockMvc.perform(put(root + "/file-retention-policy")
+                        .header("satoken", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"minimumRetentionDays\":7,\"physicalDeletionEnabled\":false,\"lockVersion\":0}"))
+                .andExpect(status().isConflict());
+        var orphan = createLifecycleOrphan(
+                ws, "admin-orphan", OffsetDateTime.now(clock).minusDays(40));
+        mockMvc.perform(post(root + "/files/" + orphan.id() + "/purge")
+                        .header("satoken", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                0,
+                                "sha256",
+                                orphan.sha256(),
+                                "confirmation",
+                                "DELETE " + orphan.id(),
+                                "reason",
+                                "管理员无正文权"))))
+                .andExpect(status().isForbidden());
+        assertThat(lifecycleStorage.exists(orphan.objectKey())).isTrue();
+    }
+
+    /** 物理清理保护审计与保留期，普通业务文件不会因任务取消而变成可删对象。 */
+    @Test
+    void physicalPurgeRejectsRetentionAndAuditReferences() throws Exception {
+        String owner = registerAndLogin("life-purge-protected");
+        String ws = createWorkspace(owner, "清理保护");
+        String root = "/api/v1/workspaces/" + ws;
+        var orphan = createLifecycleOrphan(ws, "young orphan", OffsetDateTime.now(clock));
+        setRetentionForTest(owner, root, 1, true, 0);
+        var young = fileLifecycleForTest(owner, root, orphan.id().toString());
+        assertThat(young.path("deletionBlockers").toString()).contains("RETENTION_PERIOD");
+        mockMvc.perform(post(root + "/files/" + orphan.id() + "/purge")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                0,
+                                "sha256",
+                                orphan.sha256(),
+                                "confirmation",
+                                "DELETE " + orphan.id(),
+                                "reason",
+                                "仍在保留期"))))
+                .andExpect(status().isConflict());
+        jdbcTemplate.update(
+                "UPDATE file_object SET created_at=created_at-interval '40 days' WHERE workspace_id=? AND id=?",
+                UUID.fromString(ws),
+                orphan.id());
+        var audited = fileLifecycleForTest(owner, root, orphan.id().toString());
+        assertThat(audited.path("deletionBlockers").toString()).contains("AUDIT");
+        assertThat(audited.path("canPurge").asBoolean()).isFalse();
+        mockMvc.perform(post(root + "/files/" + orphan.id() + "/purge")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                0,
+                                "sha256",
+                                orphan.sha256(),
+                                "confirmation",
+                                "DELETE " + orphan.id(),
+                                "reason",
+                                "到期仍须保护审计"))))
+                .andExpect(status().isConflict());
+        assertThat(lifecycleStorage.exists(orphan.objectKey())).isTrue();
+        assertThat(lifecycleFiles
+                        .findById(UUID.fromString(ws), orphan.id())
+                        .orElseThrow()
+                        .lifecycleStatus()
+                        .name())
+                .isEqualTo("ACTIVE");
+    }
+
+    /** 无引用遗留文件须二次确认，回滚恢复字节，成功后保留墓碑且再次上传另建修订。 */
+    @Test
+    void unreferencedPurgeRollsBackBytesAndAllowsANewStorageRevision() throws Exception {
+        String owner = registerAndLogin("life-purge-orphan");
+        String ws = createWorkspace(owner, "孤立文件清理");
+        String root = "/api/v1/workspaces/" + ws;
+        var orphan = createLifecycleOrphan(
+                ws, "old orphan source", OffsetDateTime.now(clock).minusDays(40));
+        setRetentionForTest(owner, root, 1, true, 0);
+        var snapshot = fileLifecycleForTest(owner, root, orphan.id().toString());
+        assertThat(snapshot.path("canPurge").asBoolean()).isTrue();
+        String actor = currentMembership(owner, ws).path("userId").asText();
+        var tx = new org.springframework.transaction.support.TransactionTemplate(lifecycleTransactions);
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
+                    fileLifecycle.purge(
+                            UUID.fromString(ws),
+                            orphan.id(),
+                            0,
+                            "DELETE " + orphan.id(),
+                            orphan.sha256(),
+                            "回滚演练",
+                            UUID.fromString(actor),
+                            new com.contentaiops.platform.application.context.RequestMetadata(
+                                    "purge-rollback", "purge-rollback"));
+                    throw new IllegalStateException("回滚清理事务");
+                }))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("回滚清理事务");
+        assertThat(lifecycleStorage.exists(orphan.objectKey())).isTrue();
+        try (var restored = lifecycleStorage.open(orphan.objectKey())) {
+            assertThat(restored.readAllBytes()).isEqualTo("old orphan source".getBytes(StandardCharsets.UTF_8));
+        }
+
+        assertThat(lifecycleFiles
+                        .findById(UUID.fromString(ws), orphan.id())
+                        .orElseThrow()
+                        .lifecycleStatus()
+                        .name())
+                .isEqualTo("ACTIVE");
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id=? AND object_id=? AND action='FILE_PURGE'",
+                        Long.class,
+                        UUID.fromString(ws),
+                        orphan.id()))
+                .isZero();
+        mockMvc.perform(post(root + "/files/" + orphan.id() + "/purge")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                0,
+                                "sha256",
+                                orphan.sha256(),
+                                "confirmation",
+                                "DELETE wrong",
+                                "reason",
+                                "错误确认"))))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post(root + "/files/" + orphan.id() + "/purge")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                0,
+                                "sha256",
+                                orphan.sha256(),
+                                "confirmation",
+                                "DELETE " + orphan.id(),
+                                "reason",
+                                "核对后清理"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lifecycleStatus").value("DELETED"));
+        assertThat(lifecycleStorage.exists(orphan.objectKey())).isFalse();
+        assertThat(lifecycleFiles.sumStoredBytes(UUID.fromString(ws))).isZero();
+        var tombstone = fileLifecycleForTest(owner, root, orphan.id().toString());
+        mockMvc.perform(post(root + "/files/" + orphan.id() + "/restore")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion", tombstone.path("lockVersion").asLong(), "reason", "不可恢复"))))
+                .andExpect(status().isConflict());
+        String asset = createAsset(owner, ws, "新修订目标");
+        var uploaded = dataNode(uploadFile(
+                        owner,
+                        ws,
+                        asset,
+                        "again.txt",
+                        "text/plain",
+                        "old orphan source".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated())
+                .andReturn());
+        assertThat(uploaded.path("fileId").asText()).isNotEqualTo(orphan.id().toString());
+        assertThat(uploaded.path("storageRevision").asInt()).isEqualTo(2);
+        assertThat(lifecycleFiles
+                        .findById(UUID.fromString(ws), orphan.id())
+                        .orElseThrow()
+                        .lifecycleStatus()
+                        .name())
+                .isEqualTo("DELETED");
+    }
+
+    /** 历史上传人降级为制作人后，不能更改归属他人的资产附件。 */
+    @Test
+    void lifecycleWritesFollowCurrentAssetOwnershipAfterRoleDowngrade() throws Exception {
+        String owner = registerAndLogin("life-review-former-operator");
+        String producer = registerAndLogin("life-review-asset-owner");
+        String ws = createWorkspace(owner, "生命周期当前归属");
+        addMember(owner, ws, producer, List.of("PRODUCER"));
+        String root = "/api/v1/workspaces/" + ws;
+        String otherAsset = createAsset(producer, ws, "他人的草稿");
+        String ownAsset = createAsset(owner, ws, "运营本人的草稿");
+        String active = dataValue(
+                uploadFile(
+                                owner,
+                                ws,
+                                otherAsset,
+                                "active.txt",
+                                "text/plain",
+                                "other active source".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        String archived = dataValue(
+                uploadFile(
+                                owner,
+                                ws,
+                                otherAsset,
+                                "archived.txt",
+                                "text/plain",
+                                "other archived source".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        var before = fileLifecycleForTest(owner, root, archived);
+        mockMvc.perform(post(root + "/files/" + archived + "/archive")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("lockVersion", before.path("lockVersion").asLong(), "reason", "运营阶段归档"))))
+                .andExpect(status().isOk());
+        String own = dataValue(
+                uploadFile(owner, ws, ownAsset, "mine.txt", "text/plain", "own source".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        var member = currentMembership(owner, ws);
+        updateMember(
+                        owner,
+                        ws,
+                        member.path("userId").asText(),
+                        List.of("OWNER", "PRODUCER", "VIEWER"),
+                        "ACTIVE",
+                        member.path("lockVersion").asLong())
+                .andExpect(status().isOk());
+        for (String id : List.of(active, archived)) {
+            var current = fileLifecycleForTest(owner, root, id);
+            assertThat(current.path("canManage").asBoolean()).isFalse();
+            String action = id.equals(active) ? "archive" : "restore";
+            mockMvc.perform(post(root + "/files/" + id + "/" + action)
+                            .header("satoken", owner)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "lockVersion", current.path("lockVersion").asLong(), "reason", "旧上传身份不能替代当前归属"))))
+                    .andExpect(status().isNotFound());
+        }
+        assertThat(fileLifecycleForTest(owner, root, own).path("canManage").asBoolean())
+                .isTrue();
+        assertThat(fileLifecycleForTest(owner, root, active)
+                        .path("lifecycleStatus")
+                        .asText())
+                .isEqualTo("ACTIVE");
+        assertThat(fileLifecycleForTest(owner, root, archived)
+                        .path("lifecycleStatus")
+                        .asText())
+                .isEqualTo("ARCHIVED");
+    }
+
+    /** 元数据分页与单项检查同样保护暂存文件，转派后旧制作人失去入口，独立合法复用仍可读。 */
+    @Test
+    void lifecycleMetadataPreservesStagingIsolationAndReassignment() throws Exception {
+        String owner = registerAndLogin("life-review-stage-owner");
+        String old = registerAndLogin("life-review-stage-old");
+        String next = registerAndLogin("life-review-stage-next");
+        String reader = registerAndLogin("life-review-stage-reader");
+        String ws = createWorkspace(owner, "暂存元数据范围");
+        String root = "/api/v1/workspaces/" + ws;
+        String oldId = addMember(owner, ws, old, List.of("VIEWER", "PRODUCER"))
+                .path("userId")
+                .asText();
+        String nextId =
+                addMember(owner, ws, next, List.of("PRODUCER")).path("userId").asText();
+        String readerId = addMember(owner, ws, reader, List.of("VIEWER", "REVIEWER", "PUBLISHER"))
+                .path("userId")
+                .asText();
+        var order = createLifecycleOrderForTest(owner, root, oldId, readerId);
+        String staging = order.path("stagingAssetId").asText();
+        String privateFile = dataValue(
+                uploadFile(
+                                old,
+                                ws,
+                                staging,
+                                "private.txt",
+                                "text/plain",
+                                "private draft bytes".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        byte[] sharedBytes = "independent shared bytes".getBytes(StandardCharsets.UTF_8);
+        String shared = dataValue(
+                uploadFile(old, ws, staging, "shared.txt", "text/plain", sharedBytes)
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        assertThat(fileLifecycleForTest(old, root, privateFile)
+                        .path("canManage")
+                        .asBoolean())
+                .isTrue();
+        mockMvc.perform(get(root + "/files").header("satoken", reader))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(get(root + "/files/" + privateFile + "/lifecycle").header("satoken", reader))
+                .andExpect(status().isNotFound());
+        assertThat(fileLifecycleForTest(owner, root, privateFile).path("fileId").asText())
+                .isEqualTo(privateFile);
+        String regular = createAsset(owner, ws, "独立合法复用");
+        uploadFile(owner, ws, regular, "regular.txt", "text/plain", sharedBytes)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.fileId").value(shared));
+        mockMvc.perform(get(root + "/files").header("satoken", reader))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].fileId").value(shared));
+        assertThat(fileLifecycleForTest(reader, root, shared).path("fileId").asText())
+                .isEqualTo(shared);
+        long oldVersion =
+                fileLifecycleForTest(old, root, privateFile).path("lockVersion").asLong();
+        mockMvc.perform(post(root + "/work-orders/" + order.path("id").asText() + "/assign")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "lockVersion",
+                                order.path("lockVersion").asLong(),
+                                "assigneeId",
+                                nextId,
+                                "reviewerId",
+                                readerId,
+                                "dueAt",
+                                OffsetDateTime.now(clock).plusDays(2)))))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(root + "/files/" + privateFile + "/lifecycle").header("satoken", old))
+                .andExpect(status().isNotFound());
+        var oldList = dataNode(mockMvc.perform(get(root + "/files").header("satoken", old))
+                .andExpect(status().isOk())
+                .andReturn());
+        assertThat(oldList.path("items").findValuesAsText("fileId")).doesNotContain(privateFile);
+        mockMvc.perform(post(root + "/files/" + privateFile + "/archive")
+                        .header("satoken", old)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("lockVersion", oldVersion, "reason", "转派后不能再归档"))))
+                .andExpect(status().isNotFound());
+        assertThat(fileLifecycleForTest(owner, root, privateFile)
+                        .path("lifecycleStatus")
+                        .asText())
+                .isEqualTo("ACTIVE");
+    }
+
+    /** 通过计划、缺口和制作单真实用例建立暂存归属，避免直接修改安全范围表。 */
+    private JsonNode createLifecycleOrderForTest(String owner, String root, String assignee, String reviewer)
+            throws Exception {
+        var now = OffsetDateTime.now(clock);
+        String plan = dataNode(mockMvc.perform(post(root + "/plans")
+                                .header("satoken", owner)
+                                .header("Idempotency-Key", UUID.randomUUID())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(Map.of(
+                                        "title",
+                                        "暂存隔离计划",
+                                        "purpose",
+                                        "EXTERNAL",
+                                        "audience",
+                                        "group",
+                                        "channel",
+                                        "LOCAL",
+                                        "region",
+                                        "CN",
+                                        "timezone",
+                                        "UTC",
+                                        "useFrom",
+                                        now.plusDays(5),
+                                        "useUntil",
+                                        now.plusDays(10),
+                                        "preparationDeadline",
+                                        now.plusDays(1)))))
+                        .andExpect(status().isCreated())
+                        .andReturn())
+                .path("id")
+                .asText();
+        String planRoot = root + "/plans/" + plan;
+        mockMvc.perform(post(planRoot + "/requirements")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "stableKey",
+                                "draft",
+                                "title",
+                                "草稿需求",
+                                "typeCode",
+                                "guide",
+                                "quantity",
+                                1,
+                                "required",
+                                true,
+                                "deadlineAt",
+                                now.plusDays(3),
+                                "acceptanceItems",
+                                List.of("CONTENT_CORRECT"),
+                                "changeReason",
+                                "隔离回归"))))
+                .andExpect(status().isCreated());
+        long version = dataNode(mockMvc.perform(get(planRoot).header("satoken", owner))
+                        .andExpect(status().isOk())
+                        .andReturn())
+                .path("lockVersion")
+                .asLong();
+        mockMvc.perform(post(planRoot + "/activate")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", version))))
+                .andExpect(status().isOk());
+        var coverage = dataNode(mockMvc.perform(post(planRoot + "/coverage/recalculate")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID()))
+                .andExpect(status().isOk())
+                .andReturn());
+        var gap = coverage.path("gaps").get(0);
+        return dataNode(mockMvc.perform(post(root + "/work-orders")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "gapId",
+                                gap.path("id").asText(),
+                                "requirementRevisionId",
+                                gap.path("requirementRevisionId").asText(),
+                                "path",
+                                "CREATE",
+                                "title",
+                                "隔离稿件",
+                                "formatSpec",
+                                "文本",
+                                "quantity",
+                                1,
+                                "assigneeId",
+                                assignee,
+                                "reviewerId",
+                                reviewer,
+                                "dueAt",
+                                now.plusDays(2)))))
+                .andExpect(status().isCreated())
+                .andReturn());
+    }
+
+    /** 真实 API 读取当前生命周期与版本，避免测试依赖私有状态。 */
+    private JsonNode fileLifecycleForTest(String token, String root, String file) throws Exception {
+        return dataNode(
+                mockMvc.perform(get(root + "/files/" + file + "/lifecycle").header("satoken", token))
+                        .andExpect(status().isOk())
+                        .andReturn());
+    }
+    /** 测试通过管理员接口配置策略，不修改业务部署默认值。 */
+    private void setRetentionForTest(String token, String root, int days, boolean enabled, long version)
+            throws Exception {
+        mockMvc.perform(put(root + "/file-retention-policy")
+                        .header("satoken", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "minimumRetentionDays",
+                                days,
+                                "physicalDeletionEnabled",
+                                enabled,
+                                "lockVersion",
+                                version))))
+                .andExpect(status().isOk());
+    }
+    /** 合成无业务引用的遗留对象，专门验证受保护清理；正常上传对象均有历史引用。 */
+    private com.contentaiops.platform.domain.file.ContentFile createLifecycleOrphan(
+            String ws, String text, OffsetDateTime createdAt) throws Exception {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        String sha = java.util.HexFormat.of()
+                .formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        UUID id = UUID.randomUUID();
+        String key = "workspaces/" + ws + "/objects/" + id + ".bin";
+        Path staged = Files.createTempFile("lifecycle-orphan-", ".tmp");
+        try {
+            Files.write(staged, bytes);
+            lifecycleStorage.put(key, staged);
+        } finally {
+            Files.deleteIfExists(staged);
+        }
+        return lifecycleFiles.createOrGet(com.contentaiops.platform.domain.file.ContentFile.create(
+                id, UUID.fromString(ws), "orphan.txt", bytes.length, "text/plain", sha, key, createdAt));
     }
 
     /** 合成测试通过真实 HTTP 创建批次，避免复用业务空间。 */

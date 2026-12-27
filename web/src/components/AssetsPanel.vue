@@ -165,7 +165,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
         <table>
           <thead>
             <tr>
-              <th>文件名</th><th>大小</th><th>类型</th><th>安全状态</th><th>处理状态</th><th>关联时间</th><th>操作</th>
+              <th>文件名</th><th>大小</th><th>类型</th><th>生命周期</th><th>安全状态</th><th>处理状态</th><th>关联时间</th><th>操作</th>
             </tr>
           </thead>
           <tbody>
@@ -173,6 +173,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
               <td>{{ file.originalName }}</td>
               <td>{{ formatBytes(file.sizeBytes) }}</td>
               <td class="mono">{{ file.mimeType }}</td>
+              <td>{{ ({ ACTIVE: '可用', ARCHIVED: '已归档', DELETED: '已物理清理' })[file.lifecycleStatus ?? 'ACTIVE'] }}</td>
               <td>
                 <span class="status-tag" :class="securityTagClass(file.securityStatus)">
                   {{ file.securityStatus }}
@@ -184,7 +185,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
                 <button
                   class="secondary"
                   type="button"
-                  :disabled="props.fileBusy || file.securityStatus !== 'CLEAN'"
+                  :disabled="props.fileBusy || file.securityStatus !== 'CLEAN' || (file.lifecycleStatus ?? 'ACTIVE') !== 'ACTIVE'"
                   @click="emit('downloadAssetFile', file)"
                 >
                   {{ downloadLabel(file.securityStatus) }}
@@ -192,7 +193,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
               </td>
             </tr>
             <tr v-if="props.assetFiles.length === 0">
-              <td colspan="7" class="empty">该资产尚未上传文件</td>
+              <td colspan="8" class="empty">该资产尚未上传文件</td>
             </tr>
           </tbody>
         </table>

@@ -1,4 +1,4 @@
-import type { WorkspaceUploadPolicy, UploadTransferOptions } from '../types/api'
+import type { FileLifecycleStatus, FileLifecycleView, FileRetentionPolicy, WorkspaceUploadPolicy, UploadTransferOptions } from '../types/api'
 import type {
   Asset,
   AssetFile,
@@ -252,6 +252,37 @@ export class PlatformApi {
 
   downloadVersionFile(workspaceId: string, assetId: string, versionId: string, fileId: string) {
     return this.client.download(`/workspaces/${workspaceId}/assets/${assetId}/versions/${versionId}/files/${fileId}/content`)
+  }
+
+  /** 文件生命周期列表按当前对象读取范围分页，不加载文件正文。 */
+  listFiles(workspaceId: string, status: FileLifecycleStatus | '' = '', page = 0, size = 20) {
+    const query = new URLSearchParams({ page: String(page), size: String(size) })
+    if (status) query.set('lifecycleStatus', status)
+    return this.client.request<PageResult<FileLifecycleView>>(`/workspaces/${workspaceId}/files?${query}`)
+  }
+  /** 在操作前读取最新版本、保留期和引用阻断。 */
+  fileLifecycle(workspaceId: string, fileId: string) {
+    return this.client.request<FileLifecycleView>(`/workspaces/${workspaceId}/files/${fileId}/lifecycle`)
+  }
+  /** 默认业务归档保留字节和历史引用。 */
+  archiveFile(workspaceId: string, fileId: string, lockVersion: number, reason: string) {
+    return this.client.request<FileLifecycleView>(`/workspaces/${workspaceId}/files/${fileId}/archive`, { method: 'POST', body: JSON.stringify({ lockVersion, reason }) })
+  }
+  /** 恢复会由服务端核对字节完整性，不改变安全与许可状态。 */
+  restoreFile(workspaceId: string, fileId: string, lockVersion: number, reason: string) {
+    return this.client.request<FileLifecycleView>(`/workspaces/${workspaceId}/files/${fileId}/restore`, { method: 'POST', body: JSON.stringify({ lockVersion, reason }) })
+  }
+  /** 管理员二次确认清理，服务端仍重新检查所有引用和保留策略。 */
+  purgeFile(workspaceId: string, fileId: string, payload: { lockVersion: number; sha256: string; confirmation: string; reason: string }) {
+    return this.client.request<FileLifecycleView>(`/workspaces/${workspaceId}/files/${fileId}/purge`, { method: 'POST', body: JSON.stringify(payload) })
+  }
+  /** 读取空间保留期限与人工清理开关。 */
+  fileRetentionPolicy(workspaceId: string) {
+    return this.client.request<FileRetentionPolicy>(`/workspaces/${workspaceId}/file-retention-policy`)
+  }
+  /** 管理员使用策略并发版本提交完整限制。 */
+  updateFileRetentionPolicy(workspaceId: string, policy: FileRetentionPolicy) {
+    return this.client.request<FileRetentionPolicy>(`/workspaces/${workspaceId}/file-retention-policy`, { method: 'PUT', body: JSON.stringify(policy) })
   }
 
   /** 分页查询指定资产关联的文件。 */

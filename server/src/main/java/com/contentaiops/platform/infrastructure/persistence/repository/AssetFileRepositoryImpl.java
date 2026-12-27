@@ -6,6 +6,7 @@ import com.contentaiops.platform.application.port.out.file.AssetFileRepository;
 import com.contentaiops.platform.domain.file.AssetFile;
 import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.file.ContentProcessingStatus;
+import com.contentaiops.platform.domain.file.FileLifecycleStatus;
 import com.contentaiops.platform.domain.file.SecurityStatus;
 import com.contentaiops.platform.domain.file.UploadStatus;
 import com.contentaiops.platform.infrastructure.mapper.AssetFileMapper;
@@ -99,7 +100,10 @@ public class AssetFileRepositoryImpl implements AssetFileRepository {
                 SecurityStatus.valueOf(row.getSecurityStatus()),
                 ContentProcessingStatus.valueOf(row.getContentProcessingStatus()),
                 row.getStorageRevision(),
-                row.getFileCreatedAt());
+                row.getFileCreatedAt(),
+                row.getFileUpdatedAt(),
+                row.getFileLockVersion(),
+                FileLifecycleStatus.valueOf(row.getLifecycleStatus()));
         return new AssetFile(
                 row.getAttachmentId(),
                 row.getWorkspaceId(),

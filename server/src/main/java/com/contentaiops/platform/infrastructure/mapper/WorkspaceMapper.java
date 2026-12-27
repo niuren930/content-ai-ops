@@ -10,8 +10,8 @@ import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface WorkspaceMapper extends BaseMapper<WorkspaceEntity> {
-    /** 按工作空间 ID 获取行级更新锁（FOR UPDATE），返回锁定行的文本 ID，不存在时返回 null，用于串行化成员资格等变更。 */
-    @Select("SELECT id::text FROM workspace WHERE id = #{workspaceId} FOR UPDATE")
+    /** 资格变更使用 FOR NO KEY UPDATE 串行化，允许独立拒绝审计取得外键键共享锁，避免请求等待自身事务。 */
+    @Select("SELECT id::text FROM workspace WHERE id = #{workspaceId} FOR NO KEY UPDATE")
     String lockQualification(@Param("workspaceId") UUID workspaceId);
 
     /** 分页查询用户当前有效参与的工作空间。 */

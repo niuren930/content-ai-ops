@@ -40,7 +40,7 @@ public interface AssetFileMapper extends BaseMapper<AssetFileEntity> {
     @Select(
             "SELECT af.id AS attachment_id, af.created_by AS attachment_created_by, af.created_at AS attachment_created_at, "
                     + "af.asset_id, fo.id AS file_id, fo.workspace_id, fo.original_name, fo.size_bytes, fo.mime_type, fo.sha256, fo.object_key, "
-                    + "fo.upload_status, fo.security_status, fo.content_processing_status, fo.storage_revision, fo.created_at AS file_created_at "
+                    + "fo.lifecycle_status, fo.updated_at AS file_updated_at, fo.lock_version AS file_lock_version, fo.upload_status, fo.security_status, fo.content_processing_status, fo.storage_revision, fo.created_at AS file_created_at "
                     + "FROM asset_file af JOIN file_object fo ON fo.workspace_id = af.workspace_id AND fo.id = af.file_object_id "
                     + "WHERE af.workspace_id = #{workspaceId} AND af.asset_id = #{assetId} AND " + FILE_VISIBLE
                     + " ORDER BY af.created_at DESC, af.id DESC LIMIT #{limit} OFFSET #{offset}")
@@ -100,6 +100,9 @@ public interface AssetFileMapper extends BaseMapper<AssetFileEntity> {
                    fo.mime_type AS mime_type,
                    fo.sha256 AS sha256,
                    fo.object_key AS object_key,
+                   fo.lifecycle_status AS lifecycle_status,
+                   fo.updated_at AS file_updated_at,
+                   fo.lock_version AS file_lock_version,
                    fo.upload_status AS upload_status,
                    fo.security_status AS security_status,
                    fo.content_processing_status AS content_processing_status,
@@ -130,6 +133,9 @@ public interface AssetFileMapper extends BaseMapper<AssetFileEntity> {
                    fo.mime_type AS mime_type,
                    fo.sha256 AS sha256,
                    fo.object_key AS object_key,
+                   fo.lifecycle_status AS lifecycle_status,
+                   fo.updated_at AS file_updated_at,
+                   fo.lock_version AS file_lock_version,
                    fo.upload_status AS upload_status,
                    fo.security_status AS security_status,
                    fo.content_processing_status AS content_processing_status,

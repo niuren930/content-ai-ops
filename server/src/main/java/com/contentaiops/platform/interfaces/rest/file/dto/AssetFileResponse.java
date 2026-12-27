@@ -17,6 +17,8 @@ public record AssetFileResponse(
         String securityStatus,
         String contentProcessingStatus,
         int storageRevision,
+        String lifecycleStatus,
+        long lockVersion,
         OffsetDateTime createdAt) {
     /** 将领域关联视图转换为 REST 响应。 */
     public static AssetFileResponse from(AssetFile attachment) {
@@ -33,6 +35,8 @@ public record AssetFileResponse(
                 file.securityStatus().name(),
                 file.contentProcessingStatus().name(),
                 file.storageRevision(),
+                file.lifecycleStatus().name(),
+                file.lockVersion(),
                 attachment.createdAt());
     }
 }

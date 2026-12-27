@@ -13,6 +13,8 @@ import WorkOrdersPanel from './WorkOrdersPanel.vue'
 import DistributionPanel from './DistributionPanel.vue'
 import FeedbackPanel from './FeedbackPanel.vue'
 import UploadsPanel from './UploadsPanel.vue'
+import FileLifecyclePanel from './FileLifecyclePanel.vue'
+import FileRetentionPanel from './FileRetentionPanel.vue'
 
 const props = defineProps<{
   api?: PlatformApi
@@ -166,8 +168,8 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :busy="props.busy"
         @create-workspace="emit('createWorkspace', $event)"
       />
+      <template v-else-if="props.page === 'assets' && can('ASSET_READ')">
       <AssetsPanel
-        v-else-if="props.page === 'assets' && can('ASSET_READ')"
         :key="props.selectedWorkspaceId"
         :assets="props.assets"
         :selected-asset-id="props.selectedAssetId"
@@ -184,6 +186,8 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         @load-more-asset-files="emit('loadMoreAssetFiles')"
         @download-asset-file="emit('downloadAssetFile', $event)"
       />
+      <FileLifecyclePanel v-if="props.api && can('FILE_READ')" :key="`files/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions" @changed="emit('refreshWorkspace')" />
+      </template>
       <UploadsPanel
         v-else-if="props.page === 'uploads' && can('FILE_WRITE') && props.api"
         :key="`uploads/${props.selectedWorkspaceId}`"
@@ -231,8 +235,8 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
         :permissions="props.permissions"
       />
+      <template v-else-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS')">
       <MembersPanel
-        v-else-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS')"
         :key="props.selectedWorkspaceId"
         :members="props.members"
         :denied="props.membersDenied"
@@ -241,6 +245,8 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         @update-member="forwardUpdateMember"
         @update-member-audiences="forwardUpdateMemberAudiences"
       />
+      <FileRetentionPanel v-if="props.api" :key="`retention/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
+      </template>
       <AuditPanel v-else-if="props.page === 'audit' && can('WORKSPACE_VIEW_AUDIT')" :events="props.auditEvents" :denied="props.auditDenied" />
       <p v-else class="notice">当前角色无权打开此页面，请返回概览或重新选择工作空间。</p>
       <UploadPolicyPanel v-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS') && props.api" :key="'upload-policy-' + props.selectedWorkspaceId" :api="props.api" :workspace-id="props.selectedWorkspaceId" />

@@ -30,6 +30,9 @@ public final class ContentFile {
     private final String objectKey;
     private final UploadStatus uploadStatus;
     private SecurityStatus securityStatus;
+    /** 业务生命周期不能被重新上传或安全扫描隐式恢复。 */
+    private FileLifecycleStatus lifecycleStatus = FileLifecycleStatus.ACTIVE;
+
     private final ContentProcessingStatus contentProcessingStatus;
     private final int storageRevision;
     private final OffsetDateTime createdAt;
@@ -165,9 +168,100 @@ public final class ContentFile {
                 lockVersion);
     }
 
-    /** 发布所需的文件必须已确认登记且安全扫描通过。 */
+    /** 从持久化数据重建生命周期，旧工厂默认可用以保持调用兼容。 */
+    public static ContentFile reconstitute(
+            UUID id,
+            UUID workspaceId,
+            String originalName,
+            long sizeBytes,
+            String mimeType,
+            String sha256,
+            String objectKey,
+            UploadStatus uploadStatus,
+            SecurityStatus securityStatus,
+            ContentProcessingStatus contentProcessingStatus,
+            int storageRevision,
+            OffsetDateTime createdAt,
+            OffsetDateTime updatedAt,
+            long lockVersion,
+            FileLifecycleStatus lifecycleStatus) {
+        ContentFile file = reconstitute(
+                id,
+                workspaceId,
+                originalName,
+                sizeBytes,
+                mimeType,
+                sha256,
+                objectKey,
+                uploadStatus,
+                securityStatus,
+                contentProcessingStatus,
+                storageRevision,
+                createdAt,
+                updatedAt,
+                lockVersion);
+        file.lifecycleStatus = Objects.requireNonNull(lifecycleStatus, "lifecycleStatus");
+        return file;
+    }
+
+    /** 已物理清理摘要再次上传时使用新存储修订，保留旧文件身份与审计。 */
+    public static ContentFile create(
+            UUID id,
+            UUID workspaceId,
+            String originalName,
+            long sizeBytes,
+            String mimeType,
+            String sha256,
+            String objectKey,
+            OffsetDateTime now,
+            int storageRevision) {
+        return new ContentFile(
+                id,
+                workspaceId,
+                originalName,
+                sizeBytes,
+                mimeType,
+                sha256,
+                objectKey,
+                UploadStatus.UPLOADED,
+                SecurityStatus.NOT_SCANNED,
+                ContentProcessingStatus.NOT_STARTED,
+                storageRevision,
+                now,
+                now,
+                0L);
+    }
+
+    /** 返回业务生命周期。 */
+    public FileLifecycleStatus lifecycleStatus() {
+        return lifecycleStatus;
+    }
+
+    /** 业务归档保留原字节，已归档请求保持幂等。 */
+    public void archive(OffsetDateTime now) {
+        if (lifecycleStatus == FileLifecycleStatus.DELETED) throw new IllegalStateException("已物理清理的文件不能归档");
+        lifecycleStatus = FileLifecycleStatus.ARCHIVED;
+        updatedAt = Objects.requireNonNull(now, "now");
+    }
+
+    /** 恢复仅改变业务状态，不改变安全扫描、许可与版本。 */
+    public void restore(OffsetDateTime now) {
+        if (lifecycleStatus == FileLifecycleStatus.DELETED) throw new IllegalStateException("已物理清理的文件不能恢复");
+        lifecycleStatus = FileLifecycleStatus.ACTIVE;
+        updatedAt = Objects.requireNonNull(now, "now");
+    }
+
+    /** 应用完成引用、保留期和二次确认检查后记录不可逆终态。 */
+    public void purge(OffsetDateTime now) {
+        lifecycleStatus = FileLifecycleStatus.DELETED;
+        updatedAt = Objects.requireNonNull(now, "now");
+    }
+
+    /** 发布所需的文件必须可用、已确认登记且安全扫描通过。 */
     public boolean isReadyForPublication() {
-        return uploadStatus == UploadStatus.IMPORTED && securityStatus == SecurityStatus.CLEAN;
+        return lifecycleStatus == FileLifecycleStatus.ACTIVE
+                && uploadStatus == UploadStatus.IMPORTED
+                && securityStatus == SecurityStatus.CLEAN;
     }
 
     /** 将文件置为扫描中；允许初始、失败重试或僵死任务重新领取。 */

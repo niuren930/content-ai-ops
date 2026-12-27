@@ -17,6 +17,37 @@ public class AssetFileRow {
     private UUID workspaceId;
     /** 关联的内容资产。 */
     private UUID assetId;
+    /** 文件业务生命周期，与扫描和上传状态独立。 */
+    private String lifecycleStatus;
+    /** 返回文件生命周期，未填充的旧测试投影默认为可用。 */
+    public String getLifecycleStatus() {
+        return lifecycleStatus == null ? "ACTIVE" : lifecycleStatus;
+    }
+    /** 设置文件生命周期。 */
+    public void setLifecycleStatus(String value) {
+        lifecycleStatus = value;
+    }
+    /** 文件最近更新时间，UTC。 */
+    private OffsetDateTime fileUpdatedAt;
+    /** 文件并发版本，与安全状态共用。 */
+    private long fileLockVersion;
+    /** 返回文件更新时间。 */
+    public OffsetDateTime getFileUpdatedAt() {
+        return fileUpdatedAt == null ? fileCreatedAt : fileUpdatedAt;
+    }
+    /** 设置文件更新时间。 */
+    public void setFileUpdatedAt(OffsetDateTime value) {
+        fileUpdatedAt = value;
+    }
+    /** 返回文件并发版本。 */
+    public long getFileLockVersion() {
+        return fileLockVersion;
+    }
+    /** 设置文件并发版本。 */
+    public void setFileLockVersion(long value) {
+        fileLockVersion = value;
+    }
+
     /** 原始文件名。 */
     private String originalName;
     /** 文件字节数。 */

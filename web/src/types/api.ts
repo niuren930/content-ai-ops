@@ -88,6 +88,10 @@ export interface AssetFile {
   securityStatus: 'NOT_SCANNED' | 'SCANNING' | 'CLEAN' | 'INFECTED' | 'SCAN_FAILED'
   contentProcessingStatus: 'NOT_STARTED' | 'PROCESSING' | 'COMPLETED' | 'FAILED'
   storageRevision: number
+  /** 业务生命周期；旧响应未提供时视为可用。 */
+  lifecycleStatus?: FileLifecycleStatus
+  /** 与安全扫描共用的文件并发版本。 */
+  lockVersion?: number
   createdAt: string
 }
 
@@ -839,4 +843,32 @@ export interface UploadTransferOptions {
   onPrepared?: (job: UploadJob) => void
   onStatus?: (job: UploadJob) => void
   retryOfJobId?: string
+}
+
+/** 文件业务状态，与上传、安全和内容处理状态独立。 */
+export type FileLifecycleStatus = 'ACTIVE' | 'ARCHIVED' | 'DELETED'
+/** 当前文件保留和引用保护视图，不含内部存储键。 */
+export interface FileLifecycleView {
+  fileId: string
+  originalName: string
+  sizeBytes: number
+  sha256: string
+  mimeType: string
+  lifecycleStatus: FileLifecycleStatus
+  securityStatus: AssetFile['securityStatus']
+  lockVersion: number
+  createdAt: string
+  updatedAt: string
+  archivedAt: string | null
+  retainedUntil: string
+  archiveBlockers: string[]
+  deletionBlockers: string[]
+  canManage: boolean
+  canPurge: boolean
+}
+/** 空间保留策略，默认三十天且关闭物理删除。 */
+export interface FileRetentionPolicy {
+  minimumRetentionDays: number
+  physicalDeletionEnabled: boolean
+  lockVersion: number
 }
