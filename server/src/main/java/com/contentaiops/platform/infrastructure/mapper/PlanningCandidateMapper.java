@@ -49,7 +49,7 @@ public interface PlanningCandidateMapper {
             ORDER BY a.id
             """)
     List<PlanningCandidateRow> list(@Param("workspaceId") UUID workspaceId);
-    /** 查询工作空间内全部资产及其当前或最新版本的候选投影，汇总文件数量、安全状态与逻辑摘要，供覆盖计算使用。 */
+    /** 查询清单指定的版本并绑定真实所属资产，避免多资产候选交叉匹配导致整包数量误判。 */
     @Select(
             """
             <script>
@@ -67,6 +67,7 @@ public interface PlanningCandidateMapper {
             FROM asset a
             LEFT JOIN asset_version v
               ON v.workspace_id = a.workspace_id
+             AND v.asset_id = a.id
              AND v.id IN
              <foreach collection="versionIds" item="versionId" open="(" separator="," close=")">#{versionId}</foreach>
             LEFT JOIN LATERAL (

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import RequestFeedback from './RequestFeedback.vue'
 import type { Asset, AssetFile, AuditEvent, Member, MemberAudienceUpdate, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
 import AuditPanel from './AuditPanel.vue'
@@ -34,6 +35,8 @@ const props = defineProps<{
   auditDenied: boolean
   permissions: WorkspacePermission[]
   workspaceLoading: boolean
+  /** 读取失败时提供恢复出口，避免展示空业务结果。 */
+  workspaceLoadFailed?: boolean
   memberBusy: boolean
   errorMessage: string
   busy: boolean
@@ -84,6 +87,12 @@ function can(permission: WorkspacePermission) {
   return props.permissions.includes(permission)
 }
 
+/** 页面切换后让键盘和读屏用户直接进入正文；跳过导航链接复用同一焦点。 */
+const content = ref<HTMLElement | null>(null)
+watch([() => props.page, () => props.selectedWorkspaceId], () => {
+  content.value?.focus()
+}, { flush: 'post' })
+
 const workOrderPrefill = ref<WorkOrderPrefill | null>(null)
 
 watch(() => props.selectedWorkspaceId, () => {
@@ -105,41 +114,42 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
 
 <template>
   <div class="app-shell">
+    <a class="skip-link" href="#workspace-content" @click.prevent="content?.focus()">跳到主要内容</a>
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark small">CA</span><strong>Content AI Ops</strong></div>
-      <div class="workspace-picker">
+      <label class="workspace-picker">
         <span>当前工作空间</span>
         <select :value="props.selectedWorkspaceId" @change="onWorkspaceChange">
           <option value="" disabled>请选择工作空间</option>
           <option v-for="item in props.workspaces" :key="item.id" :value="item.id">{{ item.name }}</option>
         </select>
-      </div>
-      <nav>
-        <button type="button" :class="{ current: props.page === 'overview' }" @click="emit('setPage', 'overview')">
+      </label>
+      <nav aria-label="工作空间功能">
+        <button type="button" :aria-current="props.page === 'overview' ? 'page' : undefined" :class="{ current: props.page === 'overview' }" @click="emit('setPage', 'overview')">
           概览
         </button>
-        <button v-if="can('ASSET_READ')" type="button" :class="{ current: props.page === 'assets' }" @click="emit('setPage', 'assets')">
+        <button v-if="can('ASSET_READ')" type="button" :aria-current="props.page === 'assets' ? 'page' : undefined" :class="{ current: props.page === 'assets' }" @click="emit('setPage', 'assets')">
           内容资产
         </button>
-        <button v-if="can('FILE_WRITE')" type="button" :class="{ current: props.page === 'uploads' }" @click="emit('setPage', 'uploads')">
+        <button v-if="can('FILE_WRITE')" type="button" :aria-current="props.page === 'uploads' ? 'page' : undefined" :class="{ current: props.page === 'uploads' }" @click="emit('setPage', 'uploads')">
           上传与导入
         </button>
-        <button v-if="can('PLAN_READ')" type="button" :class="{ current: props.page === 'planning' }" @click="emit('setPage', 'planning')">
+        <button v-if="can('PLAN_READ')" type="button" :aria-current="props.page === 'planning' ? 'page' : undefined" :class="{ current: props.page === 'planning' }" @click="emit('setPage', 'planning')">
           计划与缺口
         </button>
-        <button v-if="can('WORK_ORDER_READ')" type="button" :class="{ current: props.page === 'work-orders' }" @click="emit('setPage', 'work-orders')">
+        <button v-if="can('WORK_ORDER_READ')" type="button" :aria-current="props.page === 'work-orders' ? 'page' : undefined" :class="{ current: props.page === 'work-orders' }" @click="emit('setPage', 'work-orders')">
           制作与审核
         </button>
-        <button v-if="can('RELEASE_READ') || can('CLAIM_READ')" type="button" :class="{ current: props.page === 'distribution' }" @click="emit('setPage', 'distribution')">
+        <button v-if="can('RELEASE_READ') || can('CLAIM_READ')" type="button" :aria-current="props.page === 'distribution' ? 'page' : undefined" :class="{ current: props.page === 'distribution' }" @click="emit('setPage', 'distribution')">
           发布与领取
         </button>
-        <button v-if="can('FEEDBACK_READ') || can('EXPORT_DATA')" type="button" :class="{ current: props.page === 'feedback' }" @click="emit('setPage', 'feedback')">
+        <button v-if="can('FEEDBACK_READ') || can('EXPORT_DATA')" type="button" :aria-current="props.page === 'feedback' ? 'page' : undefined" :class="{ current: props.page === 'feedback' }" @click="emit('setPage', 'feedback')">
           反馈与导出
         </button>
-        <button v-if="can('WORKSPACE_MANAGE_MEMBERS')" type="button" :class="{ current: props.page === 'members' }" @click="emit('setPage', 'members')">
+        <button v-if="can('WORKSPACE_MANAGE_MEMBERS')" type="button" :aria-current="props.page === 'members' ? 'page' : undefined" :class="{ current: props.page === 'members' }" @click="emit('setPage', 'members')">
           成员与权限
         </button>
-        <button v-if="can('WORKSPACE_VIEW_AUDIT')" type="button" :class="{ current: props.page === 'audit' }" @click="emit('setPage', 'audit')">
+        <button v-if="can('WORKSPACE_VIEW_AUDIT')" type="button" :aria-current="props.page === 'audit' ? 'page' : undefined" :class="{ current: props.page === 'audit' }" @click="emit('setPage', 'audit')">
           审计记录
         </button>
       </nav>
@@ -149,17 +159,21 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
       </div>
     </aside>
 
-    <main class="content">
+    <main id="workspace-content" ref="content" class="content" tabindex="-1" :aria-busy="props.workspaceLoading">
       <header class="topbar">
         <div>
           <span class="muted">工作空间</span>
           <h2>{{ props.selectedWorkspace?.name || '尚未创建工作空间' }}</h2>
         </div>
-        <div class="inline-form"><button v-if="props.selectedWorkspaceId" class="secondary" type="button" :disabled="props.workspaceLoading" @click="emit('refreshWorkspace')">刷新工作空间</button><span class="user-pill">{{ props.user?.username }}</span></div>
+        <div class="inline-form"><button v-if="props.selectedWorkspaceId || props.workspaceLoadFailed" class="secondary" type="button" :disabled="props.workspaceLoading" @click="emit('refreshWorkspace')">刷新工作空间</button><span class="user-pill">{{ props.user?.username }}</span></div>
       </header>
-      <p v-if="props.errorMessage" class="notice page-notice">{{ props.errorMessage }}</p>
+      <RequestFeedback :error="props.errorMessage" :pending="props.workspaceLoading || props.busy" reload-label="重新读取工作空间" @reload="emit('refreshWorkspace')" />
 
       <p v-if="props.workspaceLoading" role="status">正在加载工作空间…</p>
+      <div v-else-if="props.workspaceLoadFailed" class="panel">
+        <h1>工作空间数据加载失败</h1>
+        <p>请重新读取工作空间，或使用左侧选择器切换空间。</p>
+      </div>
       <OverviewPanel
         v-else-if="props.page === 'overview'"
         :asset-count="can('ASSET_READ') ? props.assets.length : null"
@@ -248,10 +262,13 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
       <FileRetentionPanel v-if="props.api" :key="`retention/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
       </template>
       <AuditPanel v-else-if="props.page === 'audit' && can('WORKSPACE_VIEW_AUDIT')" :events="props.auditEvents" :denied="props.auditDenied" />
-      <p v-else class="notice">当前角色无权打开此页面，请返回概览或重新选择工作空间。</p>
-      <UploadPolicyPanel v-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS') && props.api" :key="'upload-policy-' + props.selectedWorkspaceId" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
+      <div v-else class="notice">
+        <p role="alert">当前角色无权打开此页面，请返回概览或重新选择工作空间。</p>
+        <button class="secondary" type="button" @click="emit('setPage', 'overview')">返回概览</button>
+      </div>
+      <UploadPolicyPanel v-if="!props.workspaceLoading && !props.workspaceLoadFailed && props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS') && props.api" :key="'upload-policy-' + props.selectedWorkspaceId" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
       <AssetVersionsPanel
-        v-if="!props.workspaceLoading && props.page === 'assets' && can('ASSET_READ') && props.api && props.assets.find(asset => asset.id === props.selectedAssetId)"
+        v-if="!props.workspaceLoading && !props.workspaceLoadFailed && props.page === 'assets' && can('ASSET_READ') && props.api && props.assets.find(asset => asset.id === props.selectedAssetId)"
         :key="`${props.selectedWorkspaceId}/${props.selectedAssetId}`"
         :api="props.api"
         :workspace-id="props.selectedWorkspaceId"

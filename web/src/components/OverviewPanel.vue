@@ -14,12 +14,12 @@ const emit = defineEmits<{
 
 const workspaceName = ref('')
 
-/** 校验工作空间名称后发出创建事件，并清空输入框。 */
+/** 校验后提交空间名称，网络或业务失败时保留原输入，成功切换空间后重建面板。 */
 function submitWorkspace() {
+  if (props.busy) return
   const name = workspaceName.value.trim()
   if (!name) return
   emit('createWorkspace', name)
-  workspaceName.value = ''
 }
 </script>
 
@@ -39,7 +39,7 @@ function submitWorkspace() {
     <div class="panel">
       <div class="panel-heading"><h3>快速创建工作空间</h3></div>
       <div class="inline-form">
-        <input v-model="workspaceName" placeholder="例如：数学教研组" @keyup.enter="submitWorkspace" />
+        <input v-model="workspaceName" placeholder="例如：数学教研组" aria-label="工作空间名称" :disabled="props.busy" @keyup.enter="submitWorkspace" />
         <button class="primary" type="button" :disabled="props.busy" @click="submitWorkspace">创建</button>
       </div>
     </div>

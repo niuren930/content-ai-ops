@@ -37,3 +37,66 @@ describe('WorkspaceShell context', () => {
     expect(wrapper.find('input[type="file"]').exists()).toBe(false)
   })
 })
+
+// 焦点与恢复出口使用真实 DOM 验证，避免仅检查样式类名。
+describe('工作区键盘与失败出口', () => {
+  it('跳过导航和切页都将焦点送入正文，并标记当前页面', async () => {
+    const wrapper = mount(WorkspaceShell, { props, attachTo: document.body })
+    const main = wrapper.get('main')
+    await wrapper.get('.skip-link').trigger('click')
+    expect(document.activeElement).toBe(main.element)
+    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('内容资产')
+    const overview = wrapper.findAll('nav button').find(button => button.text() === '概览')!
+    ;(overview.element as HTMLButtonElement).focus()
+    await wrapper.setProps({ page: 'overview' })
+    expect(document.activeElement).toBe(main.element)
+    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('概览')
+    wrapper.unmount()
+  })
+
+  it('宽表格提供具名键盘滚动入口，资产标题和空间选择器有可访问名称', () => {
+    const wrapper = mount(WorkspaceShell, { props })
+    expect(wrapper.get('[role="region"][tabindex="0"]').attributes('aria-label')).toContain('可横向滚动')
+    expect(wrapper.get('input[placeholder="资产标题"]').attributes('aria-label')).toBe('资产标题')
+    expect(wrapper.get('.workspace-picker').element.tagName).toBe('LABEL')
+    expect(wrapper.find('.workspace-picker select').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('失败不伪装成空资产列表，重读按钮只发出查询事件', async () => {
+    const wrapper = mount(WorkspaceShell, { props: { ...props, assets: [], workspaceLoadFailed: true, errorMessage: '服务暂时不可用' } })
+    expect(wrapper.text()).toContain('工作空间数据加载失败')
+    expect(wrapper.text()).not.toContain('暂无资产')
+    expect(wrapper.get('[role="alert"]').text()).toBe('服务暂时不可用')
+    await wrapper.findAll('button').find(button => button.text() === '重新读取工作空间')!.trigger('click')
+    expect(wrapper.emitted('refreshWorkspace')).toHaveLength(1)
+    expect(wrapper.emitted('createAsset')).toBeUndefined()
+    await wrapper.setProps({ workspaceLoading: true })
+    expect(wrapper.get('main').attributes('aria-busy')).toBe('true')
+    expect(wrapper.findAll('button').find(button => button.text() === '重新读取工作空间')!.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('无权访问保留返回概览的可操作出口', async () => {
+    const wrapper = mount(WorkspaceShell, { props: { ...props, permissions: [] } })
+    expect(wrapper.get('[role="alert"]').text()).toContain('无权打开此页面')
+    await wrapper.findAll('button').find(button => button.text() === '返回概览')!.trigger('click')
+    expect(wrapper.emitted('setPage')).toEqual([['overview']])
+    wrapper.unmount()
+  })
+})
+
+describe('空间创建失败恢复', () => {
+  it('创建失败后保留空间名称，忙碌期间输入和重复提交均冻结', async () => {
+    const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'overview' } })
+    await wrapper.get('input[aria-label="工作空间名称"]').setValue('新教研组')
+    await wrapper.findAll('button').find(button => button.text() === '创建')!.trigger('click')
+    await wrapper.setProps({ busy: true })
+    expect(wrapper.get('input[aria-label="工作空间名称"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('input[aria-label="工作空间名称"]').trigger('keyup', { key: 'Enter' })
+    expect(wrapper.emitted('createWorkspace')).toHaveLength(1)
+    await wrapper.setProps({ busy: false, errorMessage: '创建失败' })
+    expect((wrapper.get('input[aria-label="工作空间名称"]').element as HTMLInputElement).value).toBe('新教研组')
+    wrapper.unmount()
+  })
+})

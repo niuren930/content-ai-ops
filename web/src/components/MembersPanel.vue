@@ -80,7 +80,7 @@ function saveAudiences() {
         <button class="primary" type="submit" :disabled="props.busy || !newRoles.length">添加成员</button>
       </form>
 
-      <div class="panel table-panel">
+      <div class="panel table-panel" tabindex="0" role="region" aria-label="空间成员，可横向滚动">
         <table>
           <thead><tr><th>成员</th><th>用户名</th><th>角色</th><th>受众组</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>

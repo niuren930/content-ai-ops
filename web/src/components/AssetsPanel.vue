@@ -34,13 +34,12 @@ watch(() => props.selectedAssetId, () => {
   if (fileInput.value) fileInput.value.value = ''
 })
 
-/** 校验资产标题后发出创建事件，并清空输入框。 */
+/** 校验后提交标题，失败保留原输入供同键重试；成功后的工作空间重载会重建面板。 */
 function submitAsset() {
   if (!props.canCreate || props.busy) return
   const value = title.value.trim()
   if (!value) return
   emit('createAsset', value)
-  title.value = ''
 }
 
 /** 记录文件选择器当前文件。 */
@@ -89,12 +88,12 @@ function downloadLabel(status: AssetFile['securityStatus']) {
         <p class="muted">维护资产并为每个资产上传可追溯的源文件。</p>
       </div>
       <div v-if="props.canCreate" class="inline-form">
-        <input v-model="title" placeholder="资产标题" @keyup.enter="submitAsset" />
+        <input v-model="title" placeholder="资产标题" aria-label="资产标题" :disabled="props.busy" @keyup.enter="submitAsset" />
         <button class="primary" type="button" :disabled="props.busy" @click="submitAsset">新增资产</button>
       </div>
     </div>
 
-    <div class="panel table-panel">
+    <div class="panel table-panel" tabindex="0" role="region" aria-label="资产与候选文件，可横向滚动">
       <table>
         <thead>
           <tr><th>标题</th><th>状态</th><th>创建时间</th><th>文件</th></tr>
@@ -108,6 +107,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
               <button
                 class="secondary selection-button"
                 :class="{ selected: asset.id === props.selectedAssetId }"
+                :aria-pressed="asset.id === props.selectedAssetId"
                 type="button"
                 :disabled="asset.status === 'WITHDRAWN'"
                 @click="emit('selectAsset', asset.id)"
@@ -161,7 +161,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
         </div>
       </div>
 
-      <div v-if="selectedAsset" class="file-table">
+      <div v-if="selectedAsset" class="file-table" tabindex="0" role="region" aria-label="资产与候选文件，可横向滚动">
         <table>
           <thead>
             <tr>

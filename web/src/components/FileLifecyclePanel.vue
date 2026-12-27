@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RequestFeedback from './RequestFeedback.vue'
+import { errorMessageOf } from '../api/feedback'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import type { FileLifecycleStatus, FileLifecycleView, WorkspacePermission } from '../types/api'
@@ -12,6 +14,8 @@ const hasMore = ref(false)
 const loading = ref(false)
 const busy = ref(false)
 const message = ref('')
+/** 成功结果独立播报，不能将保存冲突展示为成功。 */
+const notice = ref('')
 const reason = ref('')
 const confirmation = ref('')
 const checkingPurge = ref(false)
@@ -45,13 +49,13 @@ async function load() {
   resetDetail()
   const requestId = ++requestSequence
   loading.value = true
-  message.value = ''
+  message.value = ''; notice.value = ''
   try {
     const result = await props.api.listFiles(props.workspaceId, status.value, page.value, 20)
     if (!live || requestId !== requestSequence) return
     rows.value = result.items
     hasMore.value = result.hasMore
-  } catch (error) { if (live && requestId === requestSequence) message.value = error instanceof Error ? error.message : '文件列表加载失败' }
+  } catch (error) { if (live && requestId === requestSequence) message.value = errorMessageOf(error, '文件列表加载失败') }
   finally { if (live && requestId === requestSequence) loading.value = false }
 }
 /** 切换筛选条件时从第一页查询，结束旧详情核对。 */
@@ -66,11 +70,11 @@ async function inspect(file: FileLifecycleView) {
   checkingPurge.value = false
   confirmation.value = ''
   reason.value = ''
-  message.value = ''
+  message.value = ''; notice.value = ''
   try {
     const latest = await props.api.fileLifecycle(props.workspaceId, file.fileId)
     if (live && requestId === detailSequence) selected.value = latest
-  } catch (error) { if (live && requestId === detailSequence) message.value = error instanceof Error ? error.message : '文件检查失败' }
+  } catch (error) { if (live && requestId === detailSequence) message.value = errorMessageOf(error, '文件检查失败') }
 }
 /** 生命周期修改绑定已核对的对象和版本；失败保留详情和原因以便刷新。 */
 async function change(action: 'archive' | 'restore' | 'purge') {
@@ -80,7 +84,7 @@ async function change(action: 'archive' | 'restore' | 'purge') {
   busy.value = true
   requestSequence += 1
   detailSequence += 1
-  message.value = ''
+  message.value = ''; notice.value = ''
   try {
     const updated = action === 'purge'
       ? await props.api.purgeFile(props.workspaceId, file.fileId, { lockVersion: file.lockVersion, sha256: file.sha256, confirmation: confirmation.value, reason: reason.value.trim() })
@@ -92,27 +96,27 @@ async function change(action: 'archive' | 'restore' | 'purge') {
     rows.value = rows.value.map(row => row.fileId === updated.fileId ? updated : row).filter(row => !status.value || row.lifecycleStatus === status.value)
     checkingPurge.value = false
     confirmation.value = ''
-    message.value = action === 'archive' ? '文件已业务归档，字节和历史引用保留。' : action === 'restore' ? '文件已恢复，安全扫描与许可限制继续生效。' : '文件字节已物理清理，历史元数据保留。'
+    notice.value = action === 'archive' ? '文件已业务归档，字节和历史引用保留。' : action === 'restore' ? '文件已恢复，安全扫描与许可限制继续生效。' : '文件字节已物理清理，历史元数据保留。'
     emit('changed')
-  } catch (error) { if (live) message.value = error instanceof Error ? error.message : '文件操作失败，原状态保留' }
+  } catch (error) { if (live) message.value = errorMessageOf(error, '文件操作失败，原状态保留') }
   finally { if (live) { busy.value = false; loading.value = false } }
 }
 /** 将稳定保护代码显示为中文，不暴露其他成员的具体对象。 */
 function blockers(values: string[]) { return values.map(value => references[value] ?? value).join('、') || '无' }
 </script>
 <template>
-  <section class="panel table-panel">
+  <section class="panel table-panel" tabindex="0" role="region" aria-label="文件生命周期，可横向滚动">
     <h2>文件归档与保留</h2>
     <p class="muted">默认删除仅做业务归档。冻结版本、稿件、清单和反馈引用受到保护；归档文件继续占用存储配额。物理清理仅针对没有任何历史引用的遗留文件。</p>
     <div class="inline-form">
       <label>文件生命周期<select v-model="status" :disabled="busy" @change="filter"><option value="">全部</option><option v-for="(label, value) in labels" :key="value" :value="value">{{ label }}</option></select></label>
       <button type="button" class="secondary" :disabled="busy || loading" @click="load()">刷新文件状态</button>
     </div>
-    <p v-if="message" role="status">{{ message }}</p>
+    <RequestFeedback :error="message" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="load()" />
     <p v-if="loading" role="status">正在加载文件状态…</p>
     <table><thead><tr><th>文件名</th><th>生命周期</th><th>安全状态</th><th>最早可清理时间</th><th>操作</th></tr></thead>
       <tbody><tr v-for="file in rows" :key="file.fileId"><td>{{ file.originalName }}</td><td>{{ labels[file.lifecycleStatus] }}</td><td>{{ file.securityStatus }}</td><td>{{ new Date(file.retainedUntil).toLocaleString() }}</td><td><button type="button" class="secondary" :disabled="busy || loading" @click="inspect(file)">检查文件</button></td></tr>
-        <tr v-if="!rows.length"><td colspan="5">当前范围没有文件</td></tr></tbody></table>
+        <tr v-if="!loading && !message && !rows.length"><td colspan="5">当前范围没有文件</td></tr></tbody></table>
     <div class="inline-form"><button class="secondary" type="button" :disabled="busy || loading || page === 0" @click="movePage(-1)">上一页</button><span>第 {{ page + 1 }} 页</span><button class="secondary" type="button" :disabled="busy || loading || !hasMore" @click="movePage(1)">下一页</button></div>
     <form v-if="selected" class="form-stack" @submit.prevent>
       <h3>{{ selected.originalName }} · {{ labels[selected.lifecycleStatus] }}</h3>

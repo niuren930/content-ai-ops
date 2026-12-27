@@ -15,7 +15,7 @@ const props = defineProps<{
         <p class="muted">记录工作空间内的关键操作和访问结果。</p>
       </div>
     </div>
-    <div class="panel table-panel">
+    <div class="panel table-panel" tabindex="0" role="region" aria-label="审计记录，可横向滚动">
       <table>
         <thead>
           <tr><th>时间</th><th>动作</th><th>对象</th><th>结果</th><th>请求 ID</th></tr>

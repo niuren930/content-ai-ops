@@ -158,3 +158,30 @@ describe('PlanningPanel', () => {
     expect(wrapper.get('.coverage-metrics').text()).toContain('0 / 5')
   })
 })
+
+describe('计划读取失败恢复', () => {
+  it('首屏失败不显示空态，显式重读仅查询且进行中冻结入口', async () => {
+    let resolve!: (value: { items: Plan[]; page: number; size: number; hasMore: boolean }) => void
+    const retry = new Promise<{ items: Plan[]; page: number; size: number; hasMore: boolean }>(done => { resolve = done })
+    const api = {
+      listPlans: vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockReturnValueOnce(retry),
+      createPlan: vi.fn(), recalculateCoverage: vi.fn(),
+    } as unknown as PlatformApi
+    const wrapper = mount(PlanningPanel, { props: { api, workspaceId, timezone: 'UTC', permissions: ['PLAN_READ'] } })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('无法连接服务')
+    expect(wrapper.text()).not.toContain('暂无计划')
+    const reload = wrapper.findAll('button').find(button => button.text() === '重新读取当前状态')!
+    await reload.trigger('click')
+    expect(wrapper.get('section').attributes('aria-busy')).toBe('true')
+    expect(wrapper.findAll('button').some(button => button.text() === '重新读取当前状态')).toBe(false)
+    expect(api.listPlans).toHaveBeenCalledTimes(2)
+    resolve({ items: [], page: 0, size: 100, hasMore: false })
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('暂无计划')
+    expect(api.createPlan).not.toHaveBeenCalled()
+    expect(api.recalculateCoverage).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})

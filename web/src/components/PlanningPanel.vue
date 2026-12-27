@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RequestFeedback from './RequestFeedback.vue'
+import { errorMessageOf as messageOf } from '../api/feedback'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { localInWorkspace, utcFromWorkspace } from '../api/time'
 import type { PlanPayload, RequirementPayload } from '../api/platform'
@@ -82,9 +84,6 @@ const reasonLabels: Record<string, string> = {
   CAPACITY_EXCEEDED: '超过目标数量',
 }
 
-function messageOf(cause: unknown) {
-  return cause instanceof Error ? cause.message : '操作失败，请稍后重试'
-}
 
 function local(value: string | null | undefined, timezone = props.timezone || 'UTC') {
   return value ? localInWorkspace(value, timezone).slice(0, 16) : ''
@@ -378,7 +377,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="page-section planning-page">
+  <section :aria-busy="loading || busy" class="page-section planning-page">
     <div class="page-heading">
       <div>
         <h1>计划、需求与缺口</h1>
@@ -386,8 +385,7 @@ onMounted(() => {
       </div>
       <button v-if="canManagePlan" class="primary" type="button" @click="openCreatePlan">新建计划</button>
     </div>
-    <p v-if="error" class="notice page-notice" role="alert">{{ error }}</p>
-    <p v-if="notice" class="success-notice" role="status">{{ notice }}</p>
+    <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="loadPlans()" />
 
     <div v-if="showPlanForm" class="panel planning-form">
       <div class="panel-heading">
@@ -428,7 +426,7 @@ onMounted(() => {
           <strong>{{ plan.title }}</strong>
           <span>{{ planStatuses[plan.status] }} · 第 {{ plan.revisionNo }} 版</span>
         </button>
-        <p v-if="plans.length === 0" class="empty">暂无计划，请先创建计划草稿。</p>
+        <p v-if="!loading && !error && plans.length === 0" class="empty">暂无计划，请先创建计划草稿。</p>
       </aside>
 
       <div class="planning-main">
@@ -477,7 +475,7 @@ onMounted(() => {
             <button class="primary" type="button" :disabled="busy" @click="saveRequirement">{{ editingRequirementId ? '追加需求修订' : '添加需求' }}</button>
           </article>
 
-          <div class="panel table-panel requirement-table">
+          <div class="panel table-panel requirement-table" tabindex="0" role="region" aria-label="计划需求与覆盖结果，可横向滚动">
             <table>
               <thead><tr><th>需求</th><th>类型</th><th>目标</th><th>截止</th><th>状态</th><th>验收项</th><th>操作</th></tr></thead>
               <tbody>
@@ -508,7 +506,7 @@ onMounted(() => {
             <button v-if="canRunCoverage && selectedPlan.status === 'ACTIVE'" class="primary" type="button" :disabled="busy || requirements.length === 0" @click="runCoverage">重新计算覆盖</button>
           </div>
           <p v-if="coverage?.stale" class="notice" role="alert">覆盖结果已过时或尚未计算。需求、版本或渠道发生变化后请重新计算，历史批次保持原值。</p>
-          <div v-if="coverage?.deadlines?.length" class="panel table-panel">
+          <div v-if="coverage?.deadlines?.length" class="panel table-panel" tabindex="0" role="region" aria-label="计划需求与覆盖结果，可横向滚动">
             <h3>备齐截止留档</h3>
             <p class="muted">首次启用冻结需求分母。基线后新增项单独展示，待核验项不计算按期准备率。截止后补录不会覆盖冻结结果。</p>
             <table><thead><tr><th>需求</th><th>冻结目标</th><th>备齐截止</th><th>截止就绪</th><th>状态</th></tr></thead>
@@ -527,7 +525,7 @@ onMounted(() => {
               <article><span>内容缺件</span><strong>{{ coverage.run.summary.missingQuantity }}</strong><small>{{ coverage.run.summary.fullyCovered ? '整包齐备' : '仍有缺口' }}</small></article>
               <article><span>计算时间</span><strong class="small-value">{{ local(coverage.run.asOf) }}</strong><small>{{ coverage.run.rulesVersion }}</small></article>
             </div>
-            <div class="panel table-panel">
+            <div class="panel table-panel" tabindex="0" role="region" aria-label="计划需求与覆盖结果，可横向滚动">
               <table>
                 <thead><tr><th>需求</th><th>目标 q</th><th>合格 a</th><th>渠道就绪 r</th><th>待上架 a-r</th><th>缺件 q-a</th><th>排除原因</th><th>入选版本</th></tr></thead>
                 <tbody>
@@ -556,7 +554,7 @@ onMounted(() => {
               </table>
             </div>
 
-            <div class="panel table-panel gap-table">
+            <div class="panel table-panel gap-table" tabindex="0" role="region" aria-label="计划需求与覆盖结果，可横向滚动">
               <table>
                 <thead><tr><th>缺口</th><th>状态</th><th>缺件</th><th>已预占</th><th>已履行</th><th>可派份额</th><th>轮次</th><th>操作</th></tr></thead>
                 <tbody>

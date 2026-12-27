@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RequestFeedback from './RequestFeedback.vue'
+import { errorMessageOf } from '../api/feedback'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ApiError } from '../api/client'
 import { localInWorkspace, utcFromWorkspace } from '../api/time'
@@ -67,7 +69,7 @@ async function choose(version: AssetVersion) {
     const result = await props.api.versionDecisions(props.workspaceId, props.asset.id, version.id)
     if (live && sequence === historySequence) { decisions.value = result.items; historyHasMore.value = result.hasMore }
   } catch (failure) {
-    if (live && sequence === historySequence) error.value = failure instanceof Error ? failure.message : '加载审核历史失败'
+    if (live && sequence === historySequence) error.value = errorMessageOf(failure, '加载审核历史失败')
   }
 }
 
@@ -89,7 +91,7 @@ async function more() {
     versions.value = [...versions.value, ...result.items.filter((v) => !versions.value.some((old) => old.id === v.id))]
     page = result.page
     hasMore.value = result.hasMore
-  } catch (failure) { if (live) error.value = failure instanceof Error ? failure.message : '加载版本失败' }
+  } catch (failure) { if (live) error.value = errorMessageOf(failure, '加载版本失败') }
   finally { if (live) busy.value = false }
 }
 
@@ -103,7 +105,7 @@ async function moreHistory() {
     if (!live || sequence !== historySequence) return
     decisions.value = [...decisions.value, ...result.items.filter((decision) => !decisions.value.some((old) => old.id === decision.id))]
     historyPage = result.page; historyHasMore.value = result.hasMore
-  } catch (failure) { if (live && sequence === historySequence) error.value = failure instanceof Error ? failure.message : '加载审核历史失败' }
+  } catch (failure) { if (live && sequence === historySequence) error.value = errorMessageOf(failure, '加载审核历史失败') }
   finally { if (live) busy.value = false }
 }
 
@@ -115,7 +117,7 @@ async function run(operation: () => Promise<AssetVersion>, message: string) {
     if (!live) return
     await load(version.id)
     if (live) { notice.value = message; emit('changed') }
-  } catch (failure) { if (live) error.value = failure instanceof Error ? failure.message : '操作失败' }
+  } catch (failure) { if (live) error.value = errorMessageOf(failure, '操作失败') }
   finally { if (live) busy.value = false }
 }
 
@@ -123,7 +125,7 @@ async function refresh() {
   if (busy.value) return
   busy.value = true; error.value = ''; notice.value = ''
   try { await load(); if (live) notice.value = '状态已刷新' }
-  catch (failure) { if (live) error.value = failure instanceof Error ? failure.message : '刷新失败' }
+  catch (failure) { if (live) error.value = errorMessageOf(failure, '刷新失败') }
   finally { if (live) busy.value = false }
 }
 
@@ -139,7 +141,7 @@ function create() {
   const body = JSON.stringify({ content, parent })
   if (lastCreation !== body || !requestKey) { lastCreation = body; requestKey = crypto.randomUUID() }
   void run(() => props.api.createVersion(props.workspaceId, props.asset.id, requestKey, content, parent), '新版本已登记，仍需独立审核和许可核验。')
-  } catch (failure) { error.value = failure instanceof Error ? failure.message : '时间格式无效' }
+  } catch (failure) { error.value = errorMessageOf(failure, '时间格式无效') }
 }
 
 function action(kind: 'submit' | 'review' | 'license' | 'publish' | 'withdraw', extra: object, message: string) {
@@ -153,7 +155,7 @@ function publish() {
   const from = iso(publication.from)
   const until = iso(publication.until)
   if (from && until) action('publish', { scope: { ...publication, from, until } }, '具体版本已入库。对外领取仍须通过发布清单和开放窗口。')
-  } catch (failure) { error.value = failure instanceof Error ? failure.message : '时间格式无效' }
+  } catch (failure) { error.value = errorMessageOf(failure, '时间格式无效') }
 }
 
 async function download(fileId: string) {
@@ -166,7 +168,7 @@ async function download(fileId: string) {
     const anchor = document.createElement('a')
     anchor.href = url; anchor.download = props.files.find((file) => file.fileId === fileId)?.originalName ?? `${version.content.title}-v${version.number}`
     anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 0)
-  } catch (failure) { if (live) error.value = failure instanceof Error ? failure.message : '下载失败' }
+  } catch (failure) { if (live) error.value = errorMessageOf(failure, '下载失败') }
 }
 
 onMounted(async () => {
@@ -189,7 +191,7 @@ onMounted(async () => {
       }
     }
   } catch (failure) {
-    if (live) error.value = failure instanceof Error ? failure.message : '加载版本失败'
+    if (live) error.value = errorMessageOf(failure, '加载版本失败')
   } finally { if (live) busy.value = false }
 })
 </script>
@@ -197,8 +199,7 @@ onMounted(async () => {
 <template>
   <section class="page-section panel version-panel">
     <div class="page-heading"><div><h2>版本、许可与审核</h2><p class="muted">新稿独立登记，旧版和历史审核记录保留。上传文件不等于审核通过。</p><p class="muted">时间按工作空间时区 {{ props.timezone ?? 'UTC' }} 填写，结束时刻不包含在有效范围内。</p></div></div>
-    <p v-if="error" class="notice" role="alert">{{ error }}</p>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    <RequestFeedback :error="error" :notice="notice" :pending="busy" reload-label="重新读取版本状态" @reload="refresh()" />
     <div class="inline-form version-toolbar">
       <label>查看版本<select :value="selectedId" :disabled="busy" @change="choose(versions.find(v => v.id === ($event.target as HTMLSelectElement).value)!)">
         <option v-if="!versions.length" value="">尚无版本</option>

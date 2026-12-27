@@ -180,3 +180,41 @@ th { color: #6b7280; background: #fafbfc; font-size: 12px; font-weight: 700; }
 @media (max-width: 800px) { .version-form-grid { grid-template-columns: 1fr; } .version-facts { grid-template-columns: 1fr; } }
 @media (max-width: 800px) { .app-shell { grid-template-columns: 1fr; } .sidebar { border-right: 0; border-bottom: 1px solid #dfe4e8; } .sidebar-footer { margin-top: 20px; } .content { padding: 22px 18px; } .page-heading { align-items: start; flex-direction: column; } .metric-grid { grid-template-columns: 1fr; } .inline-form { width: 100%; } .inline-form input { min-width: 0; flex: 1; } .file-panel__heading { align-items: start; flex-direction: column; } .file-upload { width: 100%; flex-wrap: wrap; } .file-picker { max-width: 100%; flex: 1; min-width: 0; } }
 
+/* 共享状态和键盘焦点：明确播报结果，跳过导航后可直接操作正文。 */
+:focus-visible { outline: 3px solid #1e5a8a; outline-offset: 3px; }
+textarea:focus-visible { border-color: #1e5a8a; }
+.skip-link { position: fixed; top: 8px; left: 8px; z-index: 10; padding: 12px 16px; color: white; background: #174a72; border-radius: 7px; transform: translateY(-160%); }
+.skip-link:focus { transform: translateY(0); }
+.request-feedback { margin-bottom: 16px; overflow-wrap: anywhere; }
+.request-feedback p { margin: 0 0 8px; }
+.connection-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; border-radius: 0; }
+.connection-notice button { flex-shrink: 0; }
+/* 长标识和宽表格限制在所属区域，键盘可聚焦容器后横向查看。 */
+.panel, .page-section, label, .inline-form, .file-panel, .release-card, .feedback-detail { min-width: 0; }
+.table-panel, .file-table, .work-board { max-width: 100%; overscroll-behavior-x: contain; }
+.inline-form { flex-wrap: wrap; }
+.inline-form > input, .inline-form > select { min-width: 0; width: auto; flex: 1 1 180px; }
+.file-panel__heading > div:first-child { min-width: 0; }
+.file-upload { flex-shrink: 0; flex-wrap: wrap; max-width: 100%; }
+.file-upload > button { flex-shrink: 0; }
+.panel p, .panel dd, .page-heading h1, .topbar h2 { overflow-wrap: anywhere; }
+.empty { color: #52606d; }
+/* 320 像素起保持表单和操作可达；宽明细仍在区域内部滚动。 */
+@media (max-width: 800px) {
+  .topbar, .inline-form, .row-actions, .catalog-item, .release-card header { flex-wrap: wrap; }
+  .topbar { gap: 12px; }
+  .inline-form > input, .inline-form > select { min-width: 0; flex: 1 1 180px; }
+  .inline-form > button, .file-upload > button, .row-actions > button { white-space: normal; }
+  .panel { padding: 14px; }
+  .table-panel { padding: 0; }
+  nav { grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); }
+  .connection-notice { flex-wrap: wrap; }
+}
+@media (max-width: 480px) {
+  .content { padding: 18px 12px; }
+  .auth-page { padding: 16px; }
+  .auth-card { padding: 24px 18px; }
+  .topbar .inline-form { width: 100%; }
+  .inline-form > button { max-width: 100%; }
+  .work-board { grid-auto-columns: minmax(180px, 85%); }
+}

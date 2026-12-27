@@ -181,6 +181,63 @@ class PlatformFlowIT {
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 
+    /** 锁定版本候选必须属于对应资产，多资产清单不能产生资产与版本的笛卡尔积。 */
+    @Test
+    void lockedVersionCandidatesStayBoundToTheirOwningAssets(
+            @Autowired com.contentaiops.platform.application.port.out.planning.PlanningCandidateRepository candidates)
+            throws Exception {
+        String owner = registerAndLogin("locked-candidate-owner");
+        String workspace = createWorkspace(owner, "锁定版本归属回归");
+        var expected = new java.util.HashMap<UUID, UUID>();
+        for (String title : List.of("指南甲", "指南乙")) {
+            String asset = createAsset(owner, workspace, title);
+            String file = dataValue(
+                    uploadFile(
+                                    owner,
+                                    workspace,
+                                    asset,
+                                    title + ".txt",
+                                    "text/plain",
+                                    title.getBytes(StandardCharsets.UTF_8))
+                            .andExpect(status().isCreated())
+                            .andReturn(),
+                    "fileId");
+            String version = dataValue(
+                    mockMvc.perform(post("/api/v1/workspaces/" + workspace + "/assets/" + asset + "/versions")
+                                    .header("satoken", owner)
+                                    .header("Idempotency-Key", UUID.randomUUID())
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(objectMapper.writeValueAsString(Map.of(
+                                            "content",
+                                            Map.of(
+                                                    "title",
+                                                    title,
+                                                    "typeCode",
+                                                    "guide",
+                                                    "fileIds",
+                                                    List.of(file),
+                                                    "sourceLicense",
+                                                    Map.of())))))
+                            .andExpect(status().isCreated())
+                            .andReturn(),
+                    "id");
+            expected.put(UUID.fromString(asset), UUID.fromString(version));
+        }
+        var actual = candidates.forVersions(UUID.fromString(workspace), Set.copyOf(expected.values()));
+        assertThat(actual).hasSize(2);
+        assertThat(actual).allSatisfy(candidate -> assertThat(candidate.versionId())
+                .isEqualTo(expected.get(candidate.assetId())));
+        UUID onlyVersion = expected.values().iterator().next();
+        assertThat(candidates.forVersions(UUID.fromString(workspace), Set.of(onlyVersion)))
+                .singleElement()
+                .satisfies(candidate -> assertThat(candidate.versionId()).isEqualTo(expected.get(candidate.assetId())));
+        String otherWorkspace = createWorkspace(owner, "其他候选空间");
+        assertThat(candidates.forVersions(UUID.fromString(otherWorkspace), Set.copyOf(expected.values())))
+                .isEmpty();
+        assertThat(candidates.forVersions(UUID.fromString(workspace), Set.of(UUID.randomUUID())))
+                .isEmpty();
+    }
+
     @Test
     void applicationStartsAndAppliesAllMigrations() throws Exception {
         Integer applied = jdbcTemplate.queryForObject(

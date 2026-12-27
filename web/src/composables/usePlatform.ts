@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue'
+import { errorMessageOf } from '../api/feedback'
 import { ApiClient } from '../api/client'
 import { PlatformApi, type LoginPayload } from '../api/platform'
 import { ERROR_MESSAGES } from '../constants/messages'
@@ -35,11 +36,6 @@ function saveBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
-/** 从未知异常中提取可展示的中文提示。 */
-function errorMessageOf(error: unknown, fallback: string = ERROR_MESSAGES.operationFailed) {
-  return error instanceof Error ? error.message : fallback
-}
-
 function emptyPage<T>(): PageResult<T> {
   return { items: [], page: 0, size: 50, hasMore: false }
 }
@@ -67,6 +63,12 @@ export function usePlatform(client = new ApiClient()) {
   const currentMembership = ref<Member | null>(null)
   const permissions = computed(() => currentMembership.value?.permissions ?? [])
   const workspaceLoading = ref(false)
+  /** 首屏查询失败时显示恢复出口，避免将失败伪装成空列表。 */
+  const workspaceLoadFailed = ref(false)
+  /** 恢复期间冻结认证表单，避免迟到的恢复请求与新登录竞争。 */
+  const sessionRestoring = ref(false)
+  /** 临时网络故障保留原令牌供用户显式重试，未恢复身份前不展示业务数据。 */
+  const sessionRecoverable = ref(false)
   const memberBusy = ref(false)
   // 页面导航、认证模式和用户反馈状态。
   const page = ref<PageKey>('overview')
@@ -151,20 +153,31 @@ export function usePlatform(client = new ApiClient()) {
 
   /** 页面加载时根据本地令牌恢复用户与工作空间上下文。 */
   async function restoreSession() {
-    if (!token.value) return
+    if (!token.value || sessionRestoring.value || busy.value) return
     const requestToken = token.value
+    sessionRestoring.value = true
+    sessionRecoverable.value = false
+    errorMessage.value = ''
     try {
       const restoredUser = await api.me()
       if (token.value !== requestToken) return
       user.value = restoredUser
       await refreshWorkspaces()
-    } catch {
-      if (token.value === requestToken) clearSession()
+    } catch (error) {
+      // 401 由客户端清理会话；临时网络故障不能等同于撤销登录。
+      if (token.value === requestToken) {
+        sessionRecoverable.value = !user.value
+        errorMessage.value = errorMessageOf(error, '会话恢复失败，请重试')
+      }
+    } finally {
+      sessionRestoring.value = false
     }
   }
 
   /** 执行注册或登录，并在登录成功后加载工作空间上下文。 */
   async function authenticate(payload: AuthCredentials) {
+    if (busy.value || sessionRestoring.value) return
+    sessionRecoverable.value = false
     authNotice.value = ''
     errorMessage.value = ''
     busy.value = true
@@ -201,7 +214,15 @@ export function usePlatform(client = new ApiClient()) {
   async function refreshWorkspaces() {
     const requestId = ++workspaceListSequence
     const requestToken = token.value
-    const result = await api.listWorkspaces(0, 100)
+    let result: PageResult<Workspace>
+    try {
+      result = await api.listWorkspaces(0, 100)
+    } catch (error) {
+      if (requestId !== workspaceListSequence || requestToken !== token.value) return
+      resetWorkspaceData()
+      workspaceLoadFailed.value = true
+      throw error
+    }
     if (requestId !== workspaceListSequence || requestToken !== token.value) return
     workspaces.value = result.items
     if (!workspaces.value.some((item) => item.id === selectedWorkspaceId.value)) {
@@ -216,6 +237,7 @@ export function usePlatform(client = new ApiClient()) {
     const workspaceId = selectedWorkspaceId.value
     const requestId = ++workspaceRequestSequence
     resetWorkspaceData()
+    workspaceLoadFailed.value = false
     if (!workspaceId) {
       workspaceLoading.value = false
       return
@@ -244,6 +266,7 @@ export function usePlatform(client = new ApiClient()) {
     } catch (error) {
       if (isCurrent()) {
         resetWorkspaceData()
+        workspaceLoadFailed.value = true
         errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.loadWorkspaceFailed)
       }
     } finally {
@@ -471,6 +494,8 @@ export function usePlatform(client = new ApiClient()) {
 
   /** 切换当前工作空间并重新加载其业务数据。 */
   async function switchWorkspace(workspaceId: string) {
+    // 显式切换优先于先前的列表刷新，旧查询不得覆盖新空间或提前结束加载。
+    workspaceListSequence += 1
     selectedWorkspaceId.value = workspaceId
     persistWorkspace()
     errorMessage.value = ''
@@ -481,10 +506,20 @@ export function usePlatform(client = new ApiClient()) {
     }
   }
 
+  /** 显式刷新同时重新读取空间列表与权限，初次列表失败也有恢复出口。 */
   async function refreshWorkspace() {
-    if (workspaceLoading.value) return
+    if (workspaceLoading.value || busy.value) return
+    const requestToken = token.value
+    const listRequestId = workspaceListSequence + 1
     errorMessage.value = ''
-    await loadWorkspace()
+    workspaceLoading.value = true
+    try {
+      await refreshWorkspaces()
+    } catch (error) {
+      if (token.value === requestToken && listRequestId === workspaceListSequence) errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.loadWorkspaceFailed)
+    } finally {
+      if (token.value === requestToken && listRequestId === workspaceListSequence) workspaceLoading.value = false
+    }
   }
 
   /** 尽量注销服务端会话，无论网络是否成功都清理本地状态。 */
@@ -529,6 +564,9 @@ export function usePlatform(client = new ApiClient()) {
   /** 清空所有本地会话、工作空间和业务数据状态。 */
   function clearSession() {
     pendingAssetCreate = null
+    sessionRecoverable.value = false
+    workspaceLoadFailed.value = false
+    errorMessage.value = ''
     token.value = ''
     user.value = null
     workspaces.value = []
@@ -561,6 +599,9 @@ export function usePlatform(client = new ApiClient()) {
     permissions,
     currentMembership,
     workspaceLoading,
+    workspaceLoadFailed,
+    sessionRestoring,
+    sessionRecoverable,
     memberBusy,
     page,
     authMode,

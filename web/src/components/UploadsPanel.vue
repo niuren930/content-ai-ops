@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RequestFeedback from './RequestFeedback.vue'
+import { errorMessageOf as messageOf } from '../api/feedback'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { ImportRowDecisionPayload, PlatformApi } from '../api/platform'
 import type {
@@ -183,9 +185,6 @@ const writeLabels: Record<string, string> = {
   FILE_LINK: '文件关联',
 }
 
-function messageOf(cause: unknown) {
-  return cause instanceof Error ? cause.message : '操作失败，请稍后重试'
-}
 
 /** 将字节数格式化为便于阅读的容量。 */
 function formatBytes(bytes: number) {
@@ -742,15 +741,17 @@ watch([() => props.workspaceId, canWrite, csvFile, csvBatchId, () => JSON.string
   for (const key of Object.keys(importAssetDrafts)) delete importAssetDrafts[Number(key)]
 }, { flush: 'sync' })
 
-onMounted(() => {
-  loadJobs()
-  loadBatches()
-  loadUploadPolicy()
-})
+/** 仅刷新队列、批次及上传限制，不重发上传、导入确认或其他写入。 */
+async function reloadState() {
+  if (busy.value || loading.value) return
+  await Promise.all([loadJobs(), loadBatches(), loadUploadPolicy()])
+}
+
+onMounted(() => { void reloadState() })
 </script>
 
 <template>
-  <section class="page-section">
+  <section :aria-busy="loading || busy" class="page-section">
     <div class="page-heading">
       <div>
         <h1>上传与导入</h1>
@@ -783,13 +784,12 @@ onMounted(() => {
       </div>
     </div>
 
-    <p v-if="error" class="notice">{{ error }}</p>
-    <p v-if="notice" class="notice">{{ notice }}</p>
+    <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="reloadState()" />
 
     <div v-if="canWrite" class="panel">
       <h2>选择文件</h2>
       <p v-if="uploadPolicy" class="muted">允许类型 {{ uploadPolicy.allowedExtensions.join('、') }}；单文件上限 {{ formatBytes(uploadPolicy.maxFileSizeBytes) }}；空间配额 {{ formatBytes(uploadPolicy.workspaceQuotaBytes) }}。</p>
-      <p v-else class="notice">上传限制尚未加载，开始上传前请刷新。</p>
+      <p v-else class="notice">上传限制尚未加载。<button class="secondary" type="button" :disabled="busy || loading" @click="loadUploadPolicy()">重新读取上传限制</button></p>
       <div class="upload-drop" @dragover.prevent @drop.prevent="onDrop">
         <input
           ref="fileInput"
@@ -815,7 +815,7 @@ onMounted(() => {
       </button>
     </div>
 
-    <div v-if="localQueue.length" class="panel table-panel">
+    <div v-if="localQueue.length" class="panel table-panel" tabindex="0" role="region" aria-label="上传与导入明细，可横向滚动">
       <h2>本次传输进度</h2>
       <button class="secondary" type="button" @click="toggleQueue">{{ queuePaused ? '继续队列' : '暂停队列' }}</button>
       <p class="muted">暂停队列在当前文件完成后生效，可取消当前文件立即中止。传输达到 100% 后仍需等待服务端预检。</p>
@@ -828,7 +828,7 @@ onMounted(() => {
         </tr></tbody>
       </table>
     </div>
-    <div class="panel table-panel">
+    <div class="panel table-panel" tabindex="0" role="region" aria-label="上传与导入明细，可横向滚动">
       <h2>上传队列</h2>
       <div v-if="batchDetail" class="inline-form">
         <span class="muted">
@@ -981,8 +981,8 @@ onMounted(() => {
           </label>
         </div>
       </details>
-      <p v-if="importError" class="notice">{{ importError }}</p>
-      <p v-if="importNotice" class="notice">{{ importNotice }}</p>
+      <p v-if="importError" class="notice" role="alert">{{ importError }}</p>
+      <p v-if="importNotice" class="success-notice" role="status">{{ importNotice }}</p>
 
       <template v-if="currentImport">
         <div class="page-heading">
@@ -1002,7 +1002,7 @@ onMounted(() => {
             {{ importBusy ? '确认中…' : '确认导入' }}
           </button>
         </div>
-        <div class="table-panel">
+        <div class="table-panel" tabindex="0" role="region" aria-label="上传与导入明细，可横向滚动">
           <table>
             <thead>
               <tr>

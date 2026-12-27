@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RequestFeedback from './RequestFeedback.vue'
+import { errorMessageOf as messageOf } from '../api/feedback'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { localInWorkspace, utcFromWorkspace } from '../api/time'
 import type { CreateWorkOrderPayload, DeliverablePayload, PlatformApi } from '../api/platform'
@@ -128,9 +130,6 @@ const isAssignee = computed(() => Boolean(selectedOrder.value?.assigneeId && sel
 const isReviewer = computed(() => selectedOrder.value?.reviewerId === props.userId)
 const canApprove = computed(() => selectedOrder.value?.acceptanceItems.every((item) => checks[item] === 'PASS') ?? false)
 
-function messageOf(cause: unknown) {
-  return cause instanceof Error ? cause.message : '操作失败，请稍后重试'
-}
 
 function local(value: string | null | undefined) {
   return value ? localInWorkspace(value, props.timezone || 'UTC').slice(0, 16) : ''
@@ -541,7 +540,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="page-section work-orders-page">
+  <section :aria-busy="loading || busy" class="page-section work-orders-page">
     <div class="page-heading">
       <div>
         <h1>制作与审核</h1>
@@ -552,8 +551,7 @@ onMounted(async () => {
         <button class="secondary" type="button" :disabled="loading" @click="loadOrders">刷新看板</button>
       </div>
     </div>
-    <p v-if="error" class="notice page-notice" role="alert">{{ error }}</p>
-    <p v-if="notice" class="success-notice" role="status">{{ notice }}</p>
+    <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="loadOrders()" />
 
     <div v-if="showCreate" class="panel planning-form">
       <div class="panel-heading">
@@ -600,7 +598,7 @@ onMounted(async () => {
       <button class="primary" type="button" :disabled="busy" @click="createWorkOrder">创建并预占份额</button>
     </div>
 
-    <div class="work-board" aria-label="制作单看板">
+    <div class="work-board" tabindex="0" role="region" aria-label="制作单看板，可横向滚动">
       <div v-for="status in boardStatuses" :key="status" class="board-column">
         <header><span>{{ statusLabels[status] }}</span><strong>{{ boardOrders(status).length }}</strong></header>
         <button
@@ -616,7 +614,7 @@ onMounted(async () => {
           <span>制作：{{ order.assigneeDisplayName || '待分派' }} · 审核：{{ order.reviewerDisplayName || '未命名' }}</span>
           <span>截止 {{ local(order.dueAt) }}</span>
         </button>
-        <p v-if="boardOrders(status).length === 0" class="empty small-empty">暂无</p>
+        <p v-if="!loading && !error && boardOrders(status).length === 0" class="empty small-empty">暂无</p>
       </div>
     </div>
 

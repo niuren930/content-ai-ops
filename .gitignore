@@ -6,6 +6,12 @@ server/target/
 web/node_modules/
 web/dist/
 
+# Python 验收与备份工具的本地字节码缓存。
+__pycache__/
+
+# 完整管理备份含业务数据与账户摘要，不进入版本库。
+backups/
+
 # Local runtime data
 .env
 .env.*

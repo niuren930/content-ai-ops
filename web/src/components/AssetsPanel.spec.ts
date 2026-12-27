@@ -71,3 +71,19 @@ describe('AssetsPanel', () => {
     expect(wrapper.emitted('loadMoreAssetFiles'))?.toHaveLength(1)
   })
 })
+
+describe('资产创建失败恢复', () => {
+  it('提交后保留原输入，失败结束忙碌后可原样重试，避免丢失命令参数', async () => {
+    const wrapper = mount(AssetsPanel, { props: { assets: [asset], selectedAssetId: asset.id, assetFiles: [], assetFilesHasMore: false, busy: false, fileBusy: false, canCreate: true } })
+    await wrapper.get('input[aria-label="资产标题"]').setValue('待确认的草稿')
+    const submit = wrapper.findAll('button').find(button => button.text() === '新增资产')!
+    await submit.trigger('click')
+    await wrapper.setProps({ busy: true })
+    expect((wrapper.get('input[aria-label="资产标题"]').element as HTMLInputElement).value).toBe('待确认的草稿')
+    expect(wrapper.get('input[aria-label="资产标题"]').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ busy: false })
+    await submit.trigger('click')
+    expect(wrapper.emitted('createAsset')).toEqual([['待确认的草稿'], ['待确认的草稿']])
+    wrapper.unmount()
+  })
+})

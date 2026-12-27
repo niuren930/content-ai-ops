@@ -38,6 +38,15 @@ jobs:
       - name: Verify formatting, architecture rules and tests
         # integration profile 会运行 Testcontainers，需要执行器提供 Docker。
         run: mvn -B -Pintegration verify
+      - name: 校验备份恢复的文件与覆盖保护
+        # 使用执行器自带 Python 3 的标准库；仅创建临时合成文件，无第三方依赖。
+        working-directory: .
+        run: python3 -m unittest discover -s scripts/tests -v
+      - name: 重放真实业务闭环并恢复到全新数据库
+        # 复用上一步 verify 的 jar；创建两个临时 PostgreSQL 16 容器与两个 API 进程，自动清理容器。
+        # 产物默认位于 RUNNER_TEMP 下；目录必须不存在，含合成备份和脱敏请求追踪，不访问 Compose 业务卷。
+        working-directory: .
+        run: python3 scripts/run_acceptance.py --artifacts "$RUNNER_TEMP/content-ai-ops-acceptance"
 
   # 前端依赖审计、代码检查、类型、测试、构建和契约校验。
   frontend:

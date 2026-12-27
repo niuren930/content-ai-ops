@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RequestFeedback from './RequestFeedback.vue'
+import { errorMessageOf as messageOf } from '../api/feedback'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { localInWorkspace, utcFromWorkspace } from '../api/time'
 import type { PlatformApi } from '../api/platform'
@@ -82,9 +84,6 @@ const actionLabels: Record<string, string> = {
   NO_ACTION: '不产生变更',
 }
 
-function messageOf(cause: unknown) {
-  return cause instanceof Error ? cause.message : '操作失败，请稍后重试'
-}
 
 function local(value: string | null | undefined) {
   return value ? localInWorkspace(value, props.timezone || 'UTC').slice(0, 16) : ''
@@ -267,15 +266,14 @@ onMounted(() => void loadAll())
 </script>
 
 <template>
-  <section class="page-section feedback-page">
+  <section :aria-busy="loading || busy" class="page-section feedback-page">
     <div class="page-heading">
       <div>
         <h1>反馈与导出</h1>
         <p class="muted">反馈必须绑定具体版本；关闭和不采纳必须保留结果或理由。导出只包含当前角色有权查看的数据。</p>
       </div>
     </div>
-    <p v-if="error" class="notice" role="alert">{{ error }}</p>
-    <p v-if="notice" class="success-notice" aria-live="polite">{{ notice }}</p>
+    <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="loadAll()" />
     <p v-if="loading" role="status">正在加载反馈与导出数据…</p>
 
     <form v-if="canCreateFeedback" class="panel form-stack feedback-create" @submit.prevent="submitFeedback">
@@ -310,7 +308,7 @@ onMounted(() => void loadAll())
             </select>
           </label>
         </div>
-        <div class="table-panel">
+        <div class="table-panel" tabindex="0" role="region" aria-label="反馈与导出明细，可横向滚动">
           <table>
             <thead><tr><th>场景</th><th>版本</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead>
             <tbody>
@@ -321,7 +319,7 @@ onMounted(() => void loadAll())
                 <td>{{ local(item.updatedAt) }}</td>
                 <td><button class="secondary" type="button" @click="selectFeedback(item.id)">查看</button></td>
               </tr>
-              <tr v-if="!feedbacks.length"><td colspan="5" class="empty">当前没有可见反馈</td></tr>
+              <tr v-if="!loading && !error && !feedbacks.length"><td colspan="5" class="empty">当前没有可见反馈</td></tr>
             </tbody>
           </table>
         </div>
@@ -415,7 +413,7 @@ onMounted(() => void loadAll())
         </div>
         <p v-if="!exportResult.fileManifestComplete" class="notice">文件数超过 1000，当前清单仅保留前 1000 项；完整备份仍须使用后续备份恢复能力。</p>
         <div class="version-actions"><button class="secondary" type="button" @click="downloadExport">下载 JSON 摘要</button></div>
-        <div v-if="exportResult.fileManifest.length" class="table-panel">
+        <div v-if="exportResult.fileManifest.length" class="table-panel" tabindex="0" role="region" aria-label="反馈与导出明细，可横向滚动">
           <table>
             <thead><tr><th>文件</th><th>大小</th><th>安全状态</th><th>SHA-256</th></tr></thead>
             <tbody>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
+import NetworkStatus from './components/NetworkStatus.vue'
 import AuthPanel from './components/AuthPanel.vue'
 import WorkspaceShell from './components/WorkspaceShell.vue'
 import { usePlatform } from './composables/usePlatform'
@@ -21,6 +22,9 @@ const {
   auditDenied,
   permissions,
   workspaceLoading,
+  workspaceLoadFailed,
+  sessionRestoring,
+  sessionRecoverable,
   memberBusy,
   page,
   authMode,
@@ -56,12 +60,16 @@ onMounted(() => {
 </script>
 
 <template>
+  <NetworkStatus />
   <AuthPanel
     v-if="!isLoggedIn"
     :mode="authMode"
-    :busy="busy"
+    :busy="busy || sessionRestoring"
     :error-message="errorMessage"
     :notice="authNotice"
+    :restoring="sessionRestoring"
+    :recoverable="sessionRecoverable"
+    @restore-session="restoreSession"
     @update:mode="setAuthMode"
     @authenticate="authenticate"
   />
@@ -84,6 +92,7 @@ onMounted(() => {
     :audit-denied="auditDenied"
     :permissions="permissions"
     :workspace-loading="workspaceLoading"
+    :workspace-load-failed="workspaceLoadFailed"
     :member-busy="memberBusy"
     :error-message="errorMessage"
     :busy="busy"

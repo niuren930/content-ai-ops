@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RequestFeedback from './RequestFeedback.vue'
+import { errorMessageOf as messageOf } from '../api/feedback'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { localInWorkspace, utcFromWorkspace } from '../api/time'
 import type { PlatformApi } from '../api/platform'
@@ -83,9 +85,6 @@ const eventLabels: Record<string, string> = {
   CONFIRMED_USE: '确认使用',
 }
 
-function messageOf(cause: unknown) {
-  return cause instanceof Error ? cause.message : '操作失败，请稍后重试'
-}
 
 function local(value: string | null | undefined, timezone = props.timezone || 'UTC') {
   return value ? localInWorkspace(value, timezone).slice(0, 16) : ''
@@ -445,7 +444,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="page-section distribution-page">
+  <section :aria-busy="loading || busy" class="page-section distribution-page">
     <div class="page-heading">
       <div>
         <h1>发布与领取</h1>
@@ -453,8 +452,7 @@ onMounted(() => {
       </div>
       <button v-if="canManageRelease" class="primary" type="button" @click="openCreateRelease">创建发布清单</button>
     </div>
-    <p v-if="error" class="notice" role="alert">{{ error }}</p>
-    <p v-if="notice" class="success-notice" aria-live="polite">{{ notice }}</p>
+    <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="loadAll()" />
     <p v-if="loading" role="status">正在加载发布与领取数据…</p>
 
     <div class="subnav-tabs" role="tablist">
@@ -496,7 +494,7 @@ onMounted(() => {
           </div>
           <button class="secondary" type="button" :disabled="!selectedVersionId" @click="addSelectedVersion">加入清单</button>
         </fieldset>
-        <div class="table-panel">
+        <div class="table-panel" tabindex="0" role="region" aria-label="发布与领取明细，可横向滚动">
           <table>
             <thead><tr><th>内容</th><th>类型</th><th>资产</th><th>版本</th><th>操作</th></tr></thead>
             <tbody>
@@ -548,7 +546,7 @@ onMounted(() => {
             </ul>
           </article>
 
-          <div class="panel table-panel">
+          <div class="panel table-panel" tabindex="0" role="region" aria-label="发布与领取明细，可横向滚动">
             <table>
               <thead><tr><th>锁定内容</th><th>类型</th><th>资产</th><th>版本</th></tr></thead>
               <tbody>
@@ -557,7 +555,7 @@ onMounted(() => {
             </table>
           </div>
 
-          <div class="panel table-panel">
+          <div class="panel table-panel" tabindex="0" role="region" aria-label="发布与领取明细，可横向滚动">
             <table>
               <thead><tr><th>渠道目标</th><th>内容项</th><th>结论</th><th>证据</th><th>核验时间</th></tr></thead>
               <tbody>
@@ -591,7 +589,7 @@ onMounted(() => {
             <button class="secondary danger-button" type="button" :disabled="busy || !invalidationReason.trim()" @click="invalidateRelease">撤回清单</button>
           </div>
 
-          <div v-if="selectedRelease.dispositions.length" class="panel table-panel">
+          <div v-if="selectedRelease.dispositions.length" class="panel table-panel" tabindex="0" role="region" aria-label="发布与领取明细，可横向滚动">
             <table>
               <thead><tr><th>外部目标</th><th>版本</th><th>状态</th><th>处置</th></tr></thead>
               <tbody>
@@ -625,12 +623,12 @@ onMounted(() => {
             <span v-else class="muted">当前仅查看</span>
           </div>
         </article>
-        <p v-if="!catalog.length" class="panel empty">当前没有匹配你受众组的开放清单，或尚未到开放窗口。</p>
+        <p v-if="!loading && !error && !catalog.length" class="panel empty">当前没有匹配你受众组的开放清单，或尚未到开放窗口。</p>
       </div>
     </template>
 
     <template v-else-if="activeTab === 'claims' && canClaim">
-      <div class="panel table-panel">
+      <div class="panel table-panel" tabindex="0" role="region" aria-label="发布与领取明细，可横向滚动">
         <table>
           <thead><tr><th>内容</th><th>状态</th><th>领取时间</th><th>清单</th><th>操作</th></tr></thead>
           <tbody>
@@ -640,7 +638,7 @@ onMounted(() => {
               <td>{{ local(claim.claimedAt) }}</td><td class="mono">{{ claim.releaseId }}</td>
               <td><button class="secondary" type="button" @click="selectClaim(claim.id)">查看详情</button></td>
             </tr>
-            <tr v-if="!claims.length"><td colspan="5" class="empty">尚无领取记录</td></tr>
+            <tr v-if="!loading && !error && !claims.length"><td colspan="5" class="empty">尚无领取记录</td></tr>
           </tbody>
         </table>
       </div>
@@ -654,7 +652,7 @@ onMounted(() => {
           <button v-if="canUseClaim && selectedClaim.status === 'ACTIVE'" class="secondary" type="button" :disabled="busy" @click="recordView">记录查看</button>
           <span v-if="selectedClaim.invalidationReason" class="muted">{{ selectedClaim.invalidationReason }}</span>
         </div>
-        <div class="table-panel">
+        <div class="table-panel" tabindex="0" role="region" aria-label="发布与领取明细，可横向滚动">
           <table>
             <thead><tr><th>文件</th><th>大小</th><th>类型</th><th>SHA-256</th><th>下载</th></tr></thead>
             <tbody>

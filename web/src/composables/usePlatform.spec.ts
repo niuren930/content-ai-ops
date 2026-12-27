@@ -166,3 +166,115 @@ describe('asset creation command recovery', () => {
     expect(new Set(keys).size).toBe(1)
   })
 })
+
+// 临时断网保留会话身份，只有服务器明确拒绝登录时才清除令牌。
+describe('会话与首屏失败恢复', () => {
+  it('身份恢复网络失败后保留令牌，显式重试成功前不暴露业务数据', async () => {
+    let attempts = 0
+    const { platform, fetchImpl } = setup({ '/auth/me': () => {
+      if (++attempts === 1) throw new TypeError('Failed to fetch')
+      return response({ id: 'user', username: 'reader', displayName: 'Reader', status: 'ACTIVE' })
+    } })
+    await platform.restoreSession()
+    expect(platform.isLoggedIn.value).toBe(false)
+    expect(platform.assets.value).toEqual([])
+    expect(localStorage.getItem('content-ai-ops.token')).toBe('token')
+    expect(platform.sessionRecoverable.value).toBe(true)
+    expect(platform.sessionRestoring.value).toBe(false)
+    expect(platform.errorMessage.value).toContain('无法连接服务')
+    await platform.restoreSession()
+    expect(platform.isLoggedIn.value).toBe(true)
+    expect(platform.sessionRecoverable.value).toBe(false)
+    expect(platform.errorMessage.value).toBe('')
+    expect(platform.assets.value[0]?.workspaceId).toBe('a')
+    expect(fetchImpl.mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true)
+  })
+
+  it('明确的 401 清除原会话且不提供旧令牌重试', async () => {
+    const { platform } = setup({ '/auth/me': () => response(null, 401) })
+    await platform.restoreSession()
+    expect(platform.isLoggedIn.value).toBe(false)
+    expect(platform.sessionRecoverable.value).toBe(false)
+    expect(platform.sessionRestoring.value).toBe(false)
+    expect(localStorage.getItem('content-ai-ops.token')).toBeNull()
+    expect(platform.assets.value).toEqual([])
+  })
+
+  it('恢复进行中拒绝重复恢复或新登录，退出后迟到结果不能恢复身份', async () => {
+    const pending = deferred()
+    const { platform, fetchImpl } = setup({ '/auth/me': () => pending.promise })
+    const restoring = platform.restoreSession()
+    expect(platform.sessionRestoring.value).toBe(true)
+    await platform.restoreSession()
+    await platform.authenticate({ mode: 'login', username: 'other', password: 'password123', displayName: '' })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    await platform.logout()
+    pending.resolve(response({ id: 'user', username: 'reader', displayName: 'Reader', status: 'ACTIVE' }))
+    await restoring
+    expect(platform.isLoggedIn.value).toBe(false)
+    expect(platform.sessionRecoverable.value).toBe(false)
+    expect(platform.assets.value).toEqual([])
+  })
+
+  it('空间列表失败不显示业务空态；显式重读列表和当前权限后恢复', async () => {
+    let attempts = 0
+    const { platform, fetchImpl } = setup({ '/workspaces?page=0&size=100': () => {
+      if (++attempts === 1) throw new TypeError('Failed to fetch')
+      return response(page([{ id: 'a', name: '空间 A', timezone: 'UTC' }]))
+    } })
+    await platform.restoreSession()
+    expect(platform.isLoggedIn.value).toBe(true)
+    expect(platform.workspaceLoadFailed.value).toBe(true)
+    expect(platform.permissions.value).toEqual([])
+    expect(platform.assets.value).toEqual([])
+    await platform.refreshWorkspace()
+    expect(attempts).toBe(2)
+    expect(platform.workspaceLoadFailed.value).toBe(false)
+    expect(platform.errorMessage.value).toBe('')
+    expect(platform.permissions.value).toEqual(['ASSET_READ', 'FILE_READ'])
+    expect(platform.assets.value[0]?.workspaceId).toBe('a')
+    expect(fetchImpl.mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true)
+  })
+})
+
+describe('列表刷新与空间切换竞争', () => {
+  it('旧空间列表的迟到失败不能清空新空间或显示旧错误', async () => {
+    let attempts = 0
+    const lateList = deferred()
+    const { platform } = setup({ '/workspaces?page=0&size=100': () => ++attempts === 1
+      ? response(page(['a', 'b'].map(id => ({ id, name: id, timezone: 'UTC' })))) : lateList.promise })
+    await platform.restoreSession()
+    const refreshing = platform.refreshWorkspace()
+    await platform.switchWorkspace('b')
+    lateList.reject(new TypeError('old request failed'))
+    await refreshing
+    expect(platform.selectedWorkspaceId.value).toBe('b')
+    expect(platform.assets.value[0]?.workspaceId).toBe('b')
+    expect(platform.permissions.value).toEqual(['ASSET_READ', 'FILE_READ'])
+    expect(platform.errorMessage.value).toBe('')
+    expect(platform.workspaceLoadFailed.value).toBe(false)
+  })
+
+  it('旧列表成功也不能提前结束新空间正在进行的权限加载', async () => {
+    let attempts = 0
+    const lateList = deferred()
+    const currentMembership = deferred()
+    const { platform } = setup({
+      '/workspaces?page=0&size=100': () => ++attempts === 1
+        ? response(page(['a', 'b'].map(id => ({ id, name: id, timezone: 'UTC' })))) : lateList.promise,
+      '/workspaces/b/members/me': () => currentMembership.promise,
+    })
+    await platform.restoreSession()
+    const refreshing = platform.refreshWorkspace()
+    const switching = platform.switchWorkspace('b')
+    lateList.resolve(response(page([{ id: 'a', name: '旧列表', timezone: 'UTC' }])))
+    await refreshing
+    expect(platform.selectedWorkspaceId.value).toBe('b')
+    expect(platform.workspaceLoading.value).toBe(true)
+    expect(platform.assets.value).toEqual([])
+    currentMembership.resolve(response(membership('b')))
+    await switching
+    expect(platform.assets.value[0]?.workspaceId).toBe('b')
+    expect(platform.workspaceLoading.value).toBe(false)
+  })
+})
