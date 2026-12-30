@@ -185,3 +185,173 @@ describe('计划读取失败恢复', () => {
     wrapper.unmount()
   })
 })
+
+describe('内容计划与缺口联动', () => {
+  /** 默认返回一项生效需求，不同测试仅替换需要验证的响应。 */
+  function setup(view = coverage, changes: Partial<Record<keyof PlatformApi, ReturnType<typeof vi.fn>>> = {}) {
+    const api = {
+      listPlans: vi.fn().mockResolvedValue({ items: [view.plan] }),
+      getCoverage: vi.fn().mockResolvedValue(view),
+      listRequirements: vi.fn().mockResolvedValue({ items: [requirement] }),
+      createPlan: vi.fn(), updateRequirement: vi.fn(), createRequirement: vi.fn(),
+      recalculateCoverage: vi.fn(), listCoverageRuns: vi.fn(), listGaps: vi.fn(),
+      ...changes,
+    } as unknown as PlatformApi
+    const wrapper = mount(PlanningPanel, { props: {
+      api, workspaceId, timezone: 'UTC',
+      permissions: ['PLAN_READ', 'PLAN_MANAGE', 'COVERAGE_RUN', 'WORK_ORDER_CREATE', 'GAP_READ'],
+    } })
+    /** 只在当前页面中操作用户可见的文字按钮。 */
+    const button = (name: string) => wrapper.findAll('button').find(item => item.text().startsWith(name))!
+    const input = (name: string) => wrapper.findAll('label').find(label => label.text() === name)!.get('input')
+    return { api, wrapper, button, input }
+  }
+
+  it('读取多页计划与需求，按受众和类型检索，草稿默认打开需求管理', async () => {
+    const draft: Plan = { ...plan, id: 'new-plan', title: '新计划', audience: 'TEAM', status: 'DRAFT' }
+    const extra = { ...requirement, planId: draft.id, title: '案例手册', requirementId: 'case', typeCode: 'Case', required: false }
+    const { wrapper, api } = setup(coverage, {
+      listPlans: vi.fn().mockResolvedValueOnce({ items: [plan], hasMore: true }).mockResolvedValue({ items: [draft] }),
+      getCoverage: vi.fn().mockResolvedValueOnce(coverage).mockResolvedValue({ plan: draft, run: null, lines: [], gaps: [] }),
+      listRequirements: vi.fn().mockResolvedValueOnce({ items: [requirement] })
+        .mockResolvedValueOnce({ items: [{ ...requirement, planId: draft.id }], hasMore: true }).mockResolvedValue({ items: [extra] }),
+    })
+    await flushPromises()
+    expect(api.listPlans).toHaveBeenCalledWith(workspaceId, 1, 100)
+    await wrapper.get('[aria-label="搜索计划"]').setValue('team')
+    await wrapper.get('[aria-label="计划状态"]').setValue('DRAFT')
+    expect(wrapper.findAll('.plan-choice')).toHaveLength(1)
+    await wrapper.get('.plan-choice').trigger('click')
+    await flushPromises()
+    expect(api.listRequirements).toHaveBeenCalledWith(workspaceId, draft.id, 1, 100)
+    expect(wrapper.findAll('.requirement-table article')).toHaveLength(2)
+    await wrapper.get('[aria-label="搜索需求"]').setValue('case')
+    await wrapper.get('[aria-label="需求筛选"]').setValue('optional')
+    expect(wrapper.get('.requirement-table').text()).toContain('案例手册')
+    expect(wrapper.get('.requirement-table').text()).not.toContain(requirement.title)
+    wrapper.unmount()
+  })
+
+  it('修改需求时按计划时区回填，并保留未改动的精确截止时间和锁版本', async () => {
+    const original = { ...requirement, deadlineAt: '2026-12-08T01:00:34.234Z' }
+    const { wrapper, button, input, api } = setup(coverage, {
+      listRequirements: vi.fn().mockResolvedValue({ items: [original] }),
+    })
+    await flushPromises()
+    await button('需求管理').trigger('click')
+    expect(button('停用').attributes('disabled')).toBeDefined()
+    await wrapper.get('.requirement-table .quiet').trigger('click')
+    expect((input('交付截止').element as HTMLInputElement).value).toBe('2026-12-08T09:00')
+    expect(input('稳定键').attributes('disabled')).toBeDefined()
+    await input('修订原因').setValue('补充验收项')
+    await input('验收项（逗号分隔）').setValue('TEXT，TEXT')
+    await button('追加需求修订').trigger('click')
+    expect(wrapper.get('[role="alert"]').text()).toContain('不重复')
+    expect(api.updateRequirement).not.toHaveBeenCalled()
+    await input('验收项（逗号分隔）').setValue('TEXT，IMAGE')
+    await button('追加需求修订').trigger('click')
+    await flushPromises()
+    expect(api.updateRequirement).toHaveBeenCalledWith(workspaceId, plan.id, original.requirementId,
+      expect.objectContaining({ deadlineAt: original.deadlineAt, lockVersion: 0, acceptanceItems: ['TEXT', 'IMAGE'] }))
+    wrapper.unmount()
+  })
+
+  it('无有效需求的草稿禁止启用，交付超过使用开始时间不发起写入', async () => {
+    const { wrapper, button, input, api } = setup({
+      ...coverage, plan: { ...plan, status: 'DRAFT' }, run: null, gaps: [], lines: [],
+    }, { listRequirements: vi.fn().mockResolvedValue({ items: [] }) })
+    await flushPromises()
+    expect(button('启用计划').attributes('disabled')).toBeDefined()
+    await button('新增需求').trigger('click')
+    await input('交付截止').setValue('2026-12-10T09:01')
+    await button('添加需求').trigger('click')
+    expect(wrapper.get('[role="alert"]').text()).toContain('交付截止不能晚于')
+    expect(api.createRequirement).not.toHaveBeenCalled()
+    await button('取消编辑').trigger('click')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('创建计划拦截反向时间窗口，请求错误后重试复用幂等键', async () => {
+    const { wrapper, button, input, api } = setup(coverage, { createPlan: vi.fn().mockRejectedValue(new Error('网络错误')) })
+    await flushPromises()
+    await button('新建计划').trigger('click')
+    await input('计划标题').setValue('资料准备')
+    await input('目标受众').setValue('consultants')
+    await input('使用开始').setValue('2027-01-11T08:00')
+    await input('使用结束').setValue('2027-01-09T08:00')
+    await input('准备截止').setValue('2027-01-08T08:00')
+    await wrapper.get('form').trigger('submit')
+    expect(api.createPlan).not.toHaveBeenCalled()
+    expect(wrapper.get('[role="alert"]').text()).toContain('使用结束时间')
+    await input('使用结束').setValue('2027-01-15T08:00')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.createPlan).toHaveBeenCalledTimes(2)
+    const calls = vi.mocked(api.createPlan).mock.calls
+    expect(calls[0]![1]).toBe(calls[1]![1])
+    wrapper.unmount()
+  })
+
+  it('覆盖与计划修订不一致时禁用派单，重算成功后恢复入口', async () => {
+    const { wrapper, button } = setup({ ...coverage, run: { ...coverage.run!, planRevisionNo: 1 } }, {
+      recalculateCoverage: vi.fn().mockResolvedValue(coverage),
+    })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('过时')
+    expect(button('创建制作单').attributes('disabled')).toBeDefined()
+    await button('创建制作单').trigger('click')
+    expect(wrapper.emitted('openWorkOrder')).toBeUndefined()
+    await button('重新计算覆盖').trigger('click')
+    await flushPromises()
+    expect(button('创建制作单').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('补读后续缺口，按可派份额筛选，已关闭和全预占缺口不能派单', async () => {
+    const gap = coverage.gaps[0]!
+    const first = Array.from({ length: 100 }, (_, index) => ({
+      ...gap, id: String(index), status: 'CLOSED' as const, availableQuantity: 0,
+    }))
+    const { wrapper, button, api } = setup({ ...coverage, gaps: first }, {
+      listGaps: vi.fn().mockResolvedValue({ items: [gap, { ...gap, id: 'held', availableQuantity: 0, reservedQuantity: 1 }] }),
+    })
+    await flushPromises()
+    expect(api.listGaps).toHaveBeenCalledWith(workspaceId, plan.id, 1, 100)
+    expect(wrapper.findAll('.gap-table tbody tr')).toHaveLength(2)
+    await wrapper.get('[aria-label="缺口状态"]').setValue('available')
+    expect(wrapper.findAll('.gap-table tbody tr')).toHaveLength(1)
+    await button('创建制作单').trigger('click')
+    expect(wrapper.emitted('openWorkOrder')?.[0]?.[0]).toMatchObject({ gapId: gap.id })
+    await wrapper.get('[aria-label="缺口状态"]').setValue('closed')
+    expect(wrapper.findAll('.gap-table tbody tr')).toHaveLength(100)
+    expect(wrapper.find('.gap-table button').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('历史批次按需加载，翻页不改写当前汇总，截止留档保留待核验状态', async () => {
+    const { wrapper, button, api } = setup({
+      ...coverage,
+      deadlines: [{ ...requirement, requirementRevisionId: requirement.revisionId, requiredQuantity: 2, afterBaseline: true,
+        status: 'UNVERIFIED', readyQuantity: null, evidenceRunId: null, frozenAt: null }],
+    }, {
+      listCoverageRuns: vi.fn().mockResolvedValueOnce({ items: [coverage.run], hasMore: true })
+        .mockResolvedValue({ items: [{ ...coverage.run, runNumber: 7, id: 'past' }] }),
+    })
+    await flushPromises()
+    expect(api.listCoverageRuns).not.toHaveBeenCalled()
+    await button('批次历史').trigger('click')
+    await flushPromises()
+    await wrapper.get('[aria-label="下一页"]').trigger('click')
+    await flushPromises()
+    expect(api.listCoverageRuns).toHaveBeenCalledWith(workspaceId, plan.id, 1, 5)
+    expect(wrapper.get('.history').text()).toContain('第 7 批')
+    expect(wrapper.get('.progress-label').text()).toContain('1 / 2')
+    await button('截止留档').trigger('click')
+    expect(wrapper.get('.deadline').text()).toContain('基线后新增')
+    expect(wrapper.get('.deadline').text()).toContain('待核验')
+    wrapper.unmount()
+  })
+})

@@ -166,6 +166,7 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
       const operator = await sessions.page('operator')
       plan = await createPlan(operator, '浏览器期中资料准备')
       for (const [code, title, quantity] of [['guide', '复习指南', '2'], ['case', '期中案例', '1']]) {
+        await operator.getByRole('button', { name: '新增需求', exact: true }).click()
         const requirement = operator.locator('article.planning-form')
         await fill(requirement, { '稳定键': code!, '资料标题': title!, '资料类型': code!, '目标数量': quantity!, '交付截止': date(1), '验收项（逗号分隔）': 'CONTENT_CORRECT, FORMAT_READABLE', '修订原因': '固定合成需求' })
         await act(operator, 'POST', /\/requirements$/, () => requirement.getByRole('button', { name: '添加需求', exact: true }).click(), 201)

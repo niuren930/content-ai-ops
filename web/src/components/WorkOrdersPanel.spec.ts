@@ -443,3 +443,27 @@ describe('制作单筛选与逐项审核', () => {
     wrapper.unmount()
   })
 })
+
+describe('制作单预填时重新核对缺口', () => {
+  it('从计划进入后发现覆盖已过时，阻止预占并提示重新计算', async () => {
+    const api = {
+      listWorkOrders: vi.fn().mockResolvedValue({ items: [] }),
+      listWorkOrderCandidates: vi.fn().mockResolvedValue({ items: [{ userId: 'reviewer', canReview: true }] }),
+      listPlans: vi.fn().mockResolvedValue({ items: [activePlan] }),
+      getCoverage: vi.fn().mockResolvedValue({ ...coverage, stale: true }),
+      createWorkOrder: vi.fn(),
+    } as unknown as PlatformApi
+    const wrapper = mount(WorkOrdersPanel, { props: {
+      api, workspaceId, timezone: 'Asia/Shanghai', userId: 'operator',
+      permissions: ['WORK_ORDER_READ', 'WORK_ORDER_CREATE'],
+      prefill: { gapId: 'gap-a', planId: 'plan-a', requirementRevisionId: 'revision-a' },
+    } })
+    await flushPromises()
+    expect(wrapper.get('.planning-form [role="alert"]').text()).toContain('覆盖结果已过时')
+    const submit = wrapper.get('.planning-form .primary')
+    expect(submit.attributes('disabled')).toBeDefined()
+    await submit.trigger('click')
+    expect(api.createWorkOrder).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})

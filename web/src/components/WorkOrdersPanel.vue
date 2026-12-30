@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { planningItems, withPlanGaps } from '../api/planning'
 import RequestFeedback from './RequestFeedback.vue'
 import RevisionAssetPicker from './RevisionAssetPicker.vue'
 import WorkOrderBoard from './WorkOrderBoard.vue'
@@ -78,7 +79,7 @@ const createForm = reactive({
 /** 控制当前空间可用的操作入口。 */
 const can = (permission: WorkspacePermission) => props.permissions.includes(permission)
 const selectedPlan = computed(() => plans.value.find((plan) => plan.id === createForm.planId) ?? null)
-const openGaps = computed(() => (createCoverage.value?.gaps ?? []).filter((gap) => gap.status === 'OPEN' && gap.availableQuantity > 0))
+const openGaps = computed(() => (createCoverage.value?.stale ? [] : createCoverage.value?.gaps ?? []).filter((gap) => gap.status === 'OPEN' && gap.availableQuantity > 0))
 const selectedGapDeadline = computed(() => {
   const gap = createCoverage.value?.gaps.find((item) => item.id === createForm.gapId)
   return createCoverage.value?.lines.find((line) => line.requirementId === gap?.requirementId)?.deadlineAt ?? null
@@ -143,13 +144,13 @@ async function loadCreateDependencies() {
   createError.value = ''
   createDependenciesLoading.value = true
   try {
-    const [candidatePage, planPage] = await Promise.all([
+    const [candidatePage, planItems] = await Promise.all([
       props.api.listWorkOrderCandidates(props.workspaceId, 0, 100),
-      props.api.listPlans(props.workspaceId, 0, 100),
+      planningItems((page, size) => props.api.listPlans(props.workspaceId, page, size), plan => plan.id, () => live),
     ])
     if (!live) return
     candidates.value = candidatePage.items
-    plans.value = planPage.items.filter((plan) => plan.status === 'ACTIVE')
+    plans.value = planItems.filter(plan => plan.workspaceId === props.workspaceId && plan.status === 'ACTIVE')
     createForm.reviewerId = reviewerCandidates.value[0]?.userId ?? ''
     createForm.dueAt = localAfter(1)
     if (prefill) {
@@ -158,7 +159,7 @@ async function loadCreateDependencies() {
       if (!live || !createCoverage.value) return
       const gap = openGaps.value.find(item => item.id === prefill.gapId)
       if (gap?.requirementRevisionId === prefill.requirementRevisionId) selectGap(gap.id)
-      else createError.value = '该缺口已变化，请重新选择可派缺口。'
+      else if (!createError.value) createError.value = '该缺口已变化，请重新选择可派缺口。'
       emit('prefillConsumed')
     } else if (plans.value.length > 0) {
       createForm.planId = plans.value[0]!.id
@@ -180,7 +181,10 @@ async function loadGapsForPlan() {
   if (!createForm.planId) return
   createGapsLoading.value = true
   try {
-    createCoverage.value = await props.api.getCoverage(props.workspaceId, createForm.planId)
+    const planId = createForm.planId
+    const view = await props.api.getCoverage(props.workspaceId, planId)
+    createCoverage.value = await withPlanGaps(props.api, props.workspaceId, planId, view, can('GAP_READ'), () => live)
+    if (createCoverage.value.stale) createError.value = '覆盖结果已过时，请先回到计划与缺口重新计算。'
   } catch (cause) {
     createError.value = messageOf(cause)
   } finally {
