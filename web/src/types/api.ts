@@ -838,6 +838,8 @@ export interface WorkspaceUploadPolicy {
 
 /** 网络上传事件与任务登记回调，切换空间时由调用方中止。 */
 export interface UploadTransferOptions {
+  /** 同一文件准备请求丢失回执时复用，避免产生两个排队任务。 */
+  prepareKey?: string
   signal?: AbortSignal
   onProgress?: (loaded: number, total: number) => void
   onPrepared?: (job: UploadJob) => void

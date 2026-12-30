@@ -704,20 +704,25 @@ export class PlatformApi {
     const headers = { 'X-Trace-Id': traceId }
     const job = await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/prepare`, {
       method: 'POST', signal: options.signal,
-      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      headers: { ...headers, 'Idempotency-Key': options.prepareKey ?? crypto.randomUUID() },
       body: JSON.stringify({ batchId, originalName: file.name, declaredMimeType: file.type, declaredSizeBytes: file.size, retryOfJobId: options.retryOfJobId }),
     })
     options.onPrepared?.(job)
-    if (job.status === 'FAILED' || job.status === 'QUARANTINED') return job
+    // 同键查询可能取回已结束的任务，不能再次启动、传输或中断该任务。
+    if (!['QUEUED', 'RETRYING'].includes(job.status)) {
+      if (['UPLOADING', 'UPLOADED', 'CHECKING'].includes(job.status)) throw new Error('任务仍在处理中，请稍后刷新状态')
+      return job
+    }
     if (options.signal?.aborted) {
       await this.client.request(`/workspaces/${workspaceId}/upload-jobs/${job.id}/cancel`, { method: 'POST', headers })
       throw new DOMException('上传已取消', 'AbortError')
     }
     try {
-    await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/start`, { method: 'POST', signal: options.signal, headers })
-    const form = new FormData()
-    form.append('file', file)
-    return await this.client.upload<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/content`, form, { ...options, traceId })
+      const started = await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/start`, { method: 'POST', signal: options.signal, headers })
+      options.onStatus?.(started)
+      const form = new FormData()
+      form.append('file', file)
+      return await this.client.upload<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/content`, form, { ...options, traceId })
     } catch (error) {
       try {
         const updated = await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/${job.id}/${options.signal?.aborted ? 'cancel' : 'interrupt'}`, { method: 'POST', headers })

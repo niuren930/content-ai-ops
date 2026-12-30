@@ -858,3 +858,122 @@ describe('导入错误明细下载', () => {
     wrapper.unmount()
   })
 })
+
+describe('上传选择与异常恢复', () => {
+  /** 通过拖放入口提交本地文件，避免直接修改组件状态。 */
+  async function drop(wrapper: ReturnType<typeof mountPanel>, files: File[], csv = false) {
+    await wrapper.get(csv ? '#csv-import .upload-drop' : '.upload-start .upload-drop').trigger('drop', { dataTransfer: { files } })
+  }
+
+  it('追加和移除文件，提示空文件及策略限制，选择本身不发送文件', async () => {
+    const client = api({})
+    const wrapper = mountPanel(client, ['FILE_WRITE'])
+    await flushPromises()
+    const file = new File(['a'], '笔记.TXT')
+    await drop(wrapper, [file])
+    await drop(wrapper, [file, new File([], '空白.txt'), new File(['b'], '软件.exe')])
+    expect(wrapper.get('.selection-summary').text()).toContain('已选择 3 个文件')
+    expect(wrapper.text()).toContain('文件为空')
+    expect(wrapper.text()).toContain('此空间不支持该扩展名')
+    await wrapper.get('[aria-label="移除 空白.txt"]').trigger('click')
+    expect(wrapper.get('.selection-summary').text()).toContain('已选择 2 个文件')
+    await wrapper.get('.selection-summary button').trigger('click')
+    expect(wrapper.find('.selection-summary').exists()).toBe(false)
+    expect(client.createUploadBatch).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('传输达到 100% 后继续等待预检，忙碌时拖入文件不覆盖队列', async () => {
+    let finish!: (job: UploadJob) => void
+    const uploadJob = vi.fn((_ws: string, _file: File, _batch: string, options: import('../types/api').UploadTransferOptions) =>
+      new Promise<UploadJob>(resolve => {
+        finish = resolve
+        options.onPrepared?.({ ...readyJob, status: 'UPLOADING' })
+        options.onProgress?.(100, 100)
+      }))
+    const wrapper = mountPanel(api({ uploadJob }), ['FILE_WRITE'])
+    await flushPromises()
+    await drop(wrapper, [new File(['a'], '当前.txt')])
+    await wrapper.get('.start-actions button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.transfer progress').attributes('value')).toBe('100')
+    expect(wrapper.get('.transfer').text()).toContain('等待预检结果')
+    await drop(wrapper, [new File(['b'], '迟到.txt')])
+    expect(wrapper.text()).not.toContain('迟到.txt')
+    finish(readyJob)
+    await flushPromises()
+    expect(wrapper.get('.transfer').text()).toContain('预检通过')
+    wrapper.unmount()
+  })
+
+  it('准备请求无回执时只重试异常项并复用准备键和批次', async () => {
+    const uploadJob = vi.fn().mockRejectedValueOnce(new TypeError('断网')).mockResolvedValue(readyJob)
+    const client = api({ uploadJob })
+    const wrapper = mountPanel(client, ['FILE_WRITE'])
+    await flushPromises()
+    const files = [new File(['a'], '重试.txt'), new File(['b'], '成功.txt')]
+    await drop(wrapper, files)
+    await wrapper.get('.start-actions button').trigger('click')
+    await flushPromises()
+    await wrapper.get('.transfer .secondary').trigger('click')
+    await flushPromises()
+    expect(uploadJob).toHaveBeenCalledTimes(3)
+    expect(uploadJob.mock.calls[0]![3].prepareKey).toBeTruthy()
+    expect(uploadJob.mock.calls[2]![3].prepareKey).toEqual(uploadJob.mock.calls[0]![3].prepareKey)
+    expect(uploadJob.mock.calls[2]![1]).toBe(files[0])
+    expect(uploadJob.mock.calls[2]![2]).toBe('batch-1')
+    expect(client.createUploadBatch).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it.each(['READY_FOR_CONFIRM', 'FAILED', 'QUARANTINED'] as const)('重试前核对 %s，只为失败项创建关联重试', async status => {
+    const uploadJob = vi.fn(async (_ws: string, _file: File, _batch: string, options: import('../types/api').UploadTransferOptions) => {
+      options.onPrepared?.({ ...readyJob, status: 'UPLOADING' })
+      throw new Error('传输响应丢失')
+    })
+    const client = api({
+      uploadJob, getUploadJob: vi.fn(async () => ({ ...readyJob, status })),
+      retryUploadJob: vi.fn(async () => ({ ...readyJob, id: 'replacement' })),
+    })
+    const wrapper = mountPanel(client, ['FILE_WRITE'])
+    await flushPromises()
+    const original = new File(['one'], 'guide.txt')
+    await drop(wrapper, [original])
+    await wrapper.get('.start-actions button').trigger('click')
+    await flushPromises()
+    await wrapper.get('.transfer .secondary').trigger('click')
+    await flushPromises()
+    expect(client.getUploadJob).toHaveBeenCalledWith('workspace-1', readyJob.id)
+    expect(uploadJob).toHaveBeenCalledTimes(1)
+    if (status === 'FAILED') {
+      expect(client.retryUploadJob).toHaveBeenCalledWith('workspace-1', readyJob.id, original, expect.objectContaining({ batchId: 'batch-1' }))
+    } else {
+      expect(client.retryUploadJob).not.toHaveBeenCalled()
+      expect(wrapper.get('.transfer').text()).toContain(status === 'QUARANTINED' ? '已隔离' : '预检通过')
+    }
+    wrapper.unmount()
+  })
+
+  it('拒绝多份 CSV，筛选问题行时确认仍包含隐藏的正常行', async () => {
+    const client = api({ createImportJob: vi.fn(async () => importDetail('PREVIEW')),
+      confirmImportJob: vi.fn(async () => importDetail('CONFIRMED')) })
+    const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_WRITE'])
+    await flushPromises()
+    const file = new File(['title'], '导入.CSV')
+    await drop(wrapper, [file, file], true)
+    expect(wrapper.get('#csv-import [role="alert"]').text()).toContain('一份非空')
+    expect(wrapper.get('.csv-target button').attributes('disabled')).toBeDefined()
+    await drop(wrapper, [file], true)
+    await wrapper.get('.csv-target button').trigger('click')
+    await flushPromises()
+    await wrapper.get('.problem-toggle input').setValue(true)
+    expect(wrapper.find('[aria-label="第 3 行目标资产"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('未匹配到本批次文件')
+    await wrapper.get('.import-result .primary').trigger('click')
+    await flushPromises()
+    expect(client.confirmImportJob).toHaveBeenCalledWith('workspace-1', 'import-1', {
+      decisions: [{ rowNo: 2, action: 'CREATE_ASSET' }, { rowNo: 3, action: 'LINK_EXISTING', assetId: 'asset-1' }],
+    })
+    wrapper.unmount()
+  })
+})

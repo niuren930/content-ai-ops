@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import UploadIntake from './UploadIntake.vue'
+import UploadProgress from './UploadProgress.vue'
+import LocalFilePreview from './LocalFilePreview.vue'
+import { formatBytes, queuedUpload, type LocalUpload } from './uploadFiles'
 import { saveBlob } from '../api/download'
 import UiIcon from './UiIcon.vue'
 import RequestFeedback from './RequestFeedback.vue'
@@ -48,7 +52,8 @@ const busy = computed({
 const hasMore = ref(false)
 const error = ref('')
 const notice = ref('')
-const progress = ref('')
+/** 导入预览与确认分别显示等待状态，不误报文件传输百分比。 */
+const importPhase = ref<'preview' | 'confirm' | ''>('')
 const statusFilter = ref<UploadJobStatus | ''>('')
 const batchFilter = ref('')
 const uploaderFilter = ref('')
@@ -62,7 +67,6 @@ const selectedFiles = ref<File[]>([])
 const uploadPolicy = ref<WorkspaceUploadPolicy | null>(null)
 const queuePaused = ref(false)
 const queueBatchId = ref('')
-interface LocalUpload { file: File; jobId: string; state: 'QUEUED' | 'UPLOADING' | 'COMPLETED' | 'FAILED' | 'CANCELLED'; loaded: number; total: number; error: string }
 const localQueue = ref<LocalUpload[]>([])
 /** 暂停后的待传文件必须继续或取消，不能被单项重试替换。 */
 const hasQueuedFiles = computed(() => localQueue.value.some(row => row.state === 'QUEUED'))
@@ -72,7 +76,7 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 const versionTypes = reactive<Record<string, string>>({})
 const titleDrafts = reactive<Record<string, string>>({})
 const linkAssetDrafts = reactive<Record<string, string>>({})
-const fileInput = ref<HTMLInputElement | null>(null)
+
 const csvFile = ref<File | null>(null)
 const csvBatchId = ref('')
 const importMapping = reactive<Record<string, string>>({
@@ -94,6 +98,14 @@ const historyBusy = ref(false)
 /** 同一时刻最多保存一个错误附件。 */
 const downloadingErrors = ref(false)
 const currentImport = ref<ImportJobDetail | null>(null)
+const problemsOnly = ref(false)
+/** 只改变表格显示范围，确认仍按完整预览提交。 */
+const importRows = computed(() => {
+  const job = currentImport.value
+  if (!job) return []
+  if (!problemsOnly.value) return job.rows
+  return job.rows.filter(row => ['FAILED', 'PENDING_EVIDENCE'].includes(job.status === 'PREVIEW' ? row.suggestedResult : row.resultStatus))
+})
 const importActionDrafts = reactive<Record<number, ImportAction | ''>>({})
 const importAssetDrafts = reactive<Record<number, string>>({})
 const importBusy = ref(false)
@@ -124,6 +136,9 @@ onBeforeUnmount(() => {
 const canWrite = computed(() => props.permissions.includes('FILE_WRITE'))
 const canCreateAsset = computed(() => props.permissions.includes('ASSET_WRITE'))
 const draftAssets = computed(() => props.assets.filter((asset) => asset.status === 'DRAFT'))
+
+/** 同时保留安全状态代码供排障，避免把预检通过误认为可下载。 */
+const securityLabels = { NOT_SCANNED: '待扫描', SCANNING: '扫描中', CLEAN: '扫描通过', INFECTED: '发现风险', SCAN_FAILED: '扫描失败' }
 
 const statusLabels: Record<UploadJobStatus, string> = {
   QUEUED: '排队中', RETRYING: '重试排队', UPLOADING: '传输中', UPLOADED: '已接收', CHECKING: '预检中',
@@ -196,12 +211,6 @@ const writeLabels: Record<string, string> = {
 }
 
 
-/** 将字节数格式化为便于阅读的容量。 */
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
 
 /** 为状态选择标签样式，失败与隔离使用风险样式。 */
 function statusClass(job: UploadJob) {
@@ -310,7 +319,7 @@ async function cancelCurrentBatch() {
   if (!detail || (busy.value && queueBatchId.value !== detail.id)) return
   const workspaceId = props.workspaceId
   const batchId = detail.id
-  const interrupting = busy.value && queueBatchId.value === batchId
+  const interrupting = queueBatchId.value === batchId && (transferBusy.value || hasQueuedFiles.value)
   if (interrupting) {
     queuePaused.value = false
     for (const row of localQueue.value) if (row.state === 'QUEUED' || row.state === 'UPLOADING') row.state = 'CANCELLED'
@@ -347,45 +356,59 @@ function hasActiveRetry(jobId: string) {
   )
 }
 
-/** 对失败或隔离任务提交替换文件，由服务端使用替换文件自身文件名重新预检并生成带来源的新任务。 */
+/** 替换失败或隔离文件时保留同批其他传输结果，来源任务仍由服务器校验。 */
 async function retryJob(job: UploadJob) {
-  if (busy.value || hasQueuedFiles.value) return
+  if (!canWrite.value || busy.value || hasQueuedFiles.value || hasActiveRetry(job.id)) return
   const file = retryFiles[job.id]
-  if (!file) {
-    error.value = '请选择用于重试的文件'
-    return
-  }
-  const workspaceId = props.workspaceId
-  transferBusy.value = true
+  if (!file) return
+  if (queueBatchId.value !== job.batchId) localQueue.value = []
   queueBatchId.value = job.batchId
-  busy.value = true
+  queuePaused.value = false
+  localQueue.value.push(queuedUpload(file, job.id))
+  delete retryFiles[job.id]
+  await processQueue()
+}
+
+/** 网络结果未知先核对原任务，确认失败后才允许生成关联重试，隔离文件必须手动替换。 */
+async function recoverTransfer(row: LocalUpload) {
+  if (busy.value || hasQueuedFiles.value || !row.interrupted || !canWrite.value) return
+  const workspace = props.workspaceId
   error.value = ''
   notice.value = ''
-  const row = reactive<LocalUpload>({ file, jobId: '', state: 'UPLOADING', loaded: 0, total: 0, error: '' })
-  localQueue.value = [row]
+  busy.value = true
   try {
-    const retried = await props.api.retryUploadJob(workspaceId, job.id, file, { ...transferOptions(row), batchId: job.batchId })
-    if (row.state !== 'CANCELLED') row.state = localOutcome(retried)
-    if (!live || props.workspaceId !== workspaceId) return
-    replaceJob(retried)
-    delete retryFiles[job.id]
-    notice.value =
-      retried.status === 'READY_FOR_CONFIRM'
-        ? `${retried.originalName} 重试预检通过，已进入待确认`
-        : `${retried.originalName} 重试后仍需处理：${retried.failureReason || retried.failureCode}`
-    await Promise.all([loadJobs(), batchFilter.value ? loadBatchDetail(batchFilter.value) : Promise.resolve()])
+    if (row.jobId) {
+      const job = await props.api.getUploadJob(workspace, row.jobId)
+      if (!live || workspace !== props.workspaceId || !canWrite.value) return
+      replaceJob(job)
+      if (['IMPORTED', 'READY_FOR_CONFIRM', 'CANCELLED', 'QUARANTINED'].includes(job.status)) {
+        row.state = localOutcome(job)
+        row.error = job.failureReason
+        row.interrupted = false
+        return
+      }
+      if (job.status !== 'FAILED') {
+        row.error = '原任务仍在处理中，请稍后再核对。'
+        return
+      }
+      if (hasActiveRetry(job.id)) {
+        row.error = '此文件已有重试任务，请查看上传队列。'
+        row.interrupted = false
+        return
+      }
+      Object.assign(row, queuedUpload(row.file, job.id))
+    } else {
+      // 未取得准备回执时必须重用原键、文件、批次和重试来源。
+      row.state = 'QUEUED'
+      row.interrupted = false
+      row.error = ''
+    }
   } catch (cause) {
-    if (!live || props.workspaceId !== workspaceId) return
-    if (row.state !== 'CANCELLED') { row.state = 'FAILED'; row.error = messageOf(cause) }
-    error.value = messageOf(cause)
-  } finally {
-    transferBusy.value = false
-    if (pollTimer) clearInterval(pollTimer)
-    pollTimer = null
-    currentController = null
-    currentRow = null
-    if (live && props.workspaceId === workspaceId) busy.value = false
-  }
+    if (live) row.error = messageOf(cause)
+    return
+  } finally { busy.value = false }
+  queuePaused.value = false
+  await processQueue()
 }
 
 /** 加载当前工作空间的上传批次，用于 CSV 导入选择目标批次；忽略过期响应。 */
@@ -405,20 +428,9 @@ async function loadBatches() {
   }
 }
 
-/** 记录文件选择器中的待上传文件。 */
-function onFileChange(event: Event) {
-  selectedFiles.value = Array.from((event.target as HTMLInputElement).files ?? [])
-}
-
-/** 记录要解析的 CSV 导入文件。 */
-function onCsvFileChange(event: Event) {
-  const files = Array.from((event.target as HTMLInputElement).files ?? [])
-  csvFile.value = files.length ? files[0] : null
-}
-
-/** 接收拖拽到上传区域的文件。 */
-function onDrop(event: DragEvent) {
-  selectedFiles.value = Array.from(event.dataTransfer?.files ?? [])
+/** CSV 输入改变时由原有监听器作废已解析的旧任务。 */
+function selectCsv(files: File[]) {
+  if (!importBusy.value) csvFile.value = files[0] ?? null
 }
 
 async function confirmAction(job: UploadJob, payload: Parameters<PlatformApi['confirmUploadJob']>[2], successText: string) {
@@ -523,9 +535,10 @@ function transferOptions(row: LocalUpload): UploadTransferOptions {
   currentRow = row
   const workspaceId = props.workspaceId
   return {
+    prepareKey: row.prepareKey,
     signal: currentController.signal,
     onStatus: updated => {
-      if (live) replaceJob(updated)
+      if (live && workspaceId === props.workspaceId) replaceJob(updated)
     },
     onProgress: (loaded, total) => {
       if (!live || row.state === 'CANCELLED') return
@@ -540,7 +553,7 @@ function transferOptions(row: LocalUpload): UploadTransferOptions {
       pollTimer = setInterval(async () => {
         try {
           const updated = await props.api.getUploadJob(workspaceId, job.id)
-          if (live) replaceJob(updated)
+          if (live && workspaceId === props.workspaceId) replaceJob(updated)
         } catch { /* 原请求结果继续负责显示错误。 */ }
       }, 1000)
     },
@@ -551,6 +564,7 @@ function transferOptions(row: LocalUpload): UploadTransferOptions {
 async function cancelLocal(row: LocalUpload) {
   row.state = 'CANCELLED'
   if (row === currentRow) currentController?.abort()
+  if (!hasQueuedFiles.value) queuePaused.value = false
   if (row.jobId) {
     try { const cancelled = await props.api.cancelUploadJob(props.workspaceId, row.jobId); if (live) replaceJob(cancelled) }
     catch (cause) { if (live) error.value = messageOf(cause) }
@@ -563,48 +577,66 @@ function toggleQueue() {
   if (!queuePaused.value && !busy.value) void processQueue()
 }
 
-/** 顺序传输保留逐项错误，暂停或取消不重新上传已经完成的文件。 */
+/** 每个文件的网络请求独立结算，迟到的异常不能让已取消项复活。 */
+async function transfer(row: LocalUpload, workspaceId: string) {
+  row.state = 'UPLOADING'
+  try {
+    const options = transferOptions(row)
+    const batchId = queueBatchId.value
+    const job = row.retryOf
+      ? await props.api.retryUploadJob(workspaceId, row.retryOf, row.file, { ...options, batchId })
+      : await props.api.uploadJob(workspaceId, row.file, batchId, options)
+    if (!live || props.workspaceId !== workspaceId) return
+    row.jobId = job.id
+    replaceJob(job)
+    if ((row as LocalUpload).state !== 'CANCELLED') {
+      row.state = localOutcome(job)
+      row.error = job.failureReason || job.failureCode || ''
+    }
+  } catch (cause) {
+    if (!live || props.workspaceId !== workspaceId || (row as LocalUpload).state === 'CANCELLED') return
+    row.state = 'FAILED'
+    row.interrupted = true
+    row.error = messageOf(cause)
+  } finally {
+    if (pollTimer) clearInterval(pollTimer)
+    pollTimer = null
+    currentController = null
+    currentRow = null
+  }
+}
+
+/** 顺序传输只消费排队项，暂停和单项重试均不重发其他文件。 */
 async function processQueue() {
-  if (busy.value) return
-  transferBusy.value = true
-  busy.value = true
+  if (busy.value || !canWrite.value) return
   const workspaceId = props.workspaceId
+  transferBusy.value = true
+  error.value = ''
+  notice.value = ''
   try {
     for (const row of localQueue.value) {
-      if (!live || queuePaused.value) break
-      if (row.state !== 'QUEUED') continue
-      row.state = 'UPLOADING'
-      progress.value = `正在上传：${row.file.name}`
-      try {
-        const job = await props.api.uploadJob(workspaceId, row.file, queueBatchId.value, transferOptions(row))
-        if (!live) return
-        row.jobId = job.id
-        replaceJob(job)
-        ensureDrafts(job)
-        if ((row as LocalUpload).state !== 'CANCELLED') row.state = localOutcome(job)
-        row.error = job.failureReason
-      } catch (cause) {
-        if (!live) return
-        // 取消优先于网络异常的显示，防止迟到异常复活已取消项。
-        if ((row as LocalUpload).state !== 'CANCELLED') { row.state = 'FAILED'; row.error = messageOf(cause); error.value = row.error }
-      } finally {
-        if (pollTimer) clearInterval(pollTimer)
-        pollTimer = null
-        currentController = null
-        currentRow = null
-      }
+      if (!live || queuePaused.value || !canWrite.value || props.workspaceId !== workspaceId) break
+      if (row.state === 'QUEUED') await transfer(row, workspaceId)
     }
-    if (live) {
-      notice.value = queuePaused.value ? '队列已暂停，当前文件结束后可继续剩余项。' :
-        `本批上传完成：${localQueue.value.filter(row => row.state === 'COMPLETED' && jobs.value.find(job => job.id === row.jobId)?.status !== 'IMPORTED').length} 个待确认，${localQueue.value.filter(row => row.state === 'COMPLETED' && jobs.value.find(job => job.id === row.jobId)?.status === 'IMPORTED').length} 个已登记，${localQueue.value.filter(row => row.state === 'FAILED').length} 个失败或隔离`
-      if (!queuePaused.value) { selectedFiles.value = []; if (fileInput.value) fileInput.value.value = '' }
-    }
-  } finally { transferBusy.value = false; if (live) busy.value = false }
+    if (!live || props.workspaceId !== workspaceId) return
+    if (!hasQueuedFiles.value) queuePaused.value = false
+    if (queuePaused.value) return
+    const done = localQueue.value.filter(row => row.state === 'COMPLETED')
+    const imported = done.filter(row => jobs.value.some(job => job.id === row.jobId && job.status === 'IMPORTED'))
+    const failed = localQueue.value.filter(row => row.state === 'FAILED').length
+    const cancelled = localQueue.value.filter(row => row.state === 'CANCELLED').length
+    const last = localQueue.value.at(-1)
+    const summary = `${done.length - imported.length} 个待确认，${imported.length} 个已登记，${failed} 个失败或隔离，${cancelled} 个已取消`
+    if (last?.retryOf && last.state === 'COMPLETED') notice.value = '重试预检通过，原任务仍保留在上传队列。'
+    else if (failed) error.value = summary
+    else if (done.length) notice.value = summary
+    if (batchFilter.value === queueBatchId.value) await loadBatchDetail()
+  } finally { transferBusy.value = false }
 }
 
 /** 开始前展示实际限制，创建批次后每个文件独立传输和预检。 */
 async function startUpload() {
-  if (busy.value || hasQueuedFiles.value || !uploadPolicy.value || selectedFiles.value.length === 0) return
+  if (!canWrite.value || busy.value || hasQueuedFiles.value || !uploadPolicy.value?.allowedExtensions.length || !selectedFiles.value.length) return
   const files = [...selectedFiles.value]
   error.value = ''
   notice.value = ''
@@ -614,12 +646,13 @@ async function startUpload() {
       pendingBatchCreate = { files, key: crypto.randomUUID() }
     const batch = await props.api.createUploadBatch(props.workspaceId, pendingBatchCreate.key)
     pendingBatchCreate = null
-    if (!live) return
+    if (!live || !canWrite.value) return
     batches.value = [batch, ...batches.value.filter(item => item.id !== batch.id)]
     queueBatchId.value = batch.id
-    csvBatchId.value = batch.id
+    if (!csvFile.value && !importBusy.value) csvBatchId.value = batch.id
     queuePaused.value = false
-    localQueue.value = files.map(file => ({ file, jobId: '', state: 'QUEUED', loaded: 0, total: 0, error: '' }))
+    localQueue.value = files.map(file => queuedUpload(file))
+    selectedFiles.value = []
   } catch (cause) { if (live) error.value = messageOf(cause); return }
   finally { if (live) busy.value = false }
   if (live) await processQueue()
@@ -637,6 +670,7 @@ function buildMapping() {
 
 /** 应用导入任务详情并重置逐行动作与目标资产草稿，避免旧行残留。 */
 function applyImportDetail(detail: ImportJobDetail) {
+  problemsOnly.value = false
   currentImport.value = detail
   importHistory.value = null
   for (const key of Object.keys(importActionDrafts)) delete importActionDrafts[Number(key)]
@@ -663,6 +697,7 @@ async function previewImport() {
   const batchId = csvBatchId.value
   const requestId = ++importRequestSequence
   importBusy.value = true
+  importPhase.value = 'preview'
   importError.value = ''
   importNotice.value = ''
   try {
@@ -681,7 +716,7 @@ async function previewImport() {
     if (!live || requestId !== importRequestSequence || props.workspaceId !== workspaceId) return
     importError.value = messageOf(cause)
   } finally {
-    if (live) importBusy.value = false
+    if (live) { importBusy.value = false; importPhase.value = '' }
   }
 }
 
@@ -763,6 +798,7 @@ async function confirmImport() {
   const workspaceId = props.workspaceId
   const requestId = ++importRequestSequence
   importBusy.value = true
+  importPhase.value = 'confirm'
   importError.value = ''
   importNotice.value = ''
   try {
@@ -777,7 +813,7 @@ async function confirmImport() {
     if (!live || requestId !== importRequestSequence || props.workspaceId !== workspaceId) return
     importError.value = messageOf(cause)
   } finally {
-    if (live) importBusy.value = false
+    if (live) { importBusy.value = false; importPhase.value = '' }
   }
 }
 
@@ -808,59 +844,31 @@ onMounted(() => { void reloadState() })
     <div class="page-heading">
       <div>
         <h1>上传与导入</h1>
-        <p class="muted">上传后先预检，再确认新建或关联资产。发布前仍需单独审核。</p>
+        <p class="muted">文件预检通过后，可逐项登记资产，也可用 CSV 批量匹配。</p>
       </div>
-      <a v-if="canWrite" class="quiet" href="#csv-import">批量导入 CSV <UiIcon name="arrow" /></a>
+      <a v-if="canWrite" class="secondary" href="#csv-import">批量导入 CSV <UiIcon name="arrow" /></a>
     </div>
 
     <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="reloadState()" />
 
-    <div v-if="canWrite" class="upload-start">
-      <label class="upload-drop" @dragover.prevent @drop.prevent="onDrop">
-        <UiIcon name="uploads" />
-        <strong>拖放文件到这里，或<span>选择文件</span></strong>
-        <small v-if="uploadPolicy">支持多选 · 单文件不超过 {{ formatBytes(uploadPolicy.maxFileSizeBytes) }} · 空间配额 {{ formatBytes(uploadPolicy.workspaceQuotaBytes) }}</small>
-        <small v-if="uploadPolicy">{{ uploadPolicy.allowedExtensions.join(' · ') }}</small>
-        <input
-          ref="fileInput"
-          class="file-picker"
-          type="file"
-          multiple
-          :accept="uploadPolicy?.allowedExtensions.map(ext => '.' + ext).join(',')"
-          aria-label="选择待上传文件"
-          @change="onFileChange"
-        />
-      </label>
+    <section v-if="canWrite" class="upload-start" aria-label="添加文件">
+      <UploadIntake :disabled="busy || hasQueuedFiles" :files="selectedFiles" :policy="uploadPolicy" @change="selectedFiles = $event" />
       <p v-if="!uploadPolicy" class="notice">上传限制尚未加载。<button class="secondary" type="button" :disabled="busy || loading" @click="loadUploadPolicy()">重新读取上传限制</button></p>
-      <p v-if="selectedFiles.length" class="muted">
-        已选择 {{ selectedFiles.length }} 个文件：{{ selectedFiles.map((file) => file.name).join('、') }}
-      </p>
-      <button
-        class="primary"
-        type="button"
-        :disabled="busy || !uploadPolicy || uploadPolicy.allowedExtensions.length === 0 || selectedFiles.length === 0 || hasQueuedFiles"
-        @click="startUpload"
-      >
-        {{ busy ? progress || '处理中…' : '开始上传并预检' }}
-      </button>
-    </div>
+      <div v-if="selectedFiles.length || transferBusy || hasQueuedFiles" class="start-actions">
+        <span class="muted">{{ transferBusy || hasQueuedFiles ? '离开此页会中止未完成的传输。' : '请核对所选文件。预检失败的文件会单独列出。' }}</span>
+        <button class="primary" type="button"
+          :disabled="busy || !uploadPolicy?.allowedExtensions.length || !selectedFiles.length || hasQueuedFiles"
+          @click="startUpload">
+          <UiIcon name="uploads" />{{ transferBusy ? '传输处理中…' : hasQueuedFiles ? '等待继续' : '开始上传并预检' }}
+        </button>
+      </div>
+    </section>
+    <UploadProgress v-if="localQueue.length" :rows="localQueue" :jobs="jobs" :paused="queuePaused" :busy="busy"
+      @toggle="toggleQueue" @cancel="cancelLocal" @retry="recoverTransfer" @dismiss="localQueue = []" />
 
-    <div v-if="localQueue.length" class="panel table-panel" tabindex="0" role="region" aria-label="上传与导入明细，可横向滚动">
-      <h2>本次传输进度</h2>
-      <button class="secondary" type="button" @click="toggleQueue">{{ queuePaused ? '继续队列' : '暂停队列' }}</button>
-      <p class="muted">暂停队列在当前文件完成后生效，可取消当前文件立即中止。传输达到 100% 后仍需等待服务端预检。</p>
-      <table><thead><tr><th>文件</th><th>大小</th><th>传输进度</th><th>结果</th><th>操作</th></tr></thead>
-        <tbody><tr v-for="(row, index) in localQueue" :key="index">
-          <td>{{ row.file.name }}</td><td>{{ formatBytes(row.file.size) }}</td>
-          <td><progress :value="row.total ? row.loaded : 0" :max="row.total || 1" :aria-label="row.file.name + ' 上传进度'" /> {{ row.total ? Math.min(100, Math.round(row.loaded / row.total * 100)) + '%' : '等待传输' }}</td>
-          <td>{{ row.error || ({ QUEUED: '排队中', UPLOADING: '传输或预检中', COMPLETED: '传输完成', FAILED: '失败或隔离', CANCELLED: '已取消' })[row.state] }}</td>
-          <td><button v-if="row.state === 'QUEUED' || row.state === 'UPLOADING'" type="button" class="secondary" @click="cancelLocal(row)">取消该文件</button></td>
-        </tr></tbody>
-      </table>
-    </div>
-    <div class="panel table-panel" tabindex="0" role="region" aria-label="上传与导入明细，可横向滚动">
+    <div class="panel table-panel job-panel" tabindex="0" role="region" aria-label="上传队列">
       <div class="queue-heading">
-        <h2>上传队列</h2>
+        <h2>上传队列</h2><small v-if="jobs.length" class="muted">当前 {{ jobs.length }} 项</small>
         <button class="quiet" type="button" :disabled="loading" @click="loadJobs"><UiIcon name="refresh" />刷新队列</button>
       </div>
       <details class="queue-filters">
@@ -904,74 +912,66 @@ onMounted(() => { void reloadState() })
         </button>
       </div>
       <p v-if="loading" role="status">正在加载上传任务…</p>
-      <table v-else>
+      <table v-else class="job-table">
         <thead>
           <tr>
-            <th>文件名</th><th>状态</th><th>大小</th><th>类型</th><th>安全状态</th><th>预检说明</th><th>结果</th><th>操作</th>
+            <th>文件</th><th>处理状态</th><th>登记与操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="job in jobs" :key="job.id">
-            <td>
-              <div>{{ job.originalName }}</div>
-              <div v-if="job.retryOfJobId" class="muted">重试自 {{ job.retryOfJobId.slice(0, 8) }}</div>
+            <td class="job-file">
+              <strong>{{ job.originalName }}</strong>
+              <small>{{ formatBytes(job.sizeBytes) }} · {{ job.mimeType || job.detectedMimeType || job.declaredMimeType || '未知类型' }}</small>
+              <small v-if="job.retryOfJobId">重试自 {{ job.retryOfJobId.slice(0, 8) }}</small>
             </td>
-            <td>
+            <td class="job-state">
               <span class="status-tag" :class="statusClass(job)">{{ statusLabels[job.status] }}</span>
-            </td>
-            <td>{{ formatBytes(job.sizeBytes) }}</td>
-            <td class="mono">{{ job.mimeType || job.detectedMimeType || job.declaredMimeType || '—' }}</td>
-            <td>
-              <span v-if="job.fileSecurityStatus" class="status-tag" :class="{ pending: ['NOT_SCANNED', 'SCANNING'].includes(job.fileSecurityStatus), danger: ['INFECTED', 'SCAN_FAILED'].includes(job.fileSecurityStatus) }">{{ job.fileSecurityStatus }}</span>
-              <span v-else class="muted">—</span>
-            </td>
-            <td>
-              <span v-if="job.failureReason">{{ job.failureReason }}</span>
-              <span v-else-if="job.duplicateAssets.length">
+              <small v-if="job.fileSecurityStatus" :class="{ risk: ['INFECTED', 'SCAN_FAILED'].includes(job.fileSecurityStatus) }">
+                {{ securityLabels[job.fileSecurityStatus] }} · {{ job.fileSecurityStatus }}
+              </small>
+              <small v-if="job.failureReason" class="risk">{{ job.failureReason }}</small>
+              <small v-else-if="job.duplicateAssets.length">
                 重复候选：{{ job.duplicateAssets.map((asset) => asset.title).join('、') }}
-              </span>
-              <span v-else class="muted">—</span>
+              </small>
             </td>
-            <td>
+            <td class="job-actions">
               <span v-if="job.resultAssetId">资产 {{ job.resultAssetId.slice(0, 8) }} <button v-if="props.permissions.includes('ASSET_READ')" class="secondary" type="button" @click="emit('openAsset', job.resultAssetId)">打开资产与版本</button></span>
               <span v-if="job.resultVersionId">版本 {{ job.resultVersionId.slice(0, 8) }}</span>
-              <span v-if="!job.resultAssetId && !job.resultVersionId" class="muted">—</span>
-            </td>
-            <td>
+
               <div v-if="job.status === 'READY_FOR_CONFIRM'" class="inline-form">
-                <template v-if="canCreateAsset">
+                <div v-if="canCreateAsset" class="action-group">
                   <input v-model="titleDrafts[job.id]" placeholder="资产标题" aria-label="新建资产标题" />
                   <button class="primary" type="button" :disabled="busy" @click="confirmCreate(job)">新建资产</button>
-                </template>
-                <select v-if="draftAssets.length" v-model="linkAssetDrafts[job.id]" aria-label="选择要关联的草稿资产">
-                  <option value="" disabled>选择草稿资产</option>
-                  <option v-for="asset in draftAssets" :key="asset.id" :value="asset.id">{{ asset.title }}</option>
-                </select>
-                <button
-                  v-if="draftAssets.length"
-                  class="secondary"
-                  type="button"
-                  :disabled="busy || !linkAssetDrafts[job.id]"
-                  @click="confirmLink(job)"
-                >
-                  关联资产
-                </button>
-                <template v-if="canCreateAsset && draftAssets.length">
-                  <input v-model="versionTypes[job.id]" placeholder="资料类型编码" aria-label="追加版本资料类型" />
-                  <button class="secondary" type="button" :disabled="busy || !linkAssetDrafts[job.id] || !versionTypes[job.id]?.trim()" @click="confirmAppend(job)">追加新版本</button>
-                  <small class="muted">新版本来源许可待补，不能直接发布。</small>
-                </template>
-                <button class="secondary" type="button" :disabled="busy" @click="confirmSkip(job)">跳过</button>
-                <button v-if="job.fileId" class="secondary" type="button" :disabled="busy" @click="refreshJob(job)">刷新安全状态</button>
+                </div>
+                <details v-if="draftAssets.length" class="existing-asset" :open="!canCreateAsset">
+                  <summary>{{ canCreateAsset ? '关联资产或追加版本' : '关联已有资产' }}</summary>
+                  <div class="action-group">
+                    <select v-model="linkAssetDrafts[job.id]" aria-label="选择要关联的草稿资产">
+                      <option value="" disabled>选择草稿资产</option>
+                      <option v-for="asset in draftAssets" :key="asset.id" :value="asset.id">{{ asset.title }}</option>
+                    </select>
+                    <button class="secondary" type="button" :disabled="busy || !linkAssetDrafts[job.id]" @click="confirmLink(job)">关联资产</button>
+                  </div>
+                  <div v-if="canCreateAsset" class="action-group">
+                    <input v-model="versionTypes[job.id]" placeholder="资料类型编码" aria-label="追加版本资料类型" />
+                    <button class="secondary" type="button" :disabled="busy || !linkAssetDrafts[job.id] || !versionTypes[job.id]?.trim()" @click="confirmAppend(job)">追加新版本</button>
+                    <small class="muted">新版本来源许可待补，不能直接发布。</small>
+                  </div>
+                </details>
+                <button class="quiet" type="button" :disabled="busy" @click="confirmSkip(job)">跳过</button>
+                <button v-if="job.fileId" class="quiet" type="button" :disabled="busy" @click="refreshJob(job)">刷新安全状态</button>
               </div>
               <div v-else-if="['FAILED', 'QUARANTINED', 'CANCELLED'].includes(job.status)" class="inline-form">
                 <template v-if="(job.status === 'FAILED' || job.status === 'QUARANTINED') && !hasActiveRetry(job.id)">
                   <input
                     class="retry-file-input"
+                    :disabled="busy || hasQueuedFiles"
                     type="file"
                     :aria-label="`选择 ${job.originalName} 的重试文件`"
                     @change="onRetryFileChange(job.id, $event)"
                   />
+                  <LocalFilePreview v-if="retryFiles[job.id]" :file="retryFiles[job.id]!" />
                   <button
                     class="secondary"
                     type="button"
@@ -994,11 +994,16 @@ onMounted(() => { void reloadState() })
                 <button class="secondary" type="button" @click="cancelJob(job)">取消上传</button>
                 <button class="secondary" type="button" :disabled="busy" @click="refreshJob(job)">刷新阶段</button>
               </div>
-              <span v-else class="muted">—</span>
+              <span v-else-if="!job.resultAssetId && !job.resultVersionId" class="muted">无需操作</span>
             </td>
           </tr>
           <tr v-if="jobs.length === 0">
-            <td colspan="8" class="empty">暂无上传任务</td>
+            <td colspan="3" class="empty">
+              <div class="empty-state">
+                <UiIcon name="uploads" /><strong>暂无上传任务</strong>
+                <span>上传后可在这里查看预检结果、处理重复文件或重新提交。</span>
+              </div>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -1009,29 +1014,28 @@ onMounted(() => { void reloadState() })
 
     <div v-if="canWrite" id="csv-import" class="panel" tabindex="-1">
       <h2>CSV 批量导入</h2>
-      <p class="muted">
-        上传 UTF-8 CSV 并选择目标上传批次；file_key 只匹配该批次内已上传的文件，不能传路径或外部地址。预览不会写入资产或版本，确认后才创建草稿资产、追加版本或关联文件。未填写字段映射时按模板列名或中文别名自动识别。
-      </p>
-      <div class="inline-form">
-        <input
-          class="csv-file-input"
-          type="file"
-          :disabled="importBusy"
-          accept=".csv,text/csv"
-          aria-label="选择 CSV 导入文件"
-          @change="onCsvFileChange"
-        />
-        <select v-model="csvBatchId" aria-label="选择目标上传批次" :disabled="importBusy">
-          <option value="" disabled>选择上传批次</option>
-          <option v-for="batch in batches" :key="batch.id" :value="batch.id">
-            批次 {{ batch.id.slice(0, 8) }} · {{ batch.createdAt.slice(0, 19).replace('T', ' ') }}
-          </option>
-        </select>
-        <button class="primary" type="button" :disabled="importBusy || !csvFile || !csvBatchId" @click="previewImport">
-          {{ importBusy ? '解析中…' : '解析 CSV 预览' }}
-        </button>
+      <p class="muted">用 file_key 匹配同批次的文件名，不支持路径或链接。列名可用模板字段或中文别名，确认导入后才会写入资产。</p>
+      <div class="csv-layout">
+        <UploadIntake csv :files="csvFile ? [csvFile] : []" :disabled="importBusy" @change="selectCsv" />
+        <div class="csv-target">
+          <label>目标上传批次
+            <select v-model="csvBatchId" aria-label="选择目标上传批次" :disabled="importBusy">
+              <option value="" disabled>选择上传批次</option>
+              <option v-for="batch in batches" :key="batch.id" :value="batch.id">
+                批次 {{ batch.id.slice(0, 8) }} · {{ new Date(batch.createdAt).toLocaleString() }}
+              </option>
+            </select>
+          </label>
+          <button class="primary" type="button" :disabled="importBusy || !csvFile || !csvBatchId || downloadingErrors" @click="previewImport">
+            {{ importPhase === 'preview' ? '解析中…' : '解析 CSV 预览' }}
+          </button>
+        </div>
       </div>
-      <p v-if="csvFile" class="muted">已选择 CSV：{{ csvFile.name }}</p>
+      <p v-if="!batches.length && !loading && !importError" class="muted">还没有可选批次，请先上传素材。</p>
+      <div v-if="importBusy" role="status" class="import-progress">
+        <progress aria-label="CSV 处理进度" />
+        {{ importPhase === 'preview' ? '正在上传 CSV 并匹配文件…' : '正在写入已确认的行，请勿重复提交…' }}
+      </div>
       <details class="mapping-details">
         <summary>字段映射（可选，留空自动识别）</summary>
         <div class="mapping-grid">
@@ -1067,12 +1071,12 @@ onMounted(() => { void reloadState() })
         </div>
       </div>
       <template v-if="currentImport">
-        <div class="page-heading">
+        <div class="page-heading import-result">
           <div>
             <p class="muted">错误明细包含失败和待补证据行，无问题时仅保留表头。</p>
             <h3>导入任务 {{ currentImport.originalName }}（{{ currentImport.status === 'PREVIEW' ? '待确认' : '已确认' }}）</h3>
             <p class="muted">
-              共 {{ currentImport.totalRows }} 行：新建 {{ currentImport.createdCount }}、追加 {{ currentImport.appendedCount }}、关联 {{ currentImport.linkedCount }}、跳过 {{ currentImport.skippedCount }}、待补证据 {{ currentImport.pendingEvidenceCount }}、失败 {{ currentImport.failedCount }}；各项之和等于输入行数。
+              共 {{ currentImport.totalRows }} 行，{{ currentImport.status === 'PREVIEW' ? '预计' : '已' }}新建 {{ currentImport.createdCount }}、追加 {{ currentImport.appendedCount }}、关联 {{ currentImport.linkedCount }}、跳过 {{ currentImport.skippedCount }}、待补证据 {{ currentImport.pendingEvidenceCount }}、失败 {{ currentImport.failedCount }}。
             </p>
           </div>
           <button class="secondary" type="button" :disabled="importBusy || downloadingErrors || !canWrite" @click="downloadErrors(currentImport)">下载错误明细 CSV</button>
@@ -1080,12 +1084,16 @@ onMounted(() => { void reloadState() })
             v-if="currentImport.status === 'PREVIEW'"
             class="primary"
             type="button"
-            :disabled="importBusy"
+            :disabled="importBusy || downloadingErrors"
             @click="confirmImport"
           >
-            {{ importBusy ? '确认中…' : '确认导入' }}
+            {{ importPhase === 'confirm' ? '确认中…' : '确认导入' }}
           </button>
         </div>
+        <label class="problem-toggle">
+          <input v-model="problemsOnly" type="checkbox" />仅看失败和待补证据行
+          <span v-if="problemsOnly" class="muted">显示 {{ importRows.length }} 行，确认范围仍为全部 {{ currentImport.totalRows }} 行</span>
+        </label>
         <div class="table-panel" tabindex="0" role="region" aria-label="上传与导入明细，可横向滚动">
           <table>
             <thead>
@@ -1094,7 +1102,8 @@ onMounted(() => { void reloadState() })
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in currentImport.rows" :key="row.id">
+              <tr v-if="!importRows.length"><td colspan="8" class="empty">没有需要处理的行</td></tr>
+              <tr v-for="row in importRows" :key="row.id">
                 <td>{{ row.rowNo }}</td>
                 <td>
                   <div>{{ row.title || '—' }}</div>
@@ -1187,50 +1196,65 @@ onMounted(() => { void reloadState() })
 </template>
 
 <style scoped>
-/* 保留原生文件选择器和键盘焦点，标签提供完整拖放区域。 */
-.upload-drop {
-  display: grid;
-  justify-items: center;
-  text-align: center;
-  cursor: pointer;
-  padding: 26px 12px;
-  border: 1px dashed #b5b3dd;
-  border-radius: 12px;
-  background: #fafaff;
-  overflow-wrap: anywhere;
-}
-.upload-drop:hover, .upload-drop:focus-within { border-color: var(--accent); background: var(--tint); }
-.upload-drop .ui-icon { width: 26px; height: 26px; margin-bottom: 5px; }
-.upload-drop .ui-icon, .upload-drop span { color: var(--accent); }
-.upload-drop small { color: var(--muted); font-size: 12px; }
-.upload-drop .file-picker { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; }
-.upload-start > p { margin: 12px 0 0; overflow-wrap: anywhere; }
-.upload-start > button { margin-top: 14px; }
-.upload-start + .table-panel { margin-top: 22px; }
-.queue-heading { display: flex; align-items: center; gap: 15px; padding: 12px 18px 0; }
+.page-heading a { text-decoration: none; color: var(--accent); }
+.start-actions, .queue-heading, .problem-toggle, .import-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.start-actions { justify-content: space-between; margin-top: 14px; font-size: 13px; }
+.job-panel { margin-top: 26px; }
+.queue-heading { padding: 13px 18px 0; }
+.queue-heading button { margin-left: auto; }
 .queue-filters { padding: 6px 18px 14px; }
 .queue-filters summary { color: var(--muted); font-size: 13px; width: fit-content; }
 .queue-filters .ui-icon { margin-right: 5px; width: 15px; }
 .queue-filters .inline-form { margin-top: 12px; align-items: end; }
+.job-table { table-layout: fixed; }
+.job-table th:first-child { width: 26%; }
+.job-table th:nth-child(2) { width: 22%; }
+.job-table td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; padding: 18px; }
+.job-table small { display: block; color: var(--muted); font-size: 12px; margin-top: 5px; }
+.job-table .risk { color: #ac3328; }
+.job-table tr:last-child td { border: 0; }
+.job-table .empty { padding: 0; }
+.job-actions .inline-form { max-width: 520px; }
+.existing-asset { flex: 1 1 150px; min-width: 0; font-size: 13px; color: var(--accent); }
+.existing-asset[open] { flex-basis: 100%; }
+.existing-asset summary { padding-block: 7px; }
+.existing-asset .action-group + .action-group { margin-top: 8px; }
+.action-group { display: flex; width: 100%; gap: 6px 9px; flex-wrap: wrap; align-items: center; }
+.action-group :is(input, select) { flex: 1; font-size: 13px; padding: 8px; }
+.action-group button { min-width: 96px; padding: 8px 10px; font-size: 13px; }
+.action-group small { width: 100%; margin: 0; }
 #csv-import { scroll-margin: 16px; }
-.page-heading a { text-decoration: none; }
-.page-heading a:hover { text-decoration: underline; }
-
-.mapping-details {
-  margin: 12px 0;
+.csv-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; gap: 18px; margin-block: 20px; }
+.csv-target { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.csv-target label { flex: 1 1 170px; }
+.csv-target button { flex: auto; }
+.import-result { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; }
+.import-result h3 { margin-block: 8px; }
+.problem-toggle { margin-bottom: 15px; font-size: 13px; }
+#csv-import td { white-space: normal; overflow-wrap: anywhere; min-width: 110px; }
+#csv-import td:first-child { min-width: 64px; }
+#csv-import select { min-width: 0; }
+#csv-import td select { min-width: 155px; }
+.mapping-details { padding: 12px 0; margin-bottom: 10px; border-block: 1px solid var(--line); }
+.mapping-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; margin-top: 12px; }
+.mapping-grid label { font-size: 13px; }
+@media (max-width: 1050px) {
+  .csv-layout { grid-template-columns: minmax(0, 1fr); }
 }
-
-.mapping-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 8px;
-  margin-top: 8px;
+@media (max-width: 880px) {
+  .job-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .job-table, .job-table tbody { display: block; }
+  .job-table tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .8fr); gap: 12px; border-top: 1px solid var(--line); padding: 16px; }
+  .job-table td { padding: 0; border: 0; }
+  .job-table .job-state { text-align: right; }
+  .job-table .job-actions, .job-table .empty { grid-column: 1/-1; }
+  .queue-heading { gap: 8px; }
+  .queue-heading small { display: none; }
+  .job-table td.job-file { min-width: 0; }
 }
-
-.mapping-grid label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 0.9rem;
+@media (max-width: 560px) {
+  .start-actions button { width: 100%; }
+  .queue-filters .inline-form > * { width: 100%; }
+  .job-table .job-actions .inline-form > button { width: auto; }
 }
 </style>

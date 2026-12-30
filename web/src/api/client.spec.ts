@@ -147,6 +147,17 @@ describe('PlatformApi', () => {
     expect(request).toHaveBeenLastCalledWith('/workspaces/workspace/upload-jobs/job/interrupt', { method: 'POST', headers: expect.objectContaining({ 'X-Trace-Id': expect.any(String) }) })
   })
 
+  it('准备请求复用已有回执时，不再启动或传输同一文件', async () => {
+    const saved = { id: 'already-received', status: 'READY_FOR_CONFIRM' }
+    const request = vi.fn().mockResolvedValue(saved)
+    const upload = vi.fn()
+    const api = new PlatformApi({ request, upload } as unknown as ApiClient)
+    await expect(api.uploadJob('space', new File(['x'], 'note.txt'), 'batch', { prepareKey: 'same-key' })).resolves.toEqual(saved)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request.mock.calls[0]![1].headers['Idempotency-Key']).toBe('same-key')
+    expect(upload).not.toHaveBeenCalled()
+  })
+
   it('records an interrupted prepared upload before surfacing the network failure', async () => {
     const queued = { id: 'job', status: 'QUEUED' }
     const failed = { id: 'job', status: 'FAILED', failureCode: 'UPLOAD_INTERRUPTED' }
@@ -158,6 +169,7 @@ describe('PlatformApi', () => {
     const api = new PlatformApi({ request, upload } as unknown as ApiClient)
     const status = vi.fn()
     await expect(api.uploadJob('workspace', new File(['x'], 'note.txt'), 'batch', { onStatus: status })).rejects.toThrow('network')
+    expect(status).toHaveBeenNthCalledWith(1, { id: 'job', status: 'UPLOADING' })
     expect(request).toHaveBeenLastCalledWith('/workspaces/workspace/upload-jobs/job/interrupt', { method: 'POST', headers: expect.objectContaining({ 'X-Trace-Id': expect.any(String) }) })
     expect(status).toHaveBeenCalledWith(failed)
   })
