@@ -1,440 +1,272 @@
 <script setup lang="ts">
-import RequestFeedback from './RequestFeedback.vue'
-import { errorMessageOf as messageOf } from '../api/feedback'
-import { saveBlob } from '../api/download'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { localInWorkspace, utcFromWorkspace } from '../api/time'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
-import type {
-  BusinessExport,
-  ClaimView,
-  FeedbackActionType,
-  FeedbackDetail,
-  FeedbackStatus,
-  FeedbackView,
-  Plan,
-  WorkspacePermission,
-} from '../types/api'
+import type { FeedbackDetail, FeedbackStatus, FeedbackView, WorkspacePermission } from '../types/api'
+import { collectPages } from '../api/pagination'
+import { errorMessageOf } from '../api/feedback'
+import { distributionTime, matchesText } from './distribution'
+import { datedFeedback, feedbackStatuses, inScope, pending, type FeedbackScope } from './feedbackReport'
+import BusinessExportPanel from './BusinessExportPanel.vue'
+import FeedbackCreate from './FeedbackCreate.vue'
+import FeedbackDetailPanel from './FeedbackDetailPanel.vue'
+import FeedbackReport from './FeedbackReport.vue'
+import RequestFeedback from './RequestFeedback.vue'
+import UiIcon from './UiIcon.vue'
+import UiPager from './UiPager.vue'
 
 const props = defineProps<{
+  /** 已登录会话的接口。 */
   api: PlatformApi
+  /** 数据和操作仅限当前工作空间。 */
   workspaceId: string
+  /** 按工作空间时区显示时间。 */
   timezone: string
+  /** 仅展示已授权的功能，写入仍由服务端校验。 */
   permissions: WorkspacePermission[]
+  /** 用于识别本人领取记录。 */
+  userId?: string
 }>()
-
-const canReadFeedback = computed(() => props.permissions.includes('FEEDBACK_READ'))
-const canCreateFeedback = computed(() => props.permissions.includes('FEEDBACK_CREATE'))
-const canManageFeedback = computed(() => props.permissions.includes('FEEDBACK_MANAGE'))
+const canRead = computed(() => props.permissions.includes('FEEDBACK_READ'))
 const canExport = computed(() => props.permissions.includes('EXPORT_DATA'))
-const canReadClaims = computed(() => props.permissions.includes('CLAIM_READ'))
-
-const feedbacks = ref<FeedbackView[]>([])
-const selected = ref<FeedbackDetail | null>(null)
-const claims = ref<ClaimView[]>([])
-const plans = ref<Plan[]>([])
-const exportResult = ref<BusinessExport | null>(null)
-const statusFilter = ref<FeedbackStatus | ''>('')
+const canCreate = computed(() => props.permissions.includes('FEEDBACK_CREATE'))
+/** 导出独立鉴权，不依赖反馈读取权限。 */
+const tab = ref<'queue' | 'report' | 'export'>('queue')
+const creating = ref(false)
+const rows = ref<FeedbackView[]>([])
+const detail = ref<FeedbackDetail>()
+const selected = ref('')
 const loading = ref(false)
+const reading = ref(false)
 const busy = ref(false)
 const error = ref('')
+const detailError = ref('')
 const notice = ref('')
-const feedbackRequestKey = ref('')
+const observed = ref('')
+const period = ref(30)
+const source = ref<FeedbackScope['source']>('')
+const scope = ref<FeedbackScope>()
+const status = ref<FeedbackStatus | 'pending' | ''>('')
+const keyword = ref('')
+const records = computed(() => datedFeedback(rows.value, props.timezone))
+const filtered = computed(() => records.value.filter(item => {
+  const row = item.row
+  return (!scope.value || inScope(item, scope.value))
+    && (!status.value || (status.value === 'pending' ? pending(row.status) : status.value === row.status))
+    && matchesText(keyword.value, row.scenario, row.content, row.assetId, row.assetVersionId, row.releaseId ?? '', row.claimId ?? '')
+}).map(item => item.row))
+/** 列表分页只限制渲染量，统计和筛选始终基于完整记录。 */
+const page = ref(0)
+const size = 12
+const visible = computed(() => filtered.value.slice(page.value * size, (page.value + 1) * size))
+watch([scope, status, keyword], () => { page.value = 0 })
+const context = computed(() => [props.workspaceId, props.userId, ...props.permissions].join('/'))
+let listSequence = 0
+let detailSequence = 0
+onBeforeUnmount(() => { listSequence++; detailSequence++ })
 
-const createForm = reactive({
-  claimId: '',
-  assetId: '',
-  versionId: '',
-  releaseId: '',
-  scenario: '',
-  content: '',
-})
-const triageNote = ref('')
-const actionForm = reactive({
-  actionType: 'REVISION' as FeedbackActionType,
-  summary: '',
-  targetAssetId: '',
-  planId: '',
-  requirementTitle: '',
-  requirementType: 'guide',
-  quantity: 1,
-  deadlineAt: '',
-})
-const closeResult = ref('')
-const rejectReason = ref('')
-const reopenReason = ref('')
-
-const statusLabels: Record<string, string> = {
-  OPEN: '待处理',
-  TRIAGED: '已分流',
-  ACTIONED: '已转行动',
-  CLOSED: '已关闭',
-  REJECTED: '不采纳',
-}
-const eventLabels: Record<string, string> = {
-  CREATED: '登记反馈',
-  TRIAGED: '完成分流',
-  ACTIONED: '登记行动',
-  CLOSED: '关闭反馈',
-  REJECTED: '不采纳',
-  REOPENED: '重新打开',
-}
-const actionLabels: Record<string, string> = {
-  REVISION: '修订既有资产',
-  NEXT_ROUND: '转下一轮需求',
-  NO_ACTION: '不产生变更',
-}
-
-
-function local(value: string | null | undefined) {
-  return value ? localInWorkspace(value, props.timezone || 'UTC').slice(0, 16) : ''
-}
-
-async function loadFeedback() {
-  if (!canReadFeedback.value) return
-  feedbacks.value = (await props.api.listFeedback(props.workspaceId, statusFilter.value, 0, 100)).items
-  if (!feedbacks.value.some((item) => item.id === selected.value?.feedback.id)) {
-    const first = feedbacks.value[0]
-    selected.value = first ? await props.api.getFeedback(props.workspaceId, first.id) : null
-  }
-}
-
-async function selectFeedback(feedbackId: string) {
-  error.value = ''
-  try {
-    selected.value = await props.api.getFeedback(props.workspaceId, feedbackId)
-  } catch (cause) {
-    error.value = messageOf(cause)
-  }
-}
-
-async function loadClaimsForFeedback() {
-  if (!canReadClaims.value || !canCreateFeedback.value) return
-  claims.value = (await props.api.listClaims(props.workspaceId, '', 0, 100)).items
-}
-
-async function loadPlans() {
-  if (!canManageFeedback.value || !props.permissions.includes('PLAN_READ')) return
-  plans.value = (await props.api.listPlans(props.workspaceId, 0, 100)).items
-}
-
-function onClaimSelected() {
-  const claim = claims.value.find((item) => item.id === createForm.claimId)
-  if (!claim) return
-  createForm.assetId = claim.assetId
-  createForm.versionId = claim.assetVersionId
-  createForm.releaseId = claim.releaseId
-}
-
-async function submitFeedback() {
-  busy.value = true
-  error.value = ''
+/** 重复点击已选反馈时保留未提交的说明，失败时允许重读。 */
+function choose(id: string) {
   notice.value = ''
+  if (id !== selected.value || detailError.value) void select(id)
+}
+
+/** 切换反馈时先清空旧表单，晚到的详情不能覆盖新选择。 */
+async function select(id: string) {
+  const request = ++detailSequence
+  selected.value = id
+  detail.value = undefined
+  detailError.value = ''
+  reading.value = !!id
+  if (!id) return
   try {
-    if (!feedbackRequestKey.value) feedbackRequestKey.value = crypto.randomUUID()
-    selected.value = await props.api.createFeedback(props.workspaceId, feedbackRequestKey.value, {
-      assetId: createForm.assetId.trim(),
-      versionId: createForm.versionId.trim(),
-      releaseId: createForm.releaseId.trim() || null,
-      claimId: createForm.claimId || null,
-      scenario: createForm.scenario.trim(),
-      content: createForm.content.trim(),
-    })
-    feedbackRequestKey.value = ''
-    createForm.scenario = ''
-    createForm.content = ''
-    notice.value = '反馈已登记并绑定具体版本'
-    await loadFeedback()
+    const result = await props.api.getFeedback(props.workspaceId, id)
+    if (request !== detailSequence || !canRead.value) return
+    if (result.feedback.workspaceId !== props.workspaceId || result.feedback.id !== id) throw new Error('反馈与当前选择不匹配，请刷新。')
+    detail.value = result
+    const index = rows.value.findIndex(row => row.id === id)
+    if (index >= 0 && rows.value[index]?.lockVersion !== result.feedback.lockVersion) rows.value[index] = result.feedback
   } catch (cause) {
-    error.value = messageOf(cause)
+    if (request === detailSequence) detailError.value = errorMessageOf(cause)
   } finally {
-    busy.value = false
+    if (request === detailSequence) reading.value = false
   }
 }
 
-async function triage() {
-  if (!selected.value) return
-  await runFeedbackAction('triage', {
-    lockVersion: selected.value.feedback.lockVersion,
-    note: triageNote.value.trim(),
-  })
-  triageNote.value = ''
-}
-
-async function createAction() {
-  if (!selected.value) return
-  const deadlineAt = actionForm.deadlineAt ? utcFromWorkspace(actionForm.deadlineAt, props.timezone || 'UTC') : null
-  await runFeedbackAction('actions', {
-    lockVersion: selected.value.feedback.lockVersion,
-    actionType: actionForm.actionType,
-    summary: actionForm.summary.trim(),
-    targetAssetId: actionForm.targetAssetId.trim() || null,
-    planId: actionForm.planId || null,
-    requirementTitle: actionForm.requirementTitle.trim() || null,
-    requirementType: actionForm.requirementType.trim() || null,
-    quantity: actionForm.quantity,
-    deadlineAt,
-  })
-}
-
-async function closeFeedback() {
-  if (!selected.value) return
-  await runFeedbackAction('close', {
-    lockVersion: selected.value.feedback.lockVersion,
-    resolution: closeResult.value.trim(),
-  })
-  closeResult.value = ''
-}
-
-async function rejectFeedback() {
-  if (!selected.value) return
-  await runFeedbackAction('reject', {
-    lockVersion: selected.value.feedback.lockVersion,
-    reason: rejectReason.value.trim(),
-  })
-  rejectReason.value = ''
-}
-
-async function reopenFeedback() {
-  if (!selected.value) return
-  await runFeedbackAction('reopen', {
-    lockVersion: selected.value.feedback.lockVersion,
-    reason: reopenReason.value.trim(),
-  })
-  reopenReason.value = ''
-}
-
-async function runFeedbackAction(
-  action: 'triage' | 'actions' | 'close' | 'reject' | 'reopen',
-  body: Record<string, unknown>,
-) {
-  busy.value = true
-  error.value = ''
-  notice.value = ''
-  try {
-    selected.value = await props.api.feedbackAction(props.workspaceId, selected.value!.feedback.id, action, body)
-    notice.value = '反馈状态和历史已更新'
-    await loadFeedback()
-  } catch (cause) {
-    error.value = messageOf(cause)
-  } finally {
-    busy.value = false
-  }
-}
-
-async function loadExport() {
-  busy.value = true
-  error.value = ''
-  try {
-    exportResult.value = await props.api.businessExport(props.workspaceId)
-  } catch (cause) {
-    error.value = messageOf(cause)
-  } finally {
-    busy.value = false
-  }
-}
-
-/** 退出、切空间或离开面板后忽略迟到的下载。 */
-let live = true
-onBeforeUnmount(() => { live = false })
-
-/** 明细始终向服务器请求，不能从已有数量摘要推断。 */
-async function downloadDetails() {
-  if (!canExport.value || busy.value) return
-  const workspaceId = props.workspaceId
-  busy.value = true
-  error.value = ''
-  try {
-    const blob = await props.api.downloadBusinessDetails(workspaceId)
-    if (live && canExport.value && props.workspaceId === workspaceId) saveBlob(blob, `business-${workspaceId}.json`)
-  } catch (cause) {
-    if (live && props.workspaceId === workspaceId) error.value = messageOf(cause)
-  } finally {
-    busy.value = false
-  }
-}
-
-function downloadExport() {
-  if (!exportResult.value) return
-  const blob = new Blob([JSON.stringify(exportResult.value, null, 2)], { type: 'application/json;charset=utf-8' })
-  saveBlob(blob, `content-ai-ops-export-${props.workspaceId}.json`)
-}
-
-async function loadAll() {
+/** 避免以首屏或部分成功的分页结果代替完整报表。 */
+async function refresh() {
+  if (!canRead.value || busy.value) return
+  const request = ++listSequence
+  const workspace = props.workspaceId
+  const current = () => request === listSequence && canRead.value && workspace === props.workspaceId
   loading.value = true
-  error.value = ''
+  error.value = notice.value = ''
+  detailSequence++
+  reading.value = false
+  detail.value = undefined
+  detailError.value = ''
+  rows.value = []
   try {
-    await Promise.all([loadFeedback(), loadClaimsForFeedback(), loadPlans()])
+    const data = await collectPages((page, size) => props.api.listFeedback(workspace, '', page, size), row => row.id, current)
+    if (!current()) return
+    rows.value = data.filter(row => row.workspaceId === workspace)
+    if (page.value * size >= filtered.value.length) page.value = 0
+    observed.value = distributionTime(new Date().toISOString(), props.timezone)
   } catch (cause) {
-    error.value = messageOf(cause)
+    if (current()) error.value = errorMessageOf(cause)
   } finally {
-    loading.value = false
+    if (current()) loading.value = false
   }
 }
 
-onMounted(() => void loadAll())
+/** 从图表进入时将状态放进可编辑的筛选框，其余范围用可清除的标签显示。 */
+function inspect(filter: FeedbackScope) {
+  const { status: group, ...range } = filter
+  scope.value = range
+  status.value = group ?? ''
+  keyword.value = ''
+  tab.value = 'queue'
+}
+
+/** 同时清掉图表来源与队列条件。 */
+function clearFilters() {
+  scope.value = undefined
+  keyword.value = status.value = ''
+}
+
+/** 以写入响应更新明细与统计，不为已确认的写入重复发起请求。 */
+function saved(value: FeedbackDetail) {
+  const row = value.feedback
+  if (row.workspaceId !== props.workspaceId || !canRead.value) return
+  notice.value = creating.value ? '反馈已登记并绑定具体版本' : '反馈状态和历史已更新'
+  creating.value = false
+  error.value = detailError.value = ''
+  detailSequence++
+  reading.value = false
+  page.value = 0
+  observed.value = distributionTime(new Date().toISOString(), props.timezone)
+  rows.value = [row, ...rows.value.filter(item => item.id !== row.id)]
+  if (!filtered.value.some(item => item.id === row.id)) clearFilters()
+  selected.value = row.id
+  detail.value = value
+}
+
+watch(context, () => {
+  listSequence++
+  detailSequence++
+  creating.value = busy.value = loading.value = reading.value = false
+  error.value = detailError.value = notice.value = selected.value = ''
+  detail.value = undefined
+  rows.value = []
+  clearFilters()
+  source.value = ''
+  page.value = 0
+  tab.value = canRead.value ? 'queue' : 'export'
+  if (canRead.value) void refresh()
+}, { immediate: true })
+
+/** 优先保留当前选择，列表过滤掉该条时才请求首个匹配项。 */
+watch([visible, tab, loading, creating], () => {
+  if (loading.value || creating.value || tab.value !== 'queue' || !canRead.value) return
+  const id = visible.value.find(row => row.id === selected.value)?.id ?? visible.value[0]?.id ?? ''
+  if (id !== selected.value || (id && !detail.value && !reading.value && !detailError.value)) void select(id)
+})
 </script>
 
 <template>
-  <section :aria-busy="loading || busy" class="page-section feedback-page">
+  <section class="page-section feedback-page" :aria-busy="busy || loading || reading">
     <div class="page-heading">
       <div>
-        <h1>反馈与导出</h1>
-        <p class="muted">{{ canReadFeedback ? '按版本跟进反馈。关闭或不采纳时，请记录处理结果或理由。' : '只导出当前角色有权查看的数据。' }}</p>
+        <h1>反馈与报表</h1>
+        <p class="muted">{{ tab === 'report' ? '查看反馈趋势，选择图表中的数据可回到对应记录。' : tab === 'export' ? '生成当前权限范围内的业务摘要与明细。' : '按使用场景和内容版本跟进反馈，记录行动与处理结果。' }}</p>
+      </div>
+      <div v-if="canRead && tab !== 'export' && !creating" class="fb-row">
+        <button class="secondary" :disabled="busy || loading" @click="refresh"><UiIcon name="refresh" />刷新数据</button>
+        <button v-if="canCreate && tab === 'queue'" class="primary" :disabled="busy || loading || !!error" @click="creating = true; notice = ''"><UiIcon name="plus" />登记反馈</button>
       </div>
     </div>
-    <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="loadAll()" />
-    <p v-if="loading" role="status">正在加载反馈与导出数据…</p>
-
-    <form v-if="canCreateFeedback" class="panel form-stack feedback-create" @submit.prevent="submitFeedback">
-      <h2>提交使用反馈</h2>
-      <div class="config-grid">
-        <label v-if="canReadClaims">从领取记录带入
-          <select v-model="createForm.claimId" :disabled="busy" @change="onClaimSelected">
-            <option value="">不关联领取记录</option>
-            <option v-for="claim in claims" :key="claim.id" :value="claim.id">{{ claim.title }} · {{ local(claim.claimedAt) }}</option>
-          </select>
-        </label>
-        <label>资产 ID<input v-model="createForm.assetId" required :disabled="busy" /></label>
-        <label>版本 ID<input v-model="createForm.versionId" required :disabled="busy" /></label>
-        <label>清单 ID（可选）<input v-model="createForm.releaseId" :disabled="busy" /></label>
-        <label class="wide-label">使用场景<input v-model="createForm.scenario" required maxlength="512" :disabled="busy" placeholder="例如顾问在招生咨询中使用" /></label>
-        <label class="wide-label">反馈内容<textarea v-model="createForm.content" required maxlength="4000" :disabled="busy" rows="3" /></label>
-      </div>
-      <button class="primary" type="submit" :disabled="busy">提交反馈</button>
-    </form>
-
-    <div v-if="canReadFeedback" class="feedback-layout">
-      <div>
-        <div class="inline-form feedback-filter">
-          <label>状态筛选
-            <select v-model="statusFilter" @change="loadFeedback">
-              <option value="">全部</option>
-              <option value="OPEN">待处理</option>
-              <option value="TRIAGED">已分流</option>
-              <option value="ACTIONED">已转行动</option>
-              <option value="CLOSED">已关闭</option>
-              <option value="REJECTED">不采纳</option>
-            </select>
-          </label>
-        </div>
-        <div class="table-panel" tabindex="0" role="region" aria-label="反馈与导出明细，可横向滚动">
-          <table>
-            <thead><tr><th>场景</th><th>版本</th><th>状态</th><th>更新时间</th><th>操作</th></tr></thead>
-            <tbody>
-              <tr v-for="item in feedbacks" :key="item.id">
-                <td>{{ item.scenario }}<br /><span class="mono">{{ item.content.slice(0, 36) }}</span></td>
-                <td class="mono">{{ item.assetVersionId }}</td>
-                <td><span class="status-tag" :class="{ danger: item.status === 'REJECTED', pending: item.status === 'OPEN' }">{{ statusLabels[item.status] }}</span></td>
-                <td>{{ local(item.updatedAt) }}</td>
-                <td><button class="secondary" type="button" @click="selectFeedback(item.id)">查看</button></td>
-              </tr>
-              <tr v-if="!loading && !error && !feedbacks.length"><td colspan="5" class="empty">当前没有可见反馈</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <article v-if="selected" class="panel feedback-detail">
-        <div class="plan-summary__heading">
-          <div><h2>{{ selected.feedback.scenario }}</h2><p class="muted">{{ selected.feedback.content }}</p></div>
-          <span class="status-tag" :class="{ danger: selected.feedback.status === 'REJECTED', pending: selected.feedback.status === 'OPEN' }">{{ statusLabels[selected.feedback.status] }}</span>
-        </div>
-        <dl class="version-facts">
-          <dt>绑定版本</dt><dd class="mono">{{ selected.feedback.assetId }} / {{ selected.feedback.assetVersionId }}</dd>
-          <dt>清单/领取</dt><dd class="mono">{{ selected.feedback.releaseId || '未关联' }} / {{ selected.feedback.claimId || '未关联' }}</dd>
-          <dt>当前结论</dt><dd>{{ selected.feedback.resolution || '尚未形成结论' }}</dd>
-        </dl>
-
-        <template v-if="canManageFeedback">
-          <form v-if="selected.feedback.status === 'OPEN'" class="feedback-action-form" @submit.prevent="triage">
-            <h3>分流</h3>
-            <textarea v-model="triageNote" required maxlength="4000" rows="2" placeholder="分流说明或处理方向" :disabled="busy" />
-            <button class="secondary" type="submit" :disabled="busy || !triageNote.trim()">保存分流</button>
-          </form>
-
-          <form v-if="selected.feedback.status === 'OPEN' || selected.feedback.status === 'TRIAGED'" class="feedback-action-form" @submit.prevent="createAction">
-            <h3>转为后续行动</h3>
-            <div class="config-grid">
-              <label>行动类型
-                <select v-model="actionForm.actionType" :disabled="busy">
-                  <option value="REVISION">修订既有资产</option>
-                  <option value="NEXT_ROUND">转下一轮需求</option>
-                  <option value="NO_ACTION">不产生变更</option>
-                </select>
-              </label>
-              <label>目标资产 ID（修订必填）<input v-model="actionForm.targetAssetId" :disabled="busy" /></label>
-              <label v-if="actionForm.actionType === 'NEXT_ROUND'">下一轮计划
-                <select v-model="actionForm.planId" :disabled="busy">
-                  <option value="">请选择草稿计划</option>
-                  <option v-for="plan in plans" :key="plan.id" :value="plan.id" :disabled="plan.status !== 'DRAFT'">{{ plan.title }} · {{ plan.status }}</option>
-                </select>
-              </label>
-              <label v-if="actionForm.actionType === 'NEXT_ROUND'">需求标题<input v-model="actionForm.requirementTitle" :disabled="busy" /></label>
-              <label v-if="actionForm.actionType === 'NEXT_ROUND'">资料类型<input v-model="actionForm.requirementType" :disabled="busy" /></label>
-              <label v-if="actionForm.actionType === 'NEXT_ROUND'">数量<input v-model.number="actionForm.quantity" type="number" min="1" max="100" :disabled="busy" /></label>
-              <label v-if="actionForm.actionType === 'NEXT_ROUND'">需求截止时间<input v-model="actionForm.deadlineAt" type="datetime-local" :disabled="busy" /></label>
-              <label class="wide-label">行动说明<input v-model="actionForm.summary" required maxlength="2000" :disabled="busy" /></label>
+    <FeedbackCreate v-if="creating && canRead && canCreate" :key="context" v-model:busy="busy" v-bind="{ api, workspaceId, timezone, permissions, userId }" @cancel="creating = false" @saved="saved" />
+    <template v-else>
+      <nav v-if="canRead" class="subnav-tabs" aria-label="反馈与报表">
+        <button :class="{ active: tab === 'queue' }" :aria-pressed="tab === 'queue'" :disabled="busy" @click="tab = 'queue'">反馈记录</button>
+        <button :class="{ active: tab === 'report' }" :aria-pressed="tab === 'report'" :disabled="busy" @click="tab = 'report'">统计分析</button>
+        <button v-if="canExport" :class="{ active: tab === 'export' }" :aria-pressed="tab === 'export'" :disabled="busy" @click="tab = 'export'">业务导出</button>
+      </nav>
+      <BusinessExportPanel v-if="tab === 'export' && canExport" :key="context" v-model:busy="busy" v-bind="{ api, workspaceId, timezone, permissions }" />
+      <template v-else-if="canRead">
+        <RequestFeedback :error="error" :notice="tab === 'queue' ? notice : ''" :pending="loading || busy" reload-label="重新读取当前状态" @reload="refresh" />
+        <p v-if="loading" role="status" class="muted">正在汇总可见反馈…</p>
+        <FeedbackReport v-else-if="!error && tab === 'report'" v-model:period="period" v-model:source="source" v-bind="{ records, observed, timezone }" :printable="canExport" @inspect="inspect" />
+        <div v-else-if="!error" class="queue">
+          <aside class="form-stack">
+            <div class="fb-row">
+              <h2>反馈记录 · {{ filtered.length }}</h2>
+              <button v-if="scope || keyword || status" class="quiet" :disabled="busy" @click="clearFilters">清空筛选</button>
             </div>
-            <button class="primary" type="submit" :disabled="busy">登记行动</button>
-          </form>
-
-          <form v-if="selected.feedback.status !== 'CLOSED' && selected.feedback.status !== 'REJECTED'" class="feedback-action-form" @submit.prevent="closeFeedback">
-            <h3>关闭反馈</h3>
-            <textarea v-model="closeResult" required maxlength="4000" rows="2" placeholder="关闭结果、证据或交付物" :disabled="busy" />
-            <button class="primary" type="submit" :disabled="busy || !closeResult.trim()">关闭</button>
-          </form>
-
-          <form v-if="selected.feedback.status === 'OPEN' || selected.feedback.status === 'TRIAGED' || selected.feedback.status === 'ACTIONED'" class="feedback-action-form" @submit.prevent="rejectFeedback">
-            <h3>不采纳</h3>
-            <textarea v-model="rejectReason" required maxlength="4000" rows="2" placeholder="不采纳理由" :disabled="busy" />
-            <button class="secondary danger-button" type="submit" :disabled="busy || !rejectReason.trim()">标记不采纳</button>
-          </form>
-
-          <form v-if="selected.feedback.status === 'CLOSED' || selected.feedback.status === 'REJECTED'" class="feedback-action-form" @submit.prevent="reopenFeedback">
-            <h3>重新打开</h3>
-            <textarea v-model="reopenReason" required maxlength="4000" rows="2" placeholder="重开理由" :disabled="busy" />
-            <button class="secondary" type="submit" :disabled="busy || !reopenReason.trim()">重开</button>
-          </form>
-        </template>
-
-        <h3>转出行动</h3>
-        <div v-for="action in selected.actions" :key="action.id" class="review-result">
-          <strong>{{ actionLabels[action.actionType] }}</strong><p>{{ action.summary }}</p>
-          <span class="mono">{{ action.planId ? `计划 ${action.planId} · 需求 ${action.requirementId}` : action.targetAssetId ? `资产 ${action.targetAssetId}` : '无后续对象' }}</span>
-        </div>
-        <p v-if="!selected.actions.length" class="muted">尚未转出行动</p>
-
-        <h3>处理时间线</h3>
-        <ol class="timeline-list">
-          <li v-for="event in selected.events" :key="event.id"><strong>{{ eventLabels[event.eventType] }}</strong><span>{{ local(event.createdAt) }}</span><p>{{ event.detail }}</p></li>
-        </ol>
-      </article>
-    </div>
-
-    <section v-if="canExport" class="panel export-panel">
-      <div class="plan-summary__heading">
-        <div><h2>业务导出</h2><p class="muted">摘要提供数量和文件清单。JSON 明细按当前权限导出各类业务记录和有效文件摘要，不包含文件正文、内部存储路径或登录凭证。</p></div>
-        <button class="secondary" type="button" :disabled="busy" @click="downloadDetails">下载业务明细 JSON</button>
-        <button class="primary" type="button" :disabled="busy" @click="loadExport">生成导出摘要</button>
-      </div>
-      <template v-if="exportResult">
-        <div class="metric-grid export-metrics">
-          <article v-for="(value, key) in exportResult.counts" :key="key"><span>{{ key }}</span><strong>{{ value }}</strong></article>
-        </div>
-        <p v-if="props.permissions.includes('FILE_READ') && !exportResult.fileManifestComplete" class="notice">摘要最多展示 1000 项。请下载业务明细查看全部可见的有效文件。</p>
-        <div class="version-actions"><button class="secondary" type="button" @click="downloadExport">下载 JSON 摘要</button></div>
-        <div v-if="exportResult.fileManifest.length" class="table-panel" tabindex="0" role="region" aria-label="反馈与导出明细，可横向滚动">
-          <table>
-            <thead><tr><th>文件</th><th>大小</th><th>安全状态</th><th>SHA-256</th></tr></thead>
-            <tbody>
-              <tr v-for="file in exportResult.fileManifest" :key="file.fileId">
-                <td>{{ file.originalName }}<br /><span class="mono">{{ file.fileId }}</span></td><td>{{ file.sizeBytes }} 字节</td><td>{{ file.securityStatus }}</td><td class="mono">{{ file.sha256 }}</td>
-              </tr>
-            </tbody>
-          </table>
+            <div v-if="scope" class="range">
+              {{ scope.start }} 至 {{ scope.end }}{{ scope.source === 'linked' ? ' · 关联领取' : scope.source ? ' · 未关联领取' : '' }}
+              <span v-if="scope.scenario"> · {{ scope.scenario }}</span>
+              <button class="quiet" :disabled="busy" @click="tab = 'report'">返回报表</button>
+            </div>
+            <input v-model="keyword" type="search" :disabled="busy" aria-label="搜索反馈" placeholder="搜索场景、反馈内容或关联 ID" />
+            <select v-model="status" :disabled="busy" aria-label="状态筛选">
+              <option value="">全部状态</option><option value="pending">待跟进</option>
+              <option v-for="(label,key) in feedbackStatuses" :key="key" :value="key">{{ label }}</option>
+            </select>
+            <div v-if="visible.length" :key="page" class="choices">
+              <button v-for="row in visible" :key="row.id" class="choice" :aria-pressed="selected === row.id" :disabled="busy" @click="choose(row.id)">
+                <span class="fb-row"><strong>{{ row.scenario }}</strong><span class="status-tag" :class="row.status">{{ feedbackStatuses[row.status] }}</span></span>
+                <span class="excerpt">{{ row.content }}</span>
+                <small>{{ distributionTime(row.updatedAt, timezone) }} · 版本 {{ row.assetVersionId.slice(0,8) }}</small>
+              </button>
+            </div>
+            <UiPager v-if="filtered.length > size" v-model="page" :count="visible.length" :size="size" :has-more="(page + 1) * size < filtered.length" :inert="busy" />
+          </aside>
+          <div v-if="!filtered.length" class="panel empty-state">
+            <strong>{{ rows.length ? '没有匹配的反馈' : '当前没有可见反馈' }}</strong>
+            <p>{{ rows.length ? '尝试清空筛选或更换关键词。' : canCreate ? '点击「登记反馈」，从领取记录带入内容版本。' : '收到反馈后，可在这里查看处理进度。' }}</p>
+          </div>
+          <p v-else-if="reading" role="status" class="empty-state">正在读取反馈详情…</p>
+          <RequestFeedback v-else-if="detailError" :error="detailError" reload-label="重新读取详情" @reload="select(selected)" />
+          <FeedbackDetailPanel v-else-if="detail" :key="detail.feedback.id + '/' + detail.feedback.lockVersion" v-model:busy="busy" v-bind="{ api, workspaceId, timezone, permissions, detail }" @saved="saved" @reload="select(selected)" />
         </div>
       </template>
-    </section>
+    </template>
   </section>
 </template>
+
+<style>
+.feedback-page { overflow-wrap: anywhere; }
+.feedback-page .fb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between; }
+.feedback-page .muted, .feedback-page small { font-size: 13px; color: var(--muted); }
+.feedback-page .panel p { margin: 0; }
+.feedback-page .status-tag.OPEN { color: #895615; background: #fff4dd; }
+.feedback-page .status-tag:is(.ACTIONED,.TRIAGED) { color: var(--accent); background: var(--tint); }
+.feedback-page .status-tag.REJECTED { color: var(--muted); background: #eeeff3; }
+.feedback-page .queue { display: grid; grid-template-columns: minmax(260px,.8fr) minmax(0,1.6fr); gap: 22px; align-items: start; }
+.feedback-page aside { grid-template-columns: minmax(0,1fr); gap: 10px; }
+.feedback-page .choices { overflow-y: auto; max-height: 52vh; }
+.feedback-page .pager { padding: 0; gap: 6px; flex-wrap: wrap; }
+.feedback-page .pager button { padding: 5px; }
+.feedback-page .choice { display: grid; gap: 5px; width: 100%; text-align: left; padding: 13px; border: 1px solid transparent; border-bottom-color: var(--line); background: transparent; color: inherit; }
+.feedback-page .choice .fb-row { flex-wrap: nowrap; }
+.feedback-page .choice .status-tag { flex: none; }
+.feedback-page .choice:hover { background: var(--soft); }
+.feedback-page .choice[aria-pressed=true], .feedback-page .range { background: #f5f4ff; border-radius: 8px; border-color: #d4d1fa; }
+.feedback-page .range { padding: 10px; font-size: 13px; }
+.feedback-page .range button { display: block; padding: 0; min-height: 28px; }
+.feedback-page .choice strong, .feedback-page .excerpt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.feedback-page .choice > * { min-width: 0; }
+.feedback-page .choice small { font-size: 12px; }
+.feedback-page .excerpt { font-size: 13px; color: #555969; }
+@media(max-width:960px) {
+  .feedback-page .queue { grid-template-columns: minmax(0,1fr); }
+  .feedback-page .page-heading p { display: none; }
+  .feedback-page .page-heading > div:first-child { flex-basis: 150px; }
+  .feedback-page .choices { max-height: 190px; }
+  .feedback-page .subnav-tabs button { flex: 1; padding-inline: 4px; }
+}
+@media print {
+  .app-shell:has(.feedback-page .report) { display: block; }
+  .app-shell:has(.feedback-page .report) :is(.sidebar, .topbar button, .subnav-tabs, .page-heading .fb-row, .page-heading p) { display: none; }
+}
+</style>

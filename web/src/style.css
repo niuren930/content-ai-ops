@@ -225,20 +225,12 @@ th { color: var(--muted); background: var(--soft); font-size: 12px; font-weight:
 .claim-timeline { margin-top: 12px; }
 .confirm-use { align-items: stretch; margin: 4px 0; }
 .feedback-create { margin-bottom: 18px; }
-.feedback-layout { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(320px, .95fr); gap: 16px; align-items: start; }
-.feedback-layout:not(:has(.feedback-detail)) { grid-template-columns: minmax(0, 1fr); }
-.feedback-filter { margin-bottom: 10px; }
 .feedback-detail { display: grid; gap: 14px; }
 .feedback-detail h3 { margin: 8px 0 0; }
-.feedback-action-form { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; }
-.export-panel { display: grid; gap: 16px; margin-top: 18px; }
-.export-metrics { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin: 0; }
-.export-metrics article { padding: 12px; }
-.export-metrics strong { font-size: 22px; }
+.feedback-action-form { display: grid; gap: 10px; }
 .member-audience-note { margin: 0; padding: 12px 16px; font-size: 12px; }
 @media (max-width: 960px) { .planning-layout, .work-detail-grid { grid-template-columns: 1fr; } .plan-list { position: static; } .config-grid { grid-template-columns: 1fr; } .plan-summary__heading, .coverage-heading { align-items: start; flex-direction: column; } .wide-label { grid-column: auto; } }
-/* 反馈出现真实版本 ID 后表格最小宽度较大，窄屏单列须允许轨道收缩，由表格自身滚动。 */
-@media (max-width: 960px) { .feedback-layout, .distribution-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 960px) { .distribution-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 800px) { .version-form-grid { grid-template-columns: 1fr; } .version-facts { grid-template-columns: 1fr; } }
 
 /* 共享状态和键盘焦点：明确播报结果，跳过导航后可直接操作正文。 */

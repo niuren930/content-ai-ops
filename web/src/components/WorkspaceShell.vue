@@ -178,7 +178,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
           <UiIcon name="distribution" />发布与领取
         </button>
         <button v-if="can('FEEDBACK_READ') || can('EXPORT_DATA')" type="button" :aria-current="props.page === 'feedback' ? 'page' : undefined" :class="{ current: props.page === 'feedback' }" @click="emit('setPage', 'feedback')">
-          <UiIcon name="feedback" />反馈与导出
+          <UiIcon name="feedback" />反馈与报表
         </button>
         <span v-if="can('WORKSPACE_MANAGE_MEMBERS') || can('WORKSPACE_VIEW_AUDIT')" class="nav-heading">空间管理</span>
         <button v-if="can('WORKSPACE_MANAGE_MEMBERS')" type="button" :aria-current="props.page === 'members' ? 'page' : undefined" :class="{ current: props.page === 'members' }" @click="emit('setPage', 'members')">
@@ -312,6 +312,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
       <FeedbackPanel
         v-else-if="props.page === 'feedback' && (can('FEEDBACK_READ') || can('EXPORT_DATA')) && props.api"
         :key="`feedback/${props.selectedWorkspaceId}`"
+        :user-id="props.user?.id"
         :api="props.api"
         :workspace-id="props.selectedWorkspaceId"
         :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
