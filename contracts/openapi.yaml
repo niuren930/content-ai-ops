@@ -509,13 +509,26 @@ paths:
       - $ref: '#/components/parameters/WorkspacePathId'
     get:
       description: "需要 ASSET_READ 权限。运营、发布负责人及只读角色可读取空间范围资产；其他内容角色按创建、提交或受派关系限定范围。"
-      summary: "分页查询当前权限范围内的资产"
+      summary: "按标题和发布状态筛选、排序并分页查询当前权限范围内的资产"
       security: [{ SaToken: [] }]
       tags: ["内容资产"]
       operationId: listAssets
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
+        - name: title
+          in: query
+          description: "标题包含的字面文本，忽略大小写并去掉首尾空白。默认不限标题，百分号与下划线不作为通配符。"
+          schema: { type: string, maxLength: 512 }
+          example: "新品手册"
+        - name: publication
+          in: query
+          description: "默认不限发布状态。WITHDRAWN 表示资产已撤回。对未撤回资产，PENDING 表示尚无正式版，PUBLISHED 表示已有正式版。"
+          schema: { type: string, enum: [PENDING, PUBLISHED, WITHDRAWN] }
+        - name: sort
+          in: query
+          description: "NEWEST 按创建时间倒序，OLDEST 按创建时间升序，TITLE 按标题升序。同值时按资产标识同向排序，筛选和排序先于分页。"
+          schema: { type: string, enum: [NEWEST, OLDEST, TITLE], default: NEWEST }
       responses:
         '200':
           description: "当前可访问资产分页结果"

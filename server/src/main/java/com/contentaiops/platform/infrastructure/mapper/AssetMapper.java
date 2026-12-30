@@ -55,13 +55,32 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             + " AND NOT (wo.path IN ('CREATE','SOURCE') AND wo.status = 'PUBLISHED'))")
     boolean staging(@Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId);
 
-    /** 按可见性条件分页查询资产并排除暂存资产，使用创建时间与 ID 倒序保证分页稳定。 */
-    @Select("SELECT a.* FROM asset a WHERE a.workspace_id = #{workspaceId} AND " + VISIBLE
-            + " AND " + HIDE_STAGING
-            + " ORDER BY a.created_at DESC, a.id DESC LIMIT #{limit} OFFSET #{offset}")
-    List<AssetEntity> visiblePage(
+    /** 共用授权与暂存过滤。标题按字面子串匹配，排序仅允许预定义分支，末尾按标识稳定分页。 */
+    @Select(
+            "<script>SELECT a.* FROM asset a WHERE a.workspace_id = #{workspaceId} AND " + HIDE_STAGING
+                    + "<if test='actorId != null'> AND " + VISIBLE + "</if>"
+                    + """
+              <if test="title != ''"> AND strpos(lower(a.title), lower(#{title})) &gt; 0 </if>
+              <choose>
+                <when test="publication == 'WITHDRAWN'"> AND a.status = 'WITHDRAWN' </when>
+                <when test="publication == 'PENDING'"> AND a.status != 'WITHDRAWN' AND a.current_version_id IS NULL </when>
+                <when test="publication == 'PUBLISHED'"> AND a.status != 'WITHDRAWN' AND a.current_version_id IS NOT NULL </when>
+              </choose>
+              ORDER BY
+              <choose>
+                <when test="sort == 'OLDEST'"> a.created_at ASC, a.id ASC </when>
+                <when test="sort == 'TITLE'"> a.title ASC, a.id ASC </when>
+                <otherwise> a.created_at DESC, a.id DESC </otherwise>
+              </choose>
+              LIMIT #{limit} OFFSET #{offset}
+            </script>
+            """)
+    List<AssetEntity> search(
             @Param("workspaceId") UUID workspaceId,
             @Param("actorId") UUID actorId,
+            @Param("title") String title,
+            @Param("publication") String publication,
+            @Param("sort") String sort,
             @Param("offset") long offset,
             @Param("limit") int limit);
 
@@ -111,22 +130,6 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             """)
     List<AssetEntity> findCandidatesByTitle(
             @Param("workspaceId") UUID workspaceId, @Param("title") String title, @Param("ownerId") UUID ownerId);
-
-    /** 按工作空间分页查询资产，使用创建时间和 ID 保证结果顺序稳定。 */
-    @Select(
-            """
-            SELECT a.id, a.workspace_id, a.title, a.status, a.current_version_id, a.created_at, a.created_by, a.updated_at, a.updated_by, a.lock_version
-            FROM asset a
-            WHERE a.workspace_id = #{workspaceId}
-              AND
-            """
-                    + HIDE_STAGING
-                    + """
-            ORDER BY a.created_at DESC, a.id DESC
-            LIMIT #{limit} OFFSET #{offset}
-            """)
-    List<AssetEntity> selectPageByWorkspace(
-            @Param("workspaceId") UUID workspaceId, @Param("offset") long offset, @Param("limit") int limit);
 
     /** 仅当资产属于指定工作空间且版本号匹配时更新，并原子递增版本号。 */
     @Update(

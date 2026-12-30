@@ -2,9 +2,11 @@
 import { onMounted } from 'vue'
 import NetworkStatus from './components/NetworkStatus.vue'
 import AuthPanel from './components/AuthPanel.vue'
-import WorkspaceShell from './components/WorkspaceShell.vue'
+import { RouterView, useRouter } from 'vue-router'
+import { useWorkspaceNavigation } from './composables/useWorkspaceNavigation'
 import { usePlatform } from './composables/usePlatform'
 
+const platform = usePlatform()
 const {
   api,
   currentMembership,
@@ -13,7 +15,9 @@ const {
   selectedWorkspaceId,
   selectedWorkspace,
   assets,
-  selectedAssetId,
+  detailAsset,
+  detailError,
+  openDetail,
   assetFiles,
   assetFilesHasMore,
   members,
@@ -35,24 +39,20 @@ const {
   isLoggedIn,
   restoreSession,
   authenticate,
-  createWorkspace,
-  createAsset,
   addMember,
   updateMember,
   updateMemberAudiences,
-  selectAsset,
   refreshAssetFiles,
   refreshAsset,
   refreshAssets,
   uploadAssetFile,
   loadMoreAssetFiles,
   downloadAssetFile,
-  switchWorkspace,
   refreshWorkspace,
   logout,
   setAuthMode,
-  setPage,
-} = usePlatform()
+} = platform
+const { navigate, openAsset, detailId, createWorkspace, createAsset } = useWorkspaceNavigation(platform, useRouter())
 
 // 首次挂载时尝试用本地令牌恢复会话，成功后再加载工作空间数据。
 onMounted(() => {
@@ -74,7 +74,7 @@ onMounted(() => {
     @update:mode="setAuthMode"
     @authenticate="authenticate"
   />
-  <WorkspaceShell
+  <RouterView
     v-else
     :user="user"
     :api="api"
@@ -84,7 +84,10 @@ onMounted(() => {
     :selected-workspace="selectedWorkspace"
     :page="page"
     :assets="assets"
-    :selected-asset-id="selectedAssetId"
+    :selected-asset-id="detailId"
+    :detail-asset="detailAsset"
+    :detail-error="detailError"
+    @retry-detail="openDetail(detailId)"
     :asset-files="assetFiles"
     :asset-files-has-more="assetFilesHasMore"
     :members="members"
@@ -98,17 +101,17 @@ onMounted(() => {
     :error-message="errorMessage"
     :busy="busy"
     :file-busy="fileBusy"
-    @switch-workspace="switchWorkspace"
+    @switch-workspace="navigate(page, $event)"
     @refresh-workspace="refreshWorkspace"
     @refresh-assets="refreshAssets"
-    @set-page="setPage"
+    @set-page="navigate"
     @logout="logout"
     @create-workspace="createWorkspace"
     @create-asset="createAsset"
     @add-member="addMember"
     @update-member="updateMember"
     @update-member-audiences="updateMemberAudiences"
-    @select-asset="selectAsset"
+    @select-asset="openAsset"
     @refresh-asset-files="refreshAssetFiles"
     @version-changed="refreshAsset"
     @upload-asset-file="uploadAssetFile"

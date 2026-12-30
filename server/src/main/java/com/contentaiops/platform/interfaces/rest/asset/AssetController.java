@@ -4,6 +4,7 @@ import com.contentaiops.platform.application.asset.AssetApplicationService;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.in.CurrentUser;
+import com.contentaiops.platform.application.port.out.asset.AssetListFilter;
 import com.contentaiops.platform.interfaces.rest.asset.dto.AssetResponse;
 import com.contentaiops.platform.interfaces.rest.asset.dto.CreateAssetRequest;
 import com.contentaiops.platform.interfaces.rest.common.ApiResponse;
@@ -12,6 +13,7 @@ import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.validation.annotation.Validated;
@@ -42,13 +44,20 @@ public class AssetController {
     @GetMapping
     public ApiResponse<PageResponse<AssetResponse>> list(
             @PathVariable UUID workspaceId,
+            @RequestParam(defaultValue = "") @Size(max = 512, message = ErrorMessages.ASSET_TITLE_SIZE) String title,
+            @RequestParam(required = false) AssetListFilter.Publication publication,
+            @RequestParam(defaultValue = "NEWEST") AssetListFilter.Sort sort,
             @RequestParam(defaultValue = "0") @Min(value = 0, message = ErrorMessages.PAGE_CANNOT_BE_NEGATIVE) int page,
             @RequestParam(defaultValue = "20")
                     @Min(value = 1, message = ErrorMessages.SIZE_TOO_SMALL)
                     @Max(value = 100, message = ErrorMessages.SIZE_TOO_LARGE)
                     int size) {
         var result = assets.list(
-                workspaceId, new PageRequest(page, size), currentUser.requireId(), RequestMetadataFactory.current());
+                workspaceId,
+                new PageRequest(page, size),
+                currentUser.requireId(),
+                RequestMetadataFactory.current(),
+                new AssetListFilter(title, publication, sort));
         return ApiResponse.success(PageResponse.from(result, AssetResponse::from));
     }
 

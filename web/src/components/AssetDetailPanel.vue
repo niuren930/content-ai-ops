@@ -1,0 +1,203 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import UiIcon from './UiIcon.vue'
+import AssetPublication from './AssetPublication.vue'
+import type { Asset, AssetFile } from '../types/api'
+
+const props = defineProps<{
+  /** 通过访问校验的当前资产，组件随资产切换重新挂载。 */
+  asset: Asset
+  /** 仅展示当前资产的关联文件。 */
+  assetFiles: AssetFile[]
+  /** 由文件接口指示是否可继续加载。 */
+  assetFilesHasMore: boolean
+  /** 上传、下载和刷新时禁用重复操作。 */
+  fileBusy: boolean
+  /** 没有文件权限的成员只可浏览版本。 */
+  canReadFiles: boolean
+  /** 文件写入必须同时满足权限与资产状态要求。 */
+  canUpload?: boolean
+}>()
+
+const emit = defineEmits<{
+  (event: 'refreshAssetFiles'): void
+  (event: 'uploadAssetFile', assetId: string, file: File): void
+  (event: 'loadMoreAssetFiles'): void
+  (event: 'downloadAssetFile', file: AssetFile): void
+}>()
+
+/** 切换区域时保留已选文件和未提交的版本表单。 */
+const versions = ref(!props.canReadFiles)
+/** 安全扫描和内容处理各自独立，未开始处理不表示文件可以下载。 */
+const securityLabels = { NOT_SCANNED: '待扫描', SCANNING: '扫描中', CLEAN: '扫描通过', INFECTED: '发现风险', SCAN_FAILED: '扫描失败' }
+/** 内容提取进度不用于判断文件是否安全。 */
+const processingLabels = { NOT_STARTED: '未开始', PROCESSING: '处理中', COMPLETED: '已完成', FAILED: '处理失败' }
+
+const selectedFile = ref<File | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+
+/** 记录文件选择器当前文件。 */
+function onFileChange(event: Event) {
+  selectedFile.value = (event.target as HTMLInputElement).files?.[0] ?? null
+}
+
+/** 提交当前资产与已选文件，并重置文件选择器。 */
+function submitUpload() {
+  if (!props.canUpload || props.fileBusy || props.asset.status !== 'DRAFT') return
+  if (!selectedFile.value) return
+  emit('uploadAssetFile', props.asset.id, selectedFile.value)
+  selectedFile.value = null
+  if (fileInput.value) {
+    fileInput.value.value = ''
+  }
+}
+
+/** 将字节数格式化为便于阅读的容量。 */
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/** 为安全状态选择区分风险、完成与处理中状态的标签样式。 */
+function securityTagClass(status: AssetFile['securityStatus']) {
+  if (status === 'INFECTED' || status === 'SCAN_FAILED') return 'danger'
+  if (status === 'CLEAN') return ''
+  return 'pending'
+}
+
+/** 根据安全状态决定下载按钮文案。 */
+function downloadLabel(status: AssetFile['securityStatus']) {
+  if (status === 'CLEAN') return '下载'
+  if (status === 'INFECTED' || status === 'SCAN_FAILED') return '不可下载'
+  return '待扫描'
+}
+</script>
+
+<template>
+  <header class="detail-heading">
+    <div class="detail-icon"><UiIcon name="assets" /></div>
+    <div>
+      <h1>{{ asset.title }}</h1>
+      <div class="detail-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">创建于 {{ new Date(asset.createdAt).toLocaleString() }}</time></div>
+    </div>
+  </header>
+  <div v-if="canReadFiles" role="group" aria-label="资产详情分区" class="detail-switch">
+    <button type="button" :aria-pressed="!versions" @click="versions = false">候选文件</button>
+    <button type="button" :aria-pressed="versions" @click="versions = true">版本、许可与审核</button>
+  </div>
+  <div v-if="canReadFiles" v-show="!versions" class="panel file-panel">
+    <div class="file-panel__heading">
+      <div>
+        <h2>候选文件</h2>
+        <p class="muted">「{{ asset.title }}」的候选文件需登记为版本并通过审核后才能发布。</p>
+      </div>
+      <div class="file-upload">
+        <input
+          v-if="props.canUpload && asset.status === 'DRAFT'"
+          ref="fileInput"
+          class="file-picker"
+          type="file"
+          aria-label="选择资产文件"
+          @change="onFileChange"
+        />
+        <button
+          v-if="props.canUpload && asset.status === 'DRAFT'"
+          class="primary"
+          type="button"
+          :disabled="props.fileBusy || !selectedFile"
+          @click="submitUpload"
+        >
+          {{ props.fileBusy ? '处理中…' : '上传文件' }}
+        </button>
+        <button
+          class="secondary"
+          type="button"
+          :disabled="props.fileBusy"
+          @click="emit('refreshAssetFiles')"
+        >
+          刷新状态
+        </button>
+      </div>
+    </div>
+
+    <div class="file-table" tabindex="0" role="region" aria-label="候选文件，可横向滚动">
+      <table>
+        <thead>
+          <tr>
+            <th>文件名</th><th>大小</th><th>类型</th><th>生命周期</th><th>安全状态</th><th>处理状态</th><th>关联时间</th><th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="file in props.assetFiles" :key="file.fileId">
+            <td data-label="文件名">{{ file.originalName }}</td>
+            <td data-label="大小">{{ formatBytes(file.sizeBytes) }}</td>
+            <td data-label="类型" class="mono">{{ file.mimeType }}</td>
+            <td data-label="生命周期">{{ ({ ACTIVE: '可用', ARCHIVED: '已归档', DELETED: '已物理清理' })[file.lifecycleStatus ?? 'ACTIVE'] }}</td>
+            <td data-label="安全状态">
+              <span class="status-tag" :class="securityTagClass(file.securityStatus)">
+                {{ securityLabels[file.securityStatus] }}
+              </span>
+            </td>
+            <td data-label="处理状态"><span class="status-tag" :class="{ danger: file.contentProcessingStatus === 'FAILED', neutral: file.contentProcessingStatus === 'NOT_STARTED', pending: file.contentProcessingStatus === 'PROCESSING' }">{{ processingLabels[file.contentProcessingStatus] }}</span></td>
+            <td data-label="关联时间">{{ new Date(file.createdAt).toLocaleString() }}</td>
+            <td data-label="操作">
+              <button
+                class="secondary"
+                type="button"
+                :disabled="props.fileBusy || file.securityStatus !== 'CLEAN' || (file.lifecycleStatus ?? 'ACTIVE') !== 'ACTIVE'"
+                @click="emit('downloadAssetFile', file)"
+              >
+                {{ downloadLabel(file.securityStatus) }}
+              </button>
+            </td>
+          </tr>
+          <tr v-if="props.assetFiles.length === 0">
+            <td colspan="8" class="empty">{{ fileBusy ? '正在读取文件…' : '该资产尚未上传文件' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-if="props.assetFiles.length > 0 && props.assetFilesHasMore" class="file-more">
+      <button
+        class="secondary"
+        type="button"
+        :disabled="props.fileBusy"
+        @click="emit('loadMoreAssetFiles')"
+      >
+        {{ props.fileBusy ? '加载中…' : '加载更多' }}
+      </button>
+    </div>
+  </div>
+  <div v-show="versions"><slot /></div>
+</template>
+
+<style scoped>
+.detail-heading, .detail-meta, .detail-switch { display: flex; align-items: center; gap: 14px; }
+.detail-heading { margin: 10px 0 24px; }
+.detail-icon { display: grid; place-items: center; width: 56px; height: 56px; flex: none; border-radius: 14px; background: var(--tint); color: var(--accent); }
+.detail-icon .ui-icon { width: 29px; height: 29px; }
+.detail-meta { flex-wrap: wrap; gap: 8px 14px; color: var(--muted); font-size: 13px; }
+.detail-switch { border-bottom: 1px solid var(--line); gap: 22px; }
+.detail-switch button { padding: 10px 2px; margin-bottom: -1px; color: var(--muted); background: transparent; border: 0; border-bottom: 2px solid transparent; font-weight: 550; }
+.detail-switch [aria-pressed=true] { color: var(--accent); border-color: currentColor; }
+.status-tag.neutral { color: var(--muted); background: var(--soft); }
+.file-panel__heading { flex-wrap: wrap; }
+.file-panel__heading > div:first-child { flex: 1 1 220px; }
+@media (max-width: 800px) {
+  .file-panel__heading > div:first-child { flex: auto; }
+  .file-picker { flex-basis: 100%; max-width: 100%; }
+  .detail-icon { display: none; }
+}
+@media (max-width: 920px) {
+  .file-table table, .file-table tbody { display: block; }
+  .file-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .file-table tr { display: grid; padding: 12px 14px; }
+  .file-table tr + tr { border-top: 1px solid var(--line); }
+  .file-table td { padding: 4px 0; white-space: normal; overflow-wrap: anywhere; border: 0; }
+  .file-table td:first-child { font-weight: 600; margin-bottom: 4px; }
+  .file-table td:not(:first-child, :last-child) { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; }
+  .file-table td:not(:first-child, :last-child)::before { content: attr(data-label); color: var(--muted); flex: none; }
+  .file-table button { width: 100%; margin-top: 8px; }
+}
+</style>

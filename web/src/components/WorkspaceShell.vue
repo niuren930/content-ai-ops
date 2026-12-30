@@ -31,6 +31,10 @@ const props = defineProps<{
   page: PageKey
   assets: Asset[]
   selectedAssetId: string
+  /** 指定资产的读取结果，允许不在首批资产中。 */
+  detailAsset?: Asset | null
+  /** 详情加载失败时仅在对应页面内提示。 */
+  detailError?: string
   assetFiles: AssetFile[]
   assetFilesHasMore: boolean
   members: Member[]
@@ -59,6 +63,7 @@ const emit = defineEmits<{
   (event: 'addMember', username: string, roles: WorkspaceRole[]): void
   (event: 'updateMember', userId: string, update: MemberUpdate): void
   (event: 'updateMemberAudiences', userId: string, update: MemberAudienceUpdate): void
+  (event: 'retryDetail'): void
   (event: 'selectAsset', assetId: string): void
   (event: 'refreshAssetFiles'): void
   (event: 'uploadAssetFile', assetId: string, file: File): void
@@ -98,7 +103,7 @@ function can(permission: WorkspacePermission) {
 const content = ref<HTMLElement | null>(null)
 /** 通过工作台快捷入口切页时，让窄屏横向导航中的当前项保持可见。 */
 const navigation = ref<HTMLElement | null>(null)
-watch([() => props.page, () => props.selectedWorkspaceId], () => {
+watch([() => props.page, () => props.selectedWorkspaceId, () => props.selectedAssetId], () => {
   const nav = navigation.value
   if (nav && nav.scrollWidth > nav.clientWidth) {
     nav.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -136,7 +141,6 @@ watch(() => props.selectedWorkspaceId, () => {
 /** 从覆盖结果打开当前正式资产，并把页面切到资源中心。 */
 function openAsset(assetId: string) {
   emit('selectAsset', assetId)
-  emit('setPage', 'assets')
 }
 
 /** 将缺口上下文带到制作单页面，便于运营直接派单。 */
@@ -232,7 +236,13 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
       <AssetsPanel
         :key="props.selectedWorkspaceId"
         :assets="props.assets"
+        :api="props.api"
+        :workspace-id="props.selectedWorkspaceId"
         :selected-asset-id="props.selectedAssetId"
+        :detail-asset="props.detailAsset"
+        :detail-error="props.detailError"
+        :can-read-files="can('FILE_READ')"
+        @retry-detail="emit('retryDetail')"
         :asset-files="props.assetFiles"
         :asset-files-has-more="props.assetFilesHasMore"
         :busy="props.busy"
@@ -245,7 +255,23 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         @upload-asset-file="forwardUploadAssetFile"
         @load-more-asset-files="emit('loadMoreAssetFiles')"
         @download-asset-file="emit('downloadAssetFile', $event)"
-      />
+      >
+        <template #default="{ asset }">
+          <AssetVersionsPanel
+            v-if="props.api"
+            :key="`${props.selectedWorkspaceId}/${props.selectedAssetId}`"
+            :api="props.api"
+            :workspace-id="props.selectedWorkspaceId"
+            :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
+            :asset="asset"
+            :files="props.assetFiles"
+            :user-id="props.user?.id ?? ''"
+            :permissions="props.permissions"
+            :operator="props.currentMembership?.roles.includes('OPERATOR') ?? false"
+            @changed="emit('versionChanged')"
+          />
+        </template>
+      </AssetsPanel>
       </template>
       <UploadsPanel
         v-else-if="props.page === 'uploads' && can('FILE_WRITE') && props.api"
@@ -319,20 +345,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         <button class="secondary" type="button" @click="emit('setPage', 'overview')">返回概览</button>
       </div>
       <UploadPolicyPanel v-if="!props.workspaceLoading && !props.workspaceLoadFailed && props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS') && props.api" :key="'upload-policy-' + props.selectedWorkspaceId" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
-      <AssetVersionsPanel
-        v-if="!props.workspaceLoading && !props.workspaceLoadFailed && props.page === 'assets' && can('ASSET_READ') && props.api && props.assets.find(asset => asset.id === props.selectedAssetId)"
-        :key="`${props.selectedWorkspaceId}/${props.selectedAssetId}`"
-        :api="props.api"
-        :workspace-id="props.selectedWorkspaceId"
-        :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
-        :asset="props.assets.find(asset => asset.id === props.selectedAssetId)!"
-        :files="props.assetFiles"
-        :user-id="props.user?.id ?? ''"
-        :permissions="props.permissions"
-        :operator="props.currentMembership?.roles.includes('OPERATOR') ?? false"
-        @changed="emit('versionChanged')"
-      />
-      <details v-if="!props.workspaceLoading && !props.workspaceLoadFailed && props.page === 'assets' && can('ASSET_READ') && props.api && can('FILE_READ')" class="archive-details">
+      <details v-if="!props.selectedAssetId && !props.workspaceLoading && !props.workspaceLoadFailed && props.page === 'assets' && can('ASSET_READ') && props.api && can('FILE_READ')" class="archive-details">
         <summary>文件归档与保留</summary>
         <FileLifecyclePanel :key="`files/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions" @changed="emit('refreshWorkspace')" />
       </details>

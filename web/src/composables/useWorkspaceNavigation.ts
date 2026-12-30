@@ -1,0 +1,80 @@
+import { computed, ref, watch } from 'vue'
+import type { Router } from 'vue-router'
+import type { PageKey } from '../types/api'
+import type { usePlatform } from './usePlatform'
+
+/** 将地址映射到已授权的工作空间，刷新、登录回跳和浏览器历史共用这一入口。 */
+export function useWorkspaceNavigation(platform: ReturnType<typeof usePlatform>, router: Router) {
+  const { selectedWorkspaceId, isLoggedIn, workspaceLoading, workspaceLoadFailed, busy, sessionRestoring, page } = platform
+  const route = router.currentRoute
+  const creatingWorkspace = ref(false)
+  // 首次恢复先用地址作为候选值，refreshWorkspaces 会在成员空间列表中校验后才读取业务数据。
+  const initialWorkspace = route.value.params.workspaceId
+  if (!isLoggedIn.value && typeof initialWorkspace === 'string') selectedWorkspaceId.value = initialWorkspace
+
+  /** 菜单只改变地址，统一在路由变化后进行权限判断。 */
+  function navigate(name: PageKey, workspaceId = selectedWorkspaceId.value) {
+    return workspaceId ? router.push({ name, params: { workspaceId } }) : router.push('/')
+  }
+
+  /** 从列表、上传或计划打开同一个资产地址。 */
+  function openAsset(assetId: string) {
+    if (!assetId) return navigate('assets')
+    return router.push({ name: 'asset-detail', params: { workspaceId: selectedWorkspaceId.value, assetId } })
+  }
+
+  /** 新空间创建成功后以新选择为准，避免恢复到创建前的地址。 */
+  async function createWorkspace(name: string) {
+    const previous = selectedWorkspaceId.value
+    creatingWorkspace.value = true
+    try {
+      await platform.createWorkspace(name)
+      if (isLoggedIn.value && selectedWorkspaceId.value !== previous) await navigate('overview')
+    } finally {
+      creatingWorkspace.value = false
+    }
+  }
+
+  /** 新建成功后直接进入文件登记，迟到的响应不覆盖主动离开的页面。 */
+  async function createAsset(title: string) {
+    const origin = route.value
+    const asset = await platform.createAsset(title)
+    if (asset && origin === route.value && asset.workspaceId === selectedWorkspaceId.value) await openAsset(asset.id)
+  }
+
+  watch(isLoggedIn, loggedIn => {
+    if (!loggedIn) void router.replace('/')
+  })
+
+  // 等待会话和权限恢复后再处理深链接，避免给未加入的空间发送业务请求。
+  watch([route, isLoggedIn, workspaceLoading, workspaceLoadFailed, sessionRestoring, busy, creatingWorkspace], () => {
+    if (creatingWorkspace.value || !isLoggedIn.value || sessionRestoring.value || busy.value || workspaceLoading.value) return
+    const target = route.value
+    const workspaceId = selectedWorkspaceId.value
+    const requested = String(target.params.workspaceId ?? '')
+    if (requested && requested !== workspaceId && platform.workspaces.value.some(item => item.id === requested)) {
+      void platform.switchWorkspace(requested)
+      return
+    }
+    if (workspaceLoadFailed.value) return
+    if (!workspaceId) {
+      if (target.path !== '/') void router.replace('/')
+      return
+    }
+    const next = requested === workspaceId ? target.meta.page as PageKey : 'overview'
+    platform.setPage(next)
+    if (requested !== workspaceId || page.value !== next) {
+      void router.replace({ name: 'overview', params: { workspaceId } })
+    }
+  }, { immediate: true })
+
+  /** 详情仅在目标空间的资产权限就绪后加载。 */
+  const detailId = computed(() => {
+    const { params } = route.value
+    return page.value === 'assets' && params.workspaceId === selectedWorkspaceId.value
+      && !workspaceLoading.value && platform.permissions.value.includes('ASSET_READ')
+      ? String(params.assetId ?? '') : ''
+  })
+  watch(detailId, id => { void platform.openDetail(id) }, { immediate: true })
+  return { navigate, openAsset, detailId, createWorkspace, createAsset }
+}

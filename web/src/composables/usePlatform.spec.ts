@@ -1,5 +1,9 @@
+import { effectScope } from 'vue'
+import { createMemoryHistory } from 'vue-router'
+import { createWorkspaceRouter } from '../router'
+import { useWorkspaceNavigation } from './useWorkspaceNavigation'
 import { flushPromises } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient } from '../api/client'
 import type { Asset, Member, PageResult, WorkspacePermission } from '../types/api'
 import { usePlatform } from './usePlatform'
@@ -316,5 +320,106 @@ describe('列表刷新与空间切换竞争', () => {
     await switching
     expect(platform.assets.value[0]?.workspaceId).toBe('b')
     expect(platform.workspaceLoading.value).toBe(false)
+  })
+})
+
+describe('工作空间路由与资产详情', () => {
+  // jsdom 不实现滚动，保留路由的滚动回调并隔离浏览器副作用。
+  beforeEach(() => { vi.stubGlobal('scrollTo', vi.fn()) })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  /** 使用真实路由表和内存历史，覆盖会话恢复时直接访问子页面的路径。 */
+  async function navigateTo(path: string, overrides: Parameters<typeof setup>[0] = {}) {
+    const { platform, fetchImpl } = setup(overrides)
+    const router = createWorkspaceRouter(createMemoryHistory())
+    await router.push(path)
+    const scope = effectScope()
+    const navigation = scope.run(() => useWorkspaceNavigation(platform, router))!
+    await platform.restoreSession()
+    await flushPromises()
+    return { platform, fetchImpl, router, navigation, scope }
+  }
+
+  it('恢复深链接后按成员空间读取首批之外的资产，前进后退同步详情，退出清除地址', async () => {
+    const target = { ...asset('b', '第二页的手册'), id: 'remote' }
+    const { router, platform, fetchImpl, navigation, scope } = await navigateTo('/workspaces/b/assets/remote', {
+      '/workspaces/b/assets/remote': () => response(target),
+    })
+    expect(platform.selectedWorkspaceId.value).toBe('b')
+    expect(platform.page.value).toBe('assets')
+    expect(fetchImpl.mock.calls.some(([path]) => String(path).includes('/workspaces/a/'))).toBe(false)
+    expect(platform.detailAsset.value).toEqual(target)
+    expect(platform.assets.value).toEqual([asset('b')])
+    await navigation.navigate('assets')
+    await flushPromises()
+    expect(platform.detailAsset.value).toBeNull()
+    router.back()
+    await flushPromises()
+    expect(platform.detailAsset.value).toEqual(target)
+    router.forward()
+    await flushPromises()
+    expect(navigation.detailId.value).toBe('')
+    await platform.logout()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
+    scope.stop()
+  })
+
+  it('创建空间后保留新空间地址，新建资产后直达该资产详情', async () => {
+    const target = { ...asset('b'), id: 'created' }
+    const { router, platform, navigation, scope } = await navigateTo('/workspaces/a/dashboard', {
+      '/workspaces': () => response({ id: 'b', name: '新空间', timezone: 'UTC' }),
+      '/workspaces/b/members/me': () => response(membership('b', ['ASSET_READ', 'ASSET_WRITE', 'FILE_READ'])),
+      '/workspaces/b/assets': () => response(target),
+      '/workspaces/b/assets/created': () => response(target),
+    })
+    await navigation.createWorkspace('新空间')
+    await flushPromises()
+    expect(platform.selectedWorkspaceId.value).toBe('b')
+    expect(router.currentRoute.value.path).toBe('/workspaces/b/dashboard')
+    await navigation.navigate('assets')
+    await navigation.createAsset(target.title)
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/workspaces/b/assets/created')
+    expect(platform.detailAsset.value).toEqual(target)
+    scope.stop()
+  })
+
+  it('陌生空间和未授权页面回到概览，不读取目标资产', async () => {
+    const { router, platform, fetchImpl, scope } = await navigateTo('/workspaces/unknown/assets/secret', {
+      '/workspaces/b/members/me': () => response(membership('b', [])),
+    })
+    expect(router.currentRoute.value.path).toBe('/workspaces/a/dashboard')
+    await router.push('/workspaces/b/assets/secret')
+    await flushPromises()
+    expect(platform.selectedWorkspaceId.value).toBe('b')
+    expect(router.currentRoute.value.path).toBe('/workspaces/b/dashboard')
+    expect(fetchImpl.mock.calls.some(([path]) => /unknown|secret/.test(String(path)))).toBe(false)
+    scope.stop()
+  })
+
+  it('撤回和加载失败不会展示默认资产，离开空间后丢弃旧详情及关联文件', async () => {
+    const pending = deferred()
+    const { router, platform, fetchImpl, scope } = await navigateTo('/workspaces/a/assets/retired', {
+      '/workspaces/a/assets/retired': () => response({ ...asset('a'), id: 'retired', status: 'WITHDRAWN' }),
+      '/workspaces/a/assets/missing': () => response(null, 404),
+      '/workspaces/a/assets/slow': () => pending.promise,
+    })
+    expect(platform.detailError.value).toContain('撤回')
+    expect(platform.detailAsset.value).toBeNull()
+    await router.push('/workspaces/a/assets/missing')
+    await flushPromises()
+    expect(platform.detailError.value).toContain('加载失败')
+    expect(platform.detailAsset.value).toBeNull()
+    await router.push('/workspaces/a/assets/slow')
+    await flushPromises()
+    await router.push('/workspaces/b/assets')
+    await flushPromises()
+    pending.resolve(response({ ...asset('a'), id: 'slow' }))
+    await flushPromises()
+    expect(platform.detailAsset.value).toBeNull()
+    expect(platform.detailError.value).toBe('')
+    expect(fetchImpl.mock.calls.some(([path]) => /\/(retired|missing|slow)\/files/.test(String(path)))).toBe(false)
+    scope.stop()
   })
 })

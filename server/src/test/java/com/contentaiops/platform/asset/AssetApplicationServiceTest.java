@@ -14,6 +14,7 @@ import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
+import com.contentaiops.platform.application.port.out.asset.AssetListFilter;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
@@ -152,6 +153,22 @@ class AssetApplicationServiceTest {
 
         verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_READ, REQUEST);
         verify(assets).findByWorkspace(workspaceId, 0L, 21);
+        verify(audit)
+                .recordSuccess(
+                        AuditContext.actor(workspaceId, actorId, REQUEST), AuditAction.ASSET_LIST, "Asset", null);
+    }
+
+    /** 带筛选的翻页不能放宽制作成员的范围，也必须记录读取审计。 */
+    @Test
+    void searchRetainsActorAndAudit() {
+        var producer = new WorkspaceMembership(
+                workspaceId, actorId, "producer", "制作", WorkspaceRole.PRODUCER, MembershipStatus.ACTIVE);
+        when(access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, REQUEST))
+                .thenReturn(new WorkspaceContext(workspaceId, actorId, producer));
+        var filter = new AssetListFilter("  手册  ", AssetListFilter.Publication.PENDING, AssetListFilter.Sort.TITLE);
+        service.list(workspaceId, new PageRequest(1, 12), actorId, REQUEST, filter);
+        assertEquals("手册", filter.title());
+        verify(assets).search(workspaceId, actorId, filter, 12L, 13);
         verify(audit)
                 .recordSuccess(
                         AuditContext.actor(workspaceId, actorId, REQUEST), AuditAction.ASSET_LIST, "Asset", null);

@@ -3,6 +3,7 @@ package com.contentaiops.platform.infrastructure.persistence.repository;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
+import com.contentaiops.platform.application.port.out.asset.AssetListFilter;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.asset.AssetStatus;
@@ -56,7 +57,24 @@ public class AssetRepositoryImpl implements AssetRepository {
 
     /** 分页查询操作人可见且非暂存的资产，并还原为领域对象。 */
     public List<Asset> findVisible(UUID workspaceId, UUID actorId, long offset, int limit) {
-        return mapper.visiblePage(workspaceId, actorId, offset, limit).stream()
+        return search(workspaceId, actorId, new AssetListFilter(null, null, null), offset, limit);
+    }
+
+    /** 空间、受限主体和业务条件共同参与查询，避免先分页再过滤导致漏项。 */
+    @Override
+    public List<Asset> search(UUID workspaceId, UUID restrictedActor, AssetListFilter filter, long offset, int limit) {
+        String publication =
+                filter.publication() == null ? null : filter.publication().name();
+        return mapper
+                .search(
+                        workspaceId,
+                        restrictedActor,
+                        filter.title(),
+                        publication,
+                        filter.sort().name(),
+                        offset,
+                        limit)
+                .stream()
                 .map(this::toDomain)
                 .toList();
     }
@@ -130,9 +148,7 @@ public class AssetRepositoryImpl implements AssetRepository {
     /** 按工作空间和分页窗口查询资产。 */
     @Override
     public List<Asset> findByWorkspace(UUID workspaceId, long offset, int limit) {
-        return mapper.selectPageByWorkspace(workspaceId, offset, limit).stream()
-                .map(this::toDomain)
-                .toList();
+        return search(workspaceId, null, new AssetListFilter(null, null, null), offset, limit);
     }
 
     /** 按工作空间与资产 ID 联合定位资产，避免跨租户读取。 */

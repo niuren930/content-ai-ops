@@ -344,6 +344,37 @@ class PlatformFlowIT {
     }
 
     @Test
+    void assetSearchFiltersVisibleTitlesBeforePaging() throws Exception {
+        String owner = registerAndLogin("search-owner");
+        String producer = registerAndLogin("search-producer");
+        String workspace = createWorkspace(owner, "检索空间");
+        addMember(owner, workspace, producer, List.of("PRODUCER"));
+        createAsset(owner, workspace, "A%_0");
+        createAsset(producer, workspace, "A%_2");
+        createAsset(producer, workspace, "A%_1");
+        createAsset(producer, workspace, "AX_0");
+        createAsset(owner, createWorkspace(owner, "其他空间"), "A%_0");
+        String path = "/api/v1/workspaces/" + workspace + "/assets";
+        mockMvc.perform(get(path)
+                        .header("satoken", producer)
+                        .param("title", " a%_ ")
+                        .param("publication", "PENDING")
+                        .param("sort", "TITLE")
+                        .param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].title").value("A%_1"))
+                .andExpect(jsonPath("$.data.hasMore").value(true));
+        mockMvc.perform(get(path).header("satoken", owner).param("title", "a%_"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(3));
+        mockMvc.perform(get(path).header("satoken", owner).param("publication", "PUBLISHED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+        mockMvc.perform(get(path).header("satoken", producer).param("sort", "unknown"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void staleAssetLockVersionCannotOverwriteNewerStateOrCrossWorkspace() throws Exception {
         String token = registerAndLogin("concurrent");
         String workspaceId = createWorkspace(token, "Concurrent workspace");

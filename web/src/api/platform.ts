@@ -252,11 +252,20 @@ export class PlatformApi {
     })
   }
 
-  /** 分页查询指定工作空间内的资产。 */
-  listAssets(workspaceId: string, page = 0, size = 50) {
-    return this.client.request<PageResult<Asset>>(
-      `/workspaces/${workspaceId}/assets?page=${page}&size=${size}`,
-    )
+  /** 目录条件在授权范围内先筛选再分页，工作台省略条件时沿用原始地址。 */
+  listAssets(workspaceId: string, page = 0, size = 50, filters: {
+    /** 标题字面片段，百分号和下划线不作通配符。 */
+    title?: string
+    /** 根据撤回标记与正式版指针区分发布状态。 */
+    publication?: 'PENDING' | 'PUBLISHED' | 'WITHDRAWN'
+    /** 由服务端统一处理同值排序。 */
+    sort?: 'NEWEST' | 'OLDEST' | 'TITLE'
+  } = {}) {
+    const params = new URLSearchParams({ page: String(page), size: String(size) })
+    if (filters.title?.trim()) params.set('title', filters.title.trim())
+    if (filters.publication) params.set('publication', filters.publication)
+    if (filters.sort) params.set('sort', filters.sort)
+    return this.client.request<PageResult<Asset>>(`/workspaces/${workspaceId}/assets?${params}`)
   }
 
   /** 在指定工作空间内创建草稿资产。 */

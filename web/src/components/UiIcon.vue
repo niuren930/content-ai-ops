@@ -12,6 +12,8 @@ const paths = {
   audit: 'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2',
   logout: 'M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5',
   refresh: 'M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5',
+  back: 'M20 12H4m6-6-6 6 6 6',
+  list: 'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11',
   arrow: 'M4 12h16m-6-6 6 6-6 6',
   file: 'M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 4h4',
   search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0Zm-2 5.5 5 5',

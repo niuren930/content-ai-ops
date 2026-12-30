@@ -20,6 +20,9 @@ public interface AssetRepository {
     /** 按工作空间和分页窗口查询资产。 */
     List<Asset> findByWorkspace(UUID workspaceId, long offset, int limit);
 
+    /** 在授权范围内先筛选再分页，restrictedActor 非空时仅查该用户可见的非暂存资产。 */
+    List<Asset> search(UUID workspaceId, UUID restrictedActor, AssetListFilter filter, long offset, int limit);
+
     /** 按工作空间与资产 ID 联合查询，防止跨租户读取。 */
     Optional<Asset> findById(UUID workspaceId, UUID id);
 

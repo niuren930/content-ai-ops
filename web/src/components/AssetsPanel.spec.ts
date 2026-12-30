@@ -1,5 +1,7 @@
-import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { ApiClient } from '../api/client'
+import { PlatformApi } from '../api/platform'
+import { describe, expect, it, vi } from 'vitest'
 import type { Asset, AssetFile } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
 
@@ -105,5 +107,68 @@ describe('资产筛选和状态', () => {
     expect(wrapper.emitted('selectAsset')).toBeUndefined()
     await wrapper.get('.asset-list .quiet').trigger('click')
     expect(wrapper.findAll('.asset-list tbody tr')).toHaveLength(2)
+  })
+})
+
+describe('远程资产目录', () => {
+  /** 挂载带服务端分页的目录，工作台首批故意不包含目标资产。 */
+  function catalog(fetchImpl: typeof fetch) {
+    return mount(AssetsPanel, { attachTo: document.body, props: {
+      api: new PlatformApi(new ApiClient({ fetchImpl })), workspaceId: asset.workspaceId, assets: [],
+      selectedAssetId: '', assetFiles: [], assetFilesHasMore: false, busy: false, fileBusy: false,
+    } })
+  }
+
+  it('分页、组合搜索与网格切换保留查询条件，返回目录仍可继续浏览', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async input => {
+      const page = Number(new URL(String(input), 'http://localhost').searchParams.get('page'))
+      return Response.json({ data: { items: [asset], size: 12, page, hasMore: page === 0 } })
+    })
+    const wrapper = catalog(fetchImpl)
+    await flushPromises()
+    await wrapper.get('[aria-label="下一页"]').trigger('click')
+    await flushPromises()
+    expect(String(fetchImpl.mock.calls.at(-1)![0])).toContain('page=1&size=12')
+    await wrapper.get('select[aria-label="资产排序"]').setValue('TITLE')
+    await wrapper.get('select[aria-label="筛选资产状态"]').setValue('待版本发布')
+    await wrapper.get('input[type="search"]').setValue(' A%_& ')
+    await vi.waitFor(() => expect(String(fetchImpl.mock.calls.at(-1)![0])).toBe(
+      '/api/v1/workspaces/workspace-1/assets?page=0&size=12&title=A%25_%26&publication=PENDING&sort=TITLE',
+    ))
+    await wrapper.get('[aria-label="网格视图"]').trigger('click')
+    await wrapper.get('.asset-card').trigger('click')
+    expect(wrapper.emitted('selectAsset')).toEqual([[asset.id]])
+    await wrapper.setProps({ selectedAssetId: asset.id, detailAsset: asset })
+    expect(wrapper.get('.asset-list').isVisible()).toBe(false)
+    expect(wrapper.get('.detail-heading h1').text()).toBe(asset.title)
+    await wrapper.get('.detail-switch button:last-child').trigger('click')
+    expect(wrapper.get('.file-panel').isVisible()).toBe(false)
+    await wrapper.get('.page-section > .quiet').trigger('click')
+    expect(wrapper.emitted('selectAsset')?.at(-1)).toEqual([''])
+    await wrapper.setProps({ selectedAssetId: '', detailAsset: null })
+    await flushPromises()
+    expect(wrapper.get('.asset-card').isVisible()).toBe(true)
+    expect((wrapper.get('input[type="search"]').element as HTMLInputElement).value).toBe(' A%_& ')
+    expect(String(fetchImpl.mock.calls.at(-1)![0])).toContain('publication=PENDING&sort=TITLE')
+    wrapper.unmount()
+  })
+
+  it('慢响应不能覆盖新查询，失败提示允许重试且不伪装为空目录', async () => {
+    let finish!: (value: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    const fetchImpl = vi.fn<typeof fetch>().mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(Response.json({ detail: '服务不可用' }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ data: { items: [asset], page: 0, size: 12, hasMore: false } }))
+    const wrapper = catalog(fetchImpl)
+    await wrapper.get('select[aria-label="资产排序"]').setValue('OLDEST')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('服务不可用')
+    expect(wrapper.text()).not.toContain('暂无资产')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    finish(Response.json({ data: { items: [], page: 0, size: 12, hasMore: false } }))
+    await flushPromises()
+    expect(wrapper.get('.asset-name').text()).toContain(asset.title)
+    wrapper.unmount()
   })
 })

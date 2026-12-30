@@ -52,6 +52,11 @@ export function usePlatform(client = new ApiClient()) {
   // 当前工作空间下的业务数据与权限拒绝标记。
   const assets = ref<Asset[]>([])
   const selectedAssetId = ref('')
+  /** 独立查询的资产详情可以位于工作台首批数据之外。 */
+  const detailAsset = ref<Asset | null>(null)
+  /** 详情读取失败和加载中分别呈现，绝不借用其他资产的数据。 */
+  const detailError = ref('')
+  let detailRequestSequence = 0
   const assetFiles = ref<AssetFile[]>([])
   const assetFilePage = ref(0)
   const assetFilesHasMore = ref(false)
@@ -104,6 +109,9 @@ export function usePlatform(client = new ApiClient()) {
   function resetWorkspaceData() {
     currentMembership.value = null
     assets.value = []
+    detailRequestSequence += 1
+    detailAsset.value = null
+    detailError.value = ''
     selectedAssetId.value = ''
     clearAssetFiles()
     members.value = []
@@ -355,9 +363,11 @@ export function usePlatform(client = new ApiClient()) {
     errorMessage.value = ''
     busy.value = true
     try {
-      await api.createAsset(workspaceId, title.trim(), commandKey)
+      const created = await api.createAsset(workspaceId, title.trim(), commandKey)
       if (pendingAssetCreate?.key === commandKey) pendingAssetCreate = null
-      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) await loadWorkspace()
+      if (selectedWorkspaceId.value !== workspaceId || requestId !== workspaceRequestSequence) return
+      await loadWorkspace()
+      return created
     } catch (error) {
       if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.createAssetFailed)
     } finally {
@@ -423,18 +433,55 @@ export function usePlatform(client = new ApiClient()) {
     }
   }
 
+  /** 详情读取先校验资产，再加载其文件。离开页面或切换空间时使旧请求失效。 */
+  async function openDetail(assetId: string) {
+    const requestId = ++detailRequestSequence
+    const workspaceId = selectedWorkspaceId.value
+    detailAsset.value = null
+    detailError.value = ''
+    if (!assetId || !workspaceId || !can('ASSET_READ')) {
+      if (!workspaceLoading.value && selectedAssetId.value) {
+        selectedAssetId.value = ''
+        clearAssetFiles()
+      }
+      return
+    }
+    selectedAssetId.value = assetId
+    clearAssetFiles()
+    errorMessage.value = ''
+    try {
+      const asset = await api.getAsset(workspaceId, assetId)
+      if (requestId !== detailRequestSequence) return
+      if (asset.workspaceId !== workspaceId || asset.id !== assetId || asset.status === 'WITHDRAWN') {
+        detailError.value = '资产已撤回或不可访问'
+        return
+      }
+      detailAsset.value = asset
+      await selectAsset(assetId)
+    } catch (error) {
+      if (requestId === detailRequestSequence) detailError.value = errorMessageOf(error, '无法读取资产详情')
+    }
+  }
+
+  /** 版本变化后同步目录和详情，保留当前版本面板的输入与选择。 */
   async function refreshAsset() {
     const workspaceId = selectedWorkspaceId.value
     const assetId = selectedAssetId.value
     const sequence = workspaceRequestSequence
+    const detailSequence = detailRequestSequence
     if (!workspaceId || !assetId) return
     try {
       const current = await api.getAsset(workspaceId, assetId)
-      if (sequence !== workspaceRequestSequence || selectedAssetId.value !== assetId) return
+      if (sequence !== workspaceRequestSequence || selectedAssetId.value !== assetId || detailSequence !== detailRequestSequence) return
+      if (detailAsset.value && current.status === 'WITHDRAWN') {
+        detailAsset.value = null
+        detailError.value = '资产已撤回'
+        clearAssetFiles()
+      } else if (detailAsset.value) detailAsset.value = current
       assets.value = assets.value.map((asset) => asset.id === assetId ? current : asset)
-      await loadAssetFiles(assetId)
+      if (current.status !== 'WITHDRAWN') await loadAssetFiles(assetId)
     } catch (error) {
-      if (sequence === workspaceRequestSequence && selectedAssetId.value === assetId) errorMessage.value = errorMessageOf(error)
+      if (detailSequence === detailRequestSequence && sequence === workspaceRequestSequence && selectedAssetId.value === assetId) errorMessage.value = errorMessageOf(error)
     }
   }
 
@@ -607,6 +654,9 @@ export function usePlatform(client = new ApiClient()) {
     selectedWorkspace,
     assets,
     selectedAssetId,
+    detailAsset,
+    detailError,
+    openDetail,
     assetFiles,
     assetFilesHasMore,
     members,

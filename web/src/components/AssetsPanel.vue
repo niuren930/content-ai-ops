@@ -1,9 +1,24 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import UiIcon from './UiIcon.vue'
+import UiPager from './UiPager.vue'
+import AssetDetailPanel from './AssetDetailPanel.vue'
+import AssetPublication from './AssetPublication.vue'
+import { publicationLabels, useAssetCatalog } from '../composables/useAssetCatalog'
+import type { PlatformApi } from '../api/platform'
 import type { Asset, AssetFile } from '../types/api'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
+  /** 连接服务端时按空间范围查询整个目录。 */
+  api?: PlatformApi
+  /** 当前目录所属空间，切换时由外壳重建面板。 */
+  workspaceId?: string
+  /** 远程详情独立于列表，加载中为空。 */
+  detailAsset?: Asset | null
+  /** 无权限、已撤回或网络异常时提供返回和重试入口。 */
+  detailError?: string
+  /** 文件读取权限独立于资产读取权限。 */
+  canReadFiles?: boolean
   assets: Asset[]
   selectedAssetId: string
   assetFiles: AssetFile[]
@@ -12,9 +27,10 @@ const props = defineProps<{
   fileBusy: boolean
   canCreate?: boolean
   canUpload?: boolean
-}>()
+}>(), { canReadFiles: true })
 
 const emit = defineEmits<{
+  (event: 'retryDetail'): void
   (event: 'createAsset', title: string): void
   (event: 'selectAsset', assetId: string): void
   (event: 'refreshAssetFiles'): void
@@ -23,46 +39,21 @@ const emit = defineEmits<{
   (event: 'downloadAssetFile', file: AssetFile): void
 }>()
 
-/** 只筛选已加载的资产，避免误导用户以为已经全文检索。 */
-const query = ref('')
-/** 展示状态由撤回状态和正式版本指针共同决定。 */
-const filter = ref('')
-/** 与服务端状态分离，避免把已有正式版的修订草稿误判为未发布。 */
-function publication(asset: Asset) {
-  return asset.status === 'WITHDRAWN' ? '资产已撤回' : asset.currentVersionId ? '已有正式版本' : '待版本发布'
-}
-/** 筛选不改变当前文件上传目标。 */
-const filteredAssets = computed(() => {
-  const keyword = query.value.trim().toLocaleLowerCase()
-  return props.assets.filter(asset => (!filter.value || publication(asset) === filter.value)
-    && asset.title.toLocaleLowerCase().includes(keyword))
-})
-
-/** 安全扫描和内容处理各自独立，未开始处理不表示文件可以下载。 */
-const securityLabels = { NOT_SCANNED: '待扫描', SCANNING: '扫描中', CLEAN: '扫描通过', INFECTED: '发现风险', SCAN_FAILED: '扫描失败' }
-/** 内容提取进度不用于判断文件是否安全。 */
-const processingLabels = { NOT_STARTED: '未开始', PROCESSING: '处理中', COMPLETED: '已完成', FAILED: '处理失败' }
-
-/** 仅在主动选择时定位文件区，不干扰初始加载。 */
-const fileRegion = ref<HTMLElement | null>(null)
-/** 将焦点带到所选资产的详情入口，避免在窄屏重新查找。 */
-async function openFiles(id: string) {
-  emit('selectAsset', id)
-  await nextTick()
-  fileRegion.value?.focus()
-}
-
+const { query, filter, sort, items, page, size, hasMore, loading, error, retry, clearFilters } = useAssetCatalog(props)
+const grid = ref(false)
 const title = ref('')
-const selectedFile = ref<File | null>(null)
-const fileInput = ref<HTMLInputElement | null>(null)
-const selectedAsset = computed(
-  () => props.assets.find((asset) => asset.id === props.selectedAssetId) ?? null,
-)
+/** 远程模式必须使用已鉴权的独立详情，不允许用首批列表猜测结果。 */
+const selectedAsset = computed(() => props.api ? props.detailAsset : props.assets.find(item => item.id === props.selectedAssetId))
 
-watch(() => props.selectedAssetId, () => {
-  selectedFile.value = null
-  if (fileInput.value) fileInput.value.value = ''
-})
+/** 仅用标题区分装饰图案，不代表真实文件封面或类型。 */
+function coverTone(asset: Asset) {
+  return ['iris', 'sky', 'apricot'][Array.from(asset.title).reduce((sum, char) => sum + char.charCodeAt(0), 0) % 3]
+}
+
+/** 将文件和目标资产一起交给上层，避免上传到上一条资产。 */
+function upload(assetId: string, file: File) {
+  emit('uploadAssetFile', assetId, file)
+}
 
 /** 校验后提交标题，失败保留原输入供同键重试；成功后的工作空间重载会重建面板。 */
 function submitAsset() {
@@ -71,233 +62,157 @@ function submitAsset() {
   if (!value) return
   emit('createAsset', value)
 }
-
-/** 记录文件选择器当前文件。 */
-function onFileChange(event: Event) {
-  selectedFile.value = (event.target as HTMLInputElement).files?.[0] ?? null
-}
-
-/** 提交当前资产与已选文件，并重置文件选择器。 */
-function submitUpload() {
-  if (!props.canUpload || props.fileBusy || selectedAsset.value?.status !== 'DRAFT') return
-  if (!props.selectedAssetId || !selectedFile.value) return
-  emit('uploadAssetFile', props.selectedAssetId, selectedFile.value)
-  selectedFile.value = null
-  if (fileInput.value) {
-    fileInput.value.value = ''
-  }
-}
-
-/** 将字节数格式化为便于阅读的容量。 */
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
-/** 为安全状态选择区分风险、完成与处理中状态的标签样式。 */
-function securityTagClass(status: AssetFile['securityStatus']) {
-  if (status === 'INFECTED' || status === 'SCAN_FAILED') return 'danger'
-  if (status === 'CLEAN') return ''
-  return 'pending'
-}
-
-/** 根据安全状态决定下载按钮文案。 */
-function downloadLabel(status: AssetFile['securityStatus']) {
-  if (status === 'CLEAN') return '下载'
-  if (status === 'INFECTED' || status === 'SCAN_FAILED') return '不可下载'
-  return '待扫描'
-}
 </script>
 
 <template>
-  <section class="page-section">
+  <section v-show="!selectedAssetId" class="page-section">
     <div class="page-heading">
       <div>
         <h1>内容资产</h1>
-        <p class="muted">选择资产，查看源文件、版本和审核记录。</p>
+        <p class="muted">查找团队资料，管理文件、版本与发布状态。</p>
       </div>
       <div v-if="props.canCreate" class="inline-form">
-        <input v-model="title" placeholder="资产标题" aria-label="资产标题" :disabled="props.busy" @keyup.enter="submitAsset" />
+        <input v-model="title" maxlength="512" placeholder="资产标题" aria-label="资产标题" :disabled="props.busy" @keyup.enter="submitAsset" />
         <button class="primary" type="button" :disabled="props.busy || !title.trim()" @click="submitAsset"><UiIcon name="plus" />新增资产</button>
       </div>
     </div>
 
-    <div v-if="props.assets.length" class="asset-filters">
+    <div class="asset-filters">
       <div class="search-field">
         <UiIcon name="search" />
-        <input v-model="query" type="search" aria-label="搜索已加载资产" placeholder="搜索已加载资产" />
+        <input v-model="query" type="search" maxlength="512" aria-label="搜索资产标题" placeholder="搜索资产标题" />
       </div>
       <select v-model="filter" aria-label="筛选资产状态">
         <option value="">全部状态</option>
-        <option>待版本发布</option>
-        <option>已有正式版本</option>
-        <option>资产已撤回</option>
+        <option v-for="label in publicationLabels" :key="label">{{ label }}</option>
       </select>
-      <span class="muted">显示 {{ filteredAssets.length }} / {{ props.assets.length }} 项</span>
-    </div>
-    <div class="panel table-panel asset-list" tabindex="0" role="region" aria-label="资产与候选文件，可横向滚动">
-      <table>
-        <thead>
-          <tr><th>标题</th><th>状态</th><th>创建时间</th><th>文件</th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="asset in filteredAssets" :key="asset.id" :class="{ chosen: asset.id === props.selectedAssetId }">
-            <td><div class="asset-name"><UiIcon name="file" />{{ asset.title }}<time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></div></td>
-            <td><span class="status-tag" :class="{ danger: asset.status === 'WITHDRAWN', pending: asset.status !== 'WITHDRAWN' && !asset.currentVersionId }">{{ publication(asset) }}</span></td>
-            <td>{{ new Date(asset.createdAt).toLocaleString() }}</td>
-            <td>
-              <button
-                class="secondary selection-button"
-                :class="{ selected: asset.id === props.selectedAssetId }"
-                :aria-pressed="asset.id === props.selectedAssetId"
-                type="button"
-                :disabled="asset.status === 'WITHDRAWN'"
-                @click="openFiles(asset.id)"
-              >
-                {{ asset.id === props.selectedAssetId ? '当前资产' : '管理文件' }}
-              </button>
-            </td>
-          </tr>
-          <tr v-if="props.assets.length === 0">
-            <td colspan="4" class="empty">
-              <div class="empty-state">
-                <UiIcon name="assets" /><strong>暂无资产</strong>
-                <span v-if="props.canCreate">在上方填写标题，创建第一份资产。</span>
-                <span v-else>团队登记的内容会显示在这里。</span>
-              </div>
-            </td>
-          </tr>
-          <tr v-else-if="!filteredAssets.length">
-            <td colspan="4" class="empty">
-              没有匹配的资产
-              <button class="quiet" type="button" @click="query = ''; filter = ''">清除筛选</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <div v-if="props.assets.length" ref="fileRegion" tabindex="-1" class="panel file-panel">
-      <p v-if="selectedAsset && !filteredAssets.includes(selectedAsset)" class="notice">正在管理的资产不在当前筛选结果中。</p>
-      <div class="file-panel__heading">
-        <div>
-          <h2>候选文件</h2>
-          <p v-if="selectedAsset" class="muted">
-            当前资产为「{{ selectedAsset.title }}」。上传后请在下方登记版本，正式版保持不变。
-          </p>
-          <p v-else class="muted">先在上方列表中选择一个资产。</p>
-        </div>
-        <div v-if="selectedAsset" class="file-upload">
-          <input
-            v-if="props.canUpload && selectedAsset.status === 'DRAFT'"
-            ref="fileInput"
-            class="file-picker"
-            type="file"
-            aria-label="选择资产文件"
-            @change="onFileChange"
-          />
-          <button
-            v-if="props.canUpload && selectedAsset.status === 'DRAFT'"
-            class="primary"
-            type="button"
-            :disabled="props.fileBusy || !selectedFile"
-            @click="submitUpload"
-          >
-            {{ props.fileBusy ? '处理中…' : '上传文件' }}
-          </button>
-          <button
-            class="secondary"
-            type="button"
-            :disabled="props.fileBusy"
-            @click="emit('refreshAssetFiles')"
-          >
-            刷新状态
-          </button>
-        </div>
+      <select v-model="sort" aria-label="资产排序">
+        <option value="NEWEST">最新创建</option>
+        <option value="OLDEST">最早创建</option>
+        <option value="TITLE">标题升序</option>
+      </select>
+      <div class="view-switch" role="group" aria-label="资产视图">
+        <button type="button" title="列表视图" aria-label="列表视图" :aria-pressed="!grid" @click="grid = false"><UiIcon name="list" /></button>
+        <button type="button" title="网格视图" aria-label="网格视图" :aria-pressed="grid" @click="grid = true"><UiIcon name="overview" /></button>
       </div>
-
-      <div v-if="selectedAsset" class="file-table" tabindex="0" role="region" aria-label="资产与候选文件，可横向滚动">
+    </div>
+    <div class="asset-list" :aria-busy="loading">
+      <div v-if="loading" class="empty-state panel" role="status">正在读取资产…</div>
+      <div v-else-if="error" class="empty-state panel" role="alert">
+        {{ error }}<button type="button" class="secondary" @click="retry++">重新读取</button>
+      </div>
+      <div v-else-if="!items.length" class="empty-state panel" role="status">
+        <UiIcon :name="query || filter ? 'search' : 'assets'" />
+        <template v-if="query || filter">
+          <strong>没有匹配的资产</strong>
+          <button class="quiet" type="button" @click="clearFilters">清除筛选</button>
+        </template>
+        <template v-else>
+          <strong>暂无资产</strong>
+          <span>{{ canCreate ? '在上方填写标题，创建第一份资产。' : '团队登记的内容会显示在这里。' }}</span>
+        </template>
+      </div>
+      <div v-else-if="grid" class="asset-grid">
+        <button v-for="asset in items" :key="asset.id" type="button" class="asset-card"
+          :disabled="asset.status === 'WITHDRAWN'" @click="emit('selectAsset', asset.id)">
+          <span class="cover" :class="coverTone(asset)" aria-hidden="true">
+            <svg viewBox="0 0 116 88" fill="none">
+              <path d="M13 20q0-6 6-6h27l10 9h41q6 0 6 6v44H13Z" fill="currentColor" />
+              <rect x="26" y="13" width="62" height="55" rx="4" transform="rotate(-8 57 40)" fill="white" opacity=".74" />
+              <rect x="26" y="17" width="64" height="54" rx="4" transform="rotate(4 58 44)" fill="white" />
+              <path d="m36 26 30 2m-30 4 16 1" stroke="currentColor" stroke-opacity=".45" stroke-width="2.5" stroke-linecap="round"/>
+              <path d="M15 37h86q7 0 6 7l-4 28q-1 5-6 5H19q-5 0-6-5L9 44q-1-7 6-7Z" fill="currentColor"/>
+              <path d="M15 37h86q7 0 6 7l-4 28q-1 5-6 5H19q-5 0-6-5L9 44q-1-7 6-7Z" fill="white" opacity=".26"/>
+              <path d="M24 49h17" stroke="white" stroke-width="4" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <strong>{{ asset.title }}</strong>
+          <span class="card-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
+        </button>
+      </div>
+      <div v-else class="panel table-panel" tabindex="0" role="region" aria-label="资产列表，可横向滚动">
         <table>
-          <thead>
-            <tr>
-              <th>文件名</th><th>大小</th><th>类型</th><th>生命周期</th><th>安全状态</th><th>处理状态</th><th>关联时间</th><th>操作</th>
-            </tr>
-          </thead>
+          <thead><tr><th>资产标题</th><th>发布状态</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="file in props.assetFiles" :key="file.fileId">
-              <td>{{ file.originalName }}</td>
-              <td>{{ formatBytes(file.sizeBytes) }}</td>
-              <td class="mono">{{ file.mimeType }}</td>
-              <td>{{ ({ ACTIVE: '可用', ARCHIVED: '已归档', DELETED: '已物理清理' })[file.lifecycleStatus ?? 'ACTIVE'] }}</td>
+            <tr v-for="asset in items" :key="asset.id">
               <td>
-                <span class="status-tag" :class="securityTagClass(file.securityStatus)">
-                  {{ securityLabels[file.securityStatus] }}
-                </span>
-              </td>
-              <td><span class="status-tag" :class="{ danger: file.contentProcessingStatus === 'FAILED', neutral: file.contentProcessingStatus === 'NOT_STARTED', pending: file.contentProcessingStatus === 'PROCESSING' }">{{ processingLabels[file.contentProcessingStatus] }}</span></td>
-              <td>{{ new Date(file.createdAt).toLocaleString() }}</td>
-              <td>
-                <button
-                  class="secondary"
-                  type="button"
-                  :disabled="props.fileBusy || file.securityStatus !== 'CLEAN' || (file.lifecycleStatus ?? 'ACTIVE') !== 'ACTIVE'"
-                  @click="emit('downloadAssetFile', file)"
-                >
-                  {{ downloadLabel(file.securityStatus) }}
+                <button class="asset-name" type="button" :disabled="asset.status === 'WITHDRAWN'" @click="emit('selectAsset', asset.id)">
+                  <span class="glyph" :class="coverTone(asset)"><UiIcon name="assets" /></span>
+                  <span>{{ asset.title }}<time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
                 </button>
               </td>
-            </tr>
-            <tr v-if="props.assetFiles.length === 0">
-              <td colspan="8" class="empty">该资产尚未上传文件</td>
+              <td><AssetPublication :asset="asset" /></td>
+              <td class="muted">{{ new Date(asset.createdAt).toLocaleString() }}</td>
+              <td><button class="quiet" type="button" :disabled="asset.status === 'WITHDRAWN'" @click="emit('selectAsset', asset.id)">{{ !canReadFiles ? '查看版本' : '管理文件' }}<UiIcon name="arrow" /></button></td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div v-if="selectedAsset && props.assetFiles.length > 0 && props.assetFilesHasMore" class="file-more">
-        <button
-          class="secondary"
-          type="button"
-          :disabled="props.fileBusy"
-          @click="emit('loadMoreAssetFiles')"
-        >
-          {{ props.fileBusy ? '加载中…' : '加载更多' }}
-        </button>
-      </div>
     </div>
+    <UiPager v-if="!loading && !error && items.length && (hasMore || page)" v-model="page" :size="size" :count="items.length" :has-more="hasMore" />
+  </section>
+
+  <section v-if="selectedAssetId" class="page-section">
+    <button type="button" class="quiet" @click="emit('selectAsset', '')"><UiIcon name="back" />返回资产列表</button>
+    <div v-if="detailError" class="panel empty-state" role="alert">
+      {{ detailError }}<button class="secondary" type="button" @click="emit('retryDetail')">重试</button>
+    </div>
+    <AssetDetailPanel v-else-if="selectedAsset && selectedAsset.id === selectedAssetId" :key="selectedAssetId"
+      :asset="selectedAsset" :asset-files="assetFiles" :asset-files-has-more="assetFilesHasMore"
+      :can-read-files="canReadFiles" :can-upload="canUpload" :file-busy="fileBusy"
+      @refresh-asset-files="emit('refreshAssetFiles')" @upload-asset-file="upload"
+      @load-more-asset-files="emit('loadMoreAssetFiles')" @download-asset-file="emit('downloadAssetFile', $event)">
+      <slot :asset="selectedAsset" />
+    </AssetDetailPanel>
+    <p v-else role="status">正在读取资产详情…</p>
   </section>
 </template>
 
 <style scoped>
 .page-heading .inline-form { width: min(100%, 365px); flex-wrap: nowrap; }
 .page-heading .inline-form button { flex: none; }
-.asset-filters, .asset-name { display: flex; gap: 10px; align-items: center; }
-.asset-filters { flex-wrap: wrap; margin-bottom: 13px; }
-.asset-filters select { width: auto; }
-.asset-filters .muted { font-size: 13px; }
-.search-field { position: relative; width: min(100%, 300px); }
+.asset-filters, .asset-name, .view-switch, .card-meta { display: flex; gap: 10px; align-items: center; }
+.asset-filters { flex-wrap: wrap; margin: 26px 0 16px; }
+.asset-filters select { width: auto; font-size: 13px; height: 40px; }
+.search-field { position: relative; flex: 1; max-width: 390px; min-width: 170px; margin-right: auto; }
 .search-field .ui-icon { position: absolute; top: 50%; left: 11px; transform: translateY(-50%); color: var(--muted); }
-.search-field input { padding-left: 36px; }
-.asset-name { font-weight: 550; min-width: 155px; white-space: normal; overflow-wrap: anywhere; }
+.search-field input { padding-left: 36px; height: 40px; }
+.view-switch { gap: 2px; padding: 3px; border-radius: 9px; background: var(--soft); border: 1px solid var(--line); }
+.view-switch button { border: 0; border-radius: 6px; background: transparent; color: var(--muted); width: 34px; height: 32px; }
+.view-switch [aria-pressed=true] { background: white; color: var(--accent); box-shadow: 0 1px 4px #27244a24; }
+.asset-name { padding: 0; border: 0; background: transparent; text-align: left; color: inherit; font-weight: 550; min-width: 140px; white-space: normal; overflow-wrap: anywhere; }
+.asset-name:hover:enabled { color: var(--accent); }
 .asset-name time { display: none; }
-.asset-name .ui-icon { color: var(--accent); }
-.asset-list { max-height: 390px; }
-.asset-list th { position: sticky; top: 0; z-index: 1; }
-.asset-list td { padding-block: 10px; }
-.asset-list .empty { white-space: normal; }
-.asset-list .chosen { background: #f7f7ff; }
-.asset-list td:last-child:not(.empty), .asset-list th:last-child { text-align: right; }
-.asset-list .selection-button:not(.selected) { border-color: transparent; color: var(--accent); }
-.asset-list .selection-button:disabled { color: var(--muted); }
-.status-tag.neutral { color: var(--muted); background: var(--soft); }
-@media (max-width: 600px) {
-  .search-field { width: 100%; }
+.asset-list td { padding-block: 11px; }
+.asset-list td.muted { font-size: 13px; }
+.asset-list :is(td, th):last-child { text-align: right; }
+.asset-list td:first-child { width: 45%; }
+.glyph, .cover { display: grid; place-items: center; color: var(--tone); background: var(--wash); }
+.glyph { width: 34px; height: 34px; border-radius: 8px; flex: none; }
+.iris { --tone: #6359cb; --wash: #eeedfc; }
+.sky { --tone: #4178b0; --wash: #e9f3fc; }
+.apricot { --tone: #b56b38; --wash: #fdf0e4; }
+.asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 222px), 1fr)); gap: 18px; }
+.asset-card { display: flex; flex-direction: column; min-width: 0; text-align: left; color: inherit; padding: 0; border-radius: 12px; border: 1px solid var(--line); background: white; overflow: hidden; }
+.asset-card:hover:enabled { border-color: #b2adea; box-shadow: 0 4px 16px #3937780e; }
+.asset-card strong { font-size: 15px; margin: 15px 15px 10px; font-weight: 600; }
+.cover { width: 100%; height: 136px; }
+.cover svg { width: 98px; }
+.card-meta { margin-top: auto; padding: 0 15px 15px; width: 100%; justify-content: space-between; font-size: 12px; color: var(--muted); }
+@media (max-width: 680px) {
+  .asset-filters { gap: 7px; margin: 18px 0 12px; }
+  .asset-filters select { padding-inline: 5px; flex: 1; }
+  .asset-filters select:first-of-type { flex: 1.2; }
+  .search-field { flex-basis: 100%; max-width: none; }
   .asset-list :is(td, th):nth-child(3) { display: none; }
-  .asset-name { display: block; }
   .asset-name time { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
-  .asset-list :is(td, th) { padding-inline: 6px; }
-  .asset-name { min-width: 74px; font-size: 13px; }
-  .asset-name .ui-icon { display: none; }
-  .asset-list .selection-button { padding-inline: 4px; }
+  .asset-list :is(td, th) { padding-inline: 7px; }
+  .asset-name { min-width: 72px; font-size: 13px; }
+  .glyph, .asset-list .quiet .ui-icon { display: none; }
+  .asset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .cover { height: 96px; }
+  .cover svg { width: 76px; }
+  .asset-card strong { margin: 10px; font-size: 14px; }
+  .card-meta { align-items: start; flex-direction: column; gap: 5px; padding: 0 10px 10px; }
 }
 </style>

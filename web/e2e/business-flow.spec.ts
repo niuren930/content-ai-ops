@@ -2,11 +2,20 @@ import { test, expect, type Page } from '@playwright/test'
 import type { AssetVersion, CoverageView, DeliverableVersion, FeedbackDetail, ImportJobDetail, Plan, ReleaseView, UploadBatch, UploadJob, WorkOrder, ClaimView } from '../src/types/api'
 import { Sessions, act, createWorkspace, date, downloadBytes, fill, navigate, row } from './support'
 
+/** 通过资产目录进入独立详情并检查分区，确保后续只操作指定资产。 */
+async function openVersionPanel(page: Page, asset: string) {
+  await navigate(page, '内容资产')
+  await page.getByRole('searchbox', { name: '搜索资产标题' }).fill(asset)
+  await row(page.locator('.page-section').first(), asset).getByRole('button', { name: /管理文件|当前资产/ }).click()
+  await expect(page).toHaveURL(/\/workspaces\/[^/]+\/assets\/[^/]+$/)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(asset)
+  await page.getByRole('button', { name: '版本、许可与审核', exact: true }).click()
+  return page.locator('.version-panel')
+}
+
 /** 版本许可声明只能通过可见表单输入，实际发布仍由独立发布身份完成。 */
 async function registerVersion(page: Page, asset: string, title: string) {
-  await navigate(page, '内容资产')
-  await row(page.locator('.page-section').first(), asset).getByRole('button', { name: /管理文件|当前资产/ }).click()
-  const panel = page.locator('.version-panel')
+  const panel = await openVersionPanel(page, asset)
   await panel.getByText('登记新稿或退回后的修订版本', { exact: true }).click()
   const form = panel.locator('.new-version form')
   await fill(form, { '版本标题': title, '资料类型': 'guide' })
@@ -20,9 +29,7 @@ async function registerVersion(page: Page, asset: string, title: string) {
 
 /** 在资产列表定位版本，避免依赖后端 UUID、列表首项或测试专用 DOM 属性。 */
 async function openVersion(page: Page, asset: string, version: string) {
-  await navigate(page, '内容资产')
-  await row(page.locator('.page-section').first(), asset).getByRole('button', { name: /管理文件|当前资产/ }).click()
-  const panel = page.locator('.version-panel')
+  const panel = await openVersionPanel(page, asset)
   await panel.getByLabel('查看版本').selectOption(version)
   await expect(panel.locator('.version-detail')).toBeVisible()
   return panel

@@ -8,6 +8,7 @@ import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.pagination.PageResult;
+import com.contentaiops.platform.application.port.out.asset.AssetListFilter;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.workspace.ContentScope;
@@ -55,6 +56,13 @@ public class AssetApplicationService {
     // 成功读取与审计共用一个连接，避免并发读占满连接池后再嵌套借用。
     @Transactional
     public PageResult<Asset> list(UUID workspaceId, PageRequest page, UUID actorId, RequestMetadata request) {
+        return list(workspaceId, page, actorId, request, new AssetListFilter(null, null, null));
+    }
+
+    /** 目录筛选与普通分页使用完全一致的可见范围和审计动作。 */
+    @Transactional
+    public PageResult<Asset> list(
+            UUID workspaceId, PageRequest page, UUID actorId, RequestMetadata request, AssetListFilter filter) {
         // 校验当前用户具备资产读取权限，不通过时由权限服务记录拒绝审计
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, request);
         audit.recordSuccess(
@@ -64,6 +72,11 @@ public class AssetApplicationService {
                 null);
         // 受范围限制的角色只能看到自己可见的资产，运营/发布/查看角色可查看全部
         UUID restrictedActor = ContentScope.restrictedActor(context);
+        if (!filter.title().isEmpty() || filter.publication() != null || filter.sort() != AssetListFilter.Sort.NEWEST) {
+            return PageResult.fromFetched(
+                    assets.search(context.workspaceId(), restrictedActor, filter, page.offset(), page.fetchSize()),
+                    page);
+        }
         return PageResult.fromFetched(
                 restrictedActor == null
                         ? assets.findByWorkspace(context.workspaceId(), page.offset(), page.fetchSize())
