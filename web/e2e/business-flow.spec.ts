@@ -45,9 +45,17 @@ async function createPlan(page: Page, title: string, next = false) {
   return act<Plan>(page, 'POST', /\/plans$/, () => form.getByRole('button', { name: '创建计划草稿' }).click(), 201)
 }
 
+/** 看板只展示可见任务，明确选择目标后再操作独立详情。 */
+async function openWorkOrder(page: Page) {
+  await navigate(page, '制作与审核')
+  await page.locator('.board-card').filter({ hasText: '浏览器案例补制' }).click()
+  await expect(page).toHaveURL(/\/workspaces\/[^/]+\/work-orders\/[^/]+$/)
+  await expect(page.locator('.work-order-summary h2')).toHaveText('浏览器案例补制')
+}
+
 /** 制作稿件通过真实上传、扫描与逐项证据提交；v1/v2 使用不同的字节和文件名。 */
 async function submitDeliverable(page: Page, revision: number) {
-  await navigate(page, '制作与审核')
+  await openWorkOrder(page)
   const form = page.locator('.deliverable-submit')
   const filename = `case-v${revision}.txt`
   await form.getByLabel('选择制作稿件文件').setInputFiles({ name: filename, mimeType: 'text/plain', buffer: Buffer.from(`合成案例第${revision}版正文`) })
@@ -180,23 +188,26 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
     await test.step('制作人接单、v1 退回、不同文件 v2 重交后通过，保留旧稿与原因', async () => {
       const producer = await sessions.page('producer')
       const reviewer = await sessions.page('reviewer')
-      await navigate(producer, '制作与审核')
+      await openWorkOrder(producer)
       await act(producer, 'POST', /\/work-orders\/[^/]+\/accept$/, () => producer.getByRole('button', { name: '接单', exact: true }).click())
       for (const revision of [1, 2]) {
         await submitDeliverable(producer, revision)
         await expect(producer.getByRole('button', { name: '批准稿件' })).toHaveCount(0)
-        await navigate(reviewer, '制作与审核')
+        await openWorkOrder(reviewer)
         const review = reviewer.locator('.review-form')
         await review.getByRole('combobox', { name: 'CONTENT_CORRECT', exact: true }).selectOption(revision === 1 ? 'ISSUE' : 'PASS')
         await review.getByRole('combobox', { name: 'FORMAT_READABLE', exact: true }).selectOption('PASS')
         await review.getByLabel('审核说明 / 退回原因').fill(revision === 1 ? '案例依据不足' : '逐项复核通过')
         await act(reviewer, 'POST', /\/deliverables\/[^/]+\/review$/, () => review.getByRole('button', { name: revision === 1 ? '退回修订' : '批准稿件' }).click())
         // 切回已挂载页面必须使用用户可见刷新，检验跨角色变更的实际读取路径。
-        await producer.getByRole('button', { name: '刷新看板' }).click()
-        if (revision === 1) await expect(producer.locator('.deliverable-submit')).toBeVisible()
+        await producer.getByRole('button', { name: '刷新详情' }).click()
+        if (revision === 1) {
+          await expect(producer.locator('.deliverable-submit')).toBeVisible()
+          await expect(producer.locator('.return-note')).toContainText('案例依据不足')
+        }
       }
       const publisher = await sessions.page('publisher')
-      await navigate(publisher, '制作与审核')
+      await openWorkOrder(publisher)
       order = await act<WorkOrder>(publisher, 'POST', /\/work-orders\/[^/]+\/publish$/, () => publisher.getByRole('button', { name: '核验并发布入库' }).click())
       expect(order.status).toBe('PUBLISHED')
       await expect(publisher.locator('.deliverable-history')).toContainText('案例依据不足')

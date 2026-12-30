@@ -23,6 +23,20 @@ export function useWorkspaceNavigation(platform: ReturnType<typeof usePlatform>,
     return router.push({ name: 'asset-detail', params: { workspaceId: selectedWorkspaceId.value, assetId } })
   }
 
+  /** 工作台、看板和新建成功后的跳转共用同一制作单地址。 */
+  function openOrder(orderId: string) {
+    if (!orderId) return navigate('work-orders')
+    return router.push({ name: 'order-detail', params: { workspaceId: selectedWorkspaceId.value, orderId } })
+  }
+
+  /** 先校验空间与读取权限，具体任务是否可读由详情接口判定。 */
+  const orderId = computed(() => {
+    const { params } = route.value
+    return page.value === 'work-orders' && params.workspaceId === selectedWorkspaceId.value
+      && !workspaceLoading.value && platform.permissions.value.includes('WORK_ORDER_READ')
+      ? String(params.orderId ?? '') : ''
+  })
+
   /** 新空间创建成功后以新选择为准，避免恢复到创建前的地址。 */
   async function createWorkspace(name: string) {
     const previous = selectedWorkspaceId.value
@@ -76,5 +90,5 @@ export function useWorkspaceNavigation(platform: ReturnType<typeof usePlatform>,
       ? String(params.assetId ?? '') : ''
   })
   watch(detailId, id => { void platform.openDetail(id) }, { immediate: true })
-  return { navigate, openAsset, detailId, createWorkspace, createAsset }
+  return { navigate, openAsset, detailId, openOrder, orderId, createWorkspace, createAsset }
 }

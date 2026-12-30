@@ -385,6 +385,26 @@ describe('工作空间路由与资产详情', () => {
     scope.stop()
   })
 
+  it('制作单详情可直达与返回，切换到无读取权限的空间后清除任务标识', async () => {
+    const { router, navigation, scope } = await navigateTo('/workspaces/a/work-orders/order-a', {
+      '/workspaces/a/members/me': () => response(membership('a', ['WORK_ORDER_READ'])),
+      '/workspaces/b/members/me': () => response(membership('b', [])),
+    })
+    expect(navigation.orderId.value).toBe('order-a')
+    await navigation.openOrder('')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/workspaces/a/work-orders')
+    expect(navigation.orderId.value).toBe('')
+    await navigation.openOrder('order-b')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/workspaces/a/work-orders/order-b')
+    await router.push('/workspaces/b/work-orders/secret')
+    await flushPromises()
+    expect(navigation.orderId.value).toBe('')
+    expect(router.currentRoute.value.path).toBe('/workspaces/b/dashboard')
+    scope.stop()
+  })
+
   it('陌生空间和未授权页面回到概览，不读取目标资产', async () => {
     const { router, platform, fetchImpl, scope } = await navigateTo('/workspaces/unknown/assets/secret', {
       '/workspaces/b/members/me': () => response(membership('b', [])),

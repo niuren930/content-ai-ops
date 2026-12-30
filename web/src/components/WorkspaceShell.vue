@@ -30,6 +30,8 @@ const props = defineProps<{
   selectedWorkspace: Workspace | null
   page: PageKey
   assets: Asset[]
+  /** 路由指向的制作单，为空时显示看板。 */
+  orderId?: string
   selectedAssetId: string
   /** 指定资产的读取结果，允许不在首批资产中。 */
   detailAsset?: Asset | null
@@ -64,6 +66,7 @@ const emit = defineEmits<{
   (event: 'updateMember', userId: string, update: MemberUpdate): void
   (event: 'updateMemberAudiences', userId: string, update: MemberAudienceUpdate): void
   (event: 'retryDetail'): void
+  (event: 'openOrder', id: string): void
   (event: 'selectAsset', assetId: string): void
   (event: 'refreshAssetFiles'): void
   (event: 'uploadAssetFile', assetId: string, file: File): void
@@ -103,7 +106,7 @@ function can(permission: WorkspacePermission) {
 const content = ref<HTMLElement | null>(null)
 /** 通过工作台快捷入口切页时，让窄屏横向导航中的当前项保持可见。 */
 const navigation = ref<HTMLElement | null>(null)
-watch([() => props.page, () => props.selectedWorkspaceId, () => props.selectedAssetId], () => {
+watch([() => props.page, () => props.selectedWorkspaceId, () => props.selectedAssetId, () => props.orderId], () => {
   const nav = navigation.value
   if (nav && nav.scrollWidth > nav.clientWidth) {
     nav.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -111,20 +114,11 @@ watch([() => props.page, () => props.selectedWorkspaceId, () => props.selectedAs
   content.value?.focus()
 }, { flush: 'post' })
 
-/** 从工作台定位具体制作单，离开页面或切换空间即清除。 */
-const initialOrderId = ref('')
 /** 仅在成员管理员主动选择配置时打开自己的角色表单。 */
 const configureSelf = ref(false)
 watch([() => props.page, () => props.selectedWorkspaceId], ([page, workspace], [, previous]) => {
-  if (workspace !== previous || page !== 'work-orders') initialOrderId.value = ''
   if (workspace !== previous || page !== 'members') configureSelf.value = false
 })
-
-/** 仍由制作看板重新查询并校验所选记录。 */
-function showOrder(id: string) {
-  initialOrderId.value = id
-  emit('setPage', 'work-orders')
-}
 
 /** 复用成员编辑，不自动勾选或写入任何业务角色。 */
 function showOwnRoles() {
@@ -227,7 +221,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
           @create-workspace="emit('createWorkspace', $event)"
           @set-page="emit('setPage', $event)"
           @open-asset="openAsset"
-          @show-order="showOrder"
+          @show-order="emit('openOrder', $event)"
           @configure-self="showOwnRoles"
         />
         <InvitationPanel v-if="props.api" :key="props.user?.id" :api="props.api" @joined="emit('refreshWorkspace')" />
@@ -301,7 +295,8 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
         :user-id="props.user?.id ?? ''"
         :permissions="props.permissions"
-        :initial-order-id="initialOrderId"
+        :order-id="props.orderId"
+        @open-order="emit('openOrder', $event)"
         :prefill="workOrderPrefill"
         @prefill-consumed="workOrderPrefill = null"
       />

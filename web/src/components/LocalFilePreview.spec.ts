@@ -49,3 +49,23 @@ describe('本地文件预览', () => {
     empty.unmount()
   })
 })
+
+describe('稿件附件预览', () => {
+  it('关闭后忽略迟到响应，再次打开重新鉴权并显示拒绝原因', async () => {
+    let resolve!: (value: File) => void
+    const pending = new Promise<File>(done => { resolve = done })
+    const loadFile = vi.fn().mockReturnValueOnce(pending).mockRejectedValueOnce(new Error('尚未通过安全扫描'))
+    const wrapper = mount(LocalFilePreview, { props: { loadFile, label: '附件一' } })
+    const dialog = wrapper.get<HTMLDialogElement>('dialog')
+    dialog.element.showModal = vi.fn()
+    await wrapper.get('.preview-link').trigger('click')
+    expect(dialog.text()).toContain('正在读取稿件')
+    await dialog.trigger('close')
+    await wrapper.get('.preview-link').trigger('click')
+    resolve(new File(['旧内容'], '旧文件.txt'))
+    await vi.waitFor(() => expect(dialog.get('[role="alert"]').text()).toContain('尚未通过安全扫描'))
+    expect(loadFile).toHaveBeenCalledTimes(2)
+    expect(dialog.find('pre').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})

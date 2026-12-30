@@ -52,7 +52,7 @@ const {
   logout,
   setAuthMode,
 } = platform
-const { navigate, openAsset, detailId, createWorkspace, createAsset } = useWorkspaceNavigation(platform, useRouter())
+const { navigate, openAsset, detailId, openOrder, orderId, createWorkspace, createAsset } = useWorkspaceNavigation(platform, useRouter())
 
 // 首次挂载时尝试用本地令牌恢复会话，成功后再加载工作空间数据。
 onMounted(() => {
@@ -84,6 +84,8 @@ onMounted(() => {
     :selected-workspace="selectedWorkspace"
     :page="page"
     :assets="assets"
+    :order-id="orderId"
+    @open-order="openOrder"
     :selected-asset-id="detailId"
     :detail-asset="detailAsset"
     :detail-error="detailError"

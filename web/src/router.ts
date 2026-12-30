@@ -26,6 +26,7 @@ export function createWorkspaceRouter(history: RouterHistory = createWebHistory(
     routes: [
       { path: '/', name: 'home', component: WorkspaceShell },
       ...routes,
+      { path: `${base}/work-orders/:orderId([a-zA-Z0-9_-]+)`, name: 'order-detail', component: WorkspaceShell, meta: { page: 'work-orders' } },
       { path: `${base}/assets/:assetId([a-zA-Z0-9_-]+)`, name: 'asset-detail', component: WorkspaceShell, meta: { page: 'assets' } },
       { path: '/:pathMatch(.*)*', redirect: '/' },
     ],
