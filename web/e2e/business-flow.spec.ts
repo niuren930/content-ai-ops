@@ -240,6 +240,8 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
       for (const item of release.items) {
         const receipt = publisher.locator('form').filter({ has: publisher.getByRole('heading', { name: '录入人工渠道回执' }) })
         await receipt.getByRole('combobox', { name: '内容项', exact: true }).selectOption(item.id)
+        await expect(receipt.getByRole('button', { name: '保存回执' })).toBeDisabled()
+        await receipt.getByLabel('核验结论').selectOption('VERIFIED')
         await fill(receipt, { '目标身份': 'consultants-entry', '渠道入口': 'https://example.invalid/synthetic', '证据说明': '合成渠道核验记录', '补充说明': '人工核验' })
         await act(publisher, 'POST', /\/releases\/[^/]+\/receipts$/, () => receipt.getByRole('button', { name: '保存回执' }).click(), 201)
       }

@@ -301,6 +301,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         @prefill-consumed="workOrderPrefill = null"
       />
       <DistributionPanel
+        :user-id="props.user?.id"
         v-else-if="props.page === 'distribution' && (can('RELEASE_READ') || can('CLAIM_READ')) && props.api"
         :key="`distribution/${props.selectedWorkspaceId}`"
         :api="props.api"
