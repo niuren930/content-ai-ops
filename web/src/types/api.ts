@@ -2,7 +2,7 @@
 export type AuthMode = 'login' | 'register'
 
 /** 主工作区当前展示的页面标识。 */
-export type PageKey = 'overview' | 'assets' | 'uploads' | 'planning' | 'work-orders' | 'distribution' | 'feedback' | 'members' | 'audit'
+export type PageKey = 'overview' | 'assets' | 'uploads' | 'planning' | 'work-orders' | 'distribution' | 'feedback' | 'members' | 'settings' | 'audit'
 
 /** 后端统一成功响应外层结构。 */
 export interface ApiResponse<T> {
@@ -411,6 +411,18 @@ export interface WorkOrderPrefill {
   gapId: string
   planId: string
   requirementRevisionId: string
+}
+
+/** 成员与审计列表共享请求反馈，业务数据仍按授权分开保存。 */
+export interface AdminListState {
+  /** 正在查询列表，阻止重复翻页。 */
+  loading: boolean
+  /** 审计列表是否还有更早事件。 */
+  more: boolean
+  /** 查询或成员写入失败原因。 */
+  error: string
+  /** 已确认的成员操作结果。 */
+  notice: string
 }
 
 export interface Member {

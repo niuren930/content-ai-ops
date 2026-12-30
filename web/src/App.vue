@@ -22,6 +22,8 @@ const {
   assetFilesHasMore,
   members,
   auditEvents,
+  adminList,
+  readAdministration,
   membersDenied,
   auditDenied,
   permissions,
@@ -94,6 +96,8 @@ onMounted(() => {
     :asset-files-has-more="assetFilesHasMore"
     :members="members"
     :audit-events="auditEvents"
+    :admin-list="adminList"
+    @read-administration="readAdministration"
     :members-denied="membersDenied"
     :audit-denied="auditDenied"
     :permissions="permissions"

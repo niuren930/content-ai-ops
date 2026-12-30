@@ -1,11 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
+import { distributionTime } from './distribution'
+import { formatBytes } from './uploadFiles'
 import { errorMessageOf } from '../api/feedback'
 import type { WorkspaceMetrics, TaskObservation } from '../types/api'
 
 /** 由审计页按当前工作空间授权挂载。 */
-const props = defineProps<{ api: PlatformApi; workspaceId: string }>()
+const props = defineProps<{
+  /** 当前授权会话。 */
+  api: PlatformApi
+  /** 限定监控空间。 */
+  workspaceId: string
+  /** 统一展示任务的空间时间。 */
+  timezone?: string
+  /** 来自审计详情中主动点击的追踪标识。 */
+  initialTrace?: string
+}>()
+onMounted(() => { if (props.initialTrace) void load(props.initialTrace) })
 /** 快照只在主动查询后展示，避免打开审计页就全量聚合。 */
 const metrics = ref<WorkspaceMetrics | null>(null)
 /** 可选的精确请求标识或链路标识。 */
@@ -69,20 +81,23 @@ async function load(filter: string) {
         <button v-if="metrics" type="button" class="secondary" @click="clear">收起监控</button>
       </div>
     </div>
+    <p v-if="!metrics && !error && !busy" class="muted">查看存储用量、上传异常、近 24 小时的审计结果和后台队列。可按请求或链路 ID 定位任务。</p>
     <p v-if="busy" role="status">正在读取工作空间指标…</p>
     <p v-if="error" role="alert" class="notice">{{ error }}</p>
     <template v-if="metrics">
-      <p class="muted">统计截至 {{ new Date(metrics.observedAt).toLocaleString() }}，点击刷新获取最新数据。</p>
-      <p>配额已用 {{ (ratio * 100).toFixed(1) }}% · {{ metrics.usedBytes.toLocaleString() }} / {{ metrics.quotaBytes.toLocaleString() }} 字节（含归档）</p>
+      <p class="muted">统计截至 {{ distributionTime(metrics.observedAt, timezone || 'UTC') }}，点击刷新获取最新数据。</p>
+      <p>配额已用 {{ (ratio * 100).toFixed(1) }}% · {{ formatBytes(metrics.usedBytes) }} / {{ formatBytes(metrics.quotaBytes) }}（含归档）</p>
       <meter aria-label="工作空间配额使用率" :value="Math.min(1, ratio)" min="0" max="1" :high="warningThreshold" optimum="0" />
       <p v-if="ratio >= warningThreshold" class="notice" role="status">{{ ratio >= 1 ? '配额已用尽' : '配额使用达到八成' }}，请核对保留策略与可用容量。</p>
       <p>上传中 {{ metrics.activity.uploading }} · 历史失败 {{ metrics.activity.uploadFailed }} · 隔离 {{ metrics.activity.quarantined }} · 重试 {{ metrics.activity.uploadRetries }}</p>
       <p>近 24 小时审计 · 成功 {{ metrics.activity.auditSuccess }} · 拒绝 {{ metrics.activity.auditDenied }}</p>
+      <div class="queues">
       <div v-for="queue in metrics.queues" :key="queue.kind">
         <h3>{{ queue.kind === 'SCAN' ? '文件安全扫描' : '事件中继' }}</h3>
         <p>待领取 {{ queue.pending }}（含等待重试 {{ queue.retrying }}） · 执行中 {{ queue.processing }} · 完成 {{ queue.completed }} · 失败 {{ queue.failed }}</p>
         <p class="muted">已重试 {{ queue.retries }} 次 · 租约过期 {{ queue.expired }} · 最久就绪等待 {{ queue.oldestReadySeconds }} 秒</p>
         <p v-if="queue.expired || queue.failed || queue.oldestReadySeconds >= backlogSeconds" class="notice" role="status">发现失败、租约过期或积压，请核对任务链路和后台调度。</p>
+      </div>
       </div>
       <form class="inline-form" @submit.prevent="load(query.trim())">
         <label>请求或链路 ID<input v-model="query" maxlength="128" :disabled="busy" placeholder="留空查看最近任务" /></label>
@@ -95,10 +110,10 @@ async function load(filter: string) {
           <thead><tr><th>创建时间</th><th>任务</th><th>状态</th><th>已尝试</th><th>最早领取时间</th><th>请求 ID</th><th>链路 ID</th></tr></thead>
           <tbody>
             <tr v-for="task in metrics.tasks" :key="task.kind + task.id">
-              <td>{{ new Date(task.createdAt).toLocaleString() }}</td>
+              <td>{{ distributionTime(task.createdAt, timezone || 'UTC') }}</td>
               <td>{{ task.kind === 'SCAN' ? '安全扫描' : '事件中继' }} · {{ task.id }}</td>
               <td>{{ labels[task.status] }}</td><td>{{ task.attempts }}</td>
-              <td>{{ task.availableAt ? new Date(task.availableAt).toLocaleString() : '—' }}</td>
+              <td>{{ task.availableAt ? distributionTime(task.availableAt, timezone || 'UTC') : '—' }}</td>
               <td>{{ task.requestId || '—' }}</td><td>{{ task.traceId || '—' }}</td>
             </tr>
             <tr v-if="!metrics.tasks.length"><td colspan="7">没有匹配的后台任务</td></tr>
@@ -115,5 +130,13 @@ async function load(filter: string) {
 .operations h3 { margin: 1rem 0 .4rem; }
 .operations p { margin: .5rem 0; }
 .operations .table-panel { max-width: 100%; overflow-x: auto; }
-.operations td { white-space: nowrap; }
+.operations td { white-space: normal; min-width: 110px; }
+.operations td:is(:nth-child(2),:nth-child(6),:nth-child(7)) { min-width: 180px; }
+.queues { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,315px),1fr)); gap: 14px; margin-block: 20px; }
+.queues > div { padding: 14px; background: var(--soft); border-radius: 8px; font-size: 13px; }
+.queues h3 { margin: 0; }
+.operations form { align-items: end; flex-wrap: wrap; }
+.operations form label { flex: 1 1 220px; }
+.operations .muted { font-size: 13px; }
+.operations meter { height: 16px; }
 </style>

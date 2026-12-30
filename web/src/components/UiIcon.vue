@@ -9,6 +9,7 @@ const paths = {
   distribution: 'M21 3 3 10l7 4 4 7 7-18ZM10 14 21 3',
   feedback: 'M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-6 4V5a1 1 0 0 1 1-1ZM7 9h10M7 13h6',
   members: 'M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M9 3a3.5 3.5 0 1 0 .01 7A3.5 3.5 0 0 0 9 3ZM16 3a3.5 3.5 0 0 1 0 7m2 3a5 5 0 0 1 4 5v2',
+  settings: 'M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9M7 4h4v4H7zM13 10h4v4h-4zM8 16h4v4H8z',
   audit: 'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2',
   logout: 'M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5',
   refresh: 'M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5',

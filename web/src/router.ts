@@ -12,6 +12,7 @@ const pages: Record<PageKey, string> = {
   distribution: 'distribution',
   feedback: 'feedback',
   members: 'members',
+  settings: 'settings',
   audit: 'audit',
 }
 

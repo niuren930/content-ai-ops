@@ -443,3 +443,73 @@ describe('工作空间路由与资产详情', () => {
     scope.stop()
   })
 })
+
+describe('按需加载空间管理数据', () => {
+  // 内存路由仍执行滚动回调，隔离 jsdom 未实现的浏览器行为。
+  beforeEach(() => { vi.stubGlobal('scrollTo', vi.fn()) })
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('设置页仅向成员管理员开放，汇总跨页成员，写入回执只更新目标账号', async () => {
+    const admin = membership('a', ['WORKSPACE_MANAGE_MEMBERS'])
+    const other = { ...membership('a'), userId: 'other' }
+    const { platform, fetchImpl } = setup({
+      '/workspaces/a/members/me': () => response(admin),
+      '/workspaces/a/members?page=0&size=100': () => response({ ...page([admin]), hasMore: true }),
+      '/workspaces/a/members?page=1&size=100': () => response(page([admin, other, membership('foreign')])),
+      '/workspaces/a/members/other': () => response({ ...other, status: 'DISABLED', lockVersion: 1 }),
+    })
+    await platform.restoreSession()
+    platform.setPage('settings')
+    await flushPromises()
+    expect(platform.page.value).toBe('settings')
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('members?'))).toBe(false)
+    platform.setPage('members')
+    await flushPromises()
+    expect(platform.members.value.map(row => row.userId)).toEqual(['user', 'other'])
+    await platform.updateMember('other', { status: 'DISABLED', roles: ['VIEWER'], lockVersion: 0 })
+    expect(platform.members.value[0]?.status).toBe('DISABLED')
+    expect(platform.adminList.value.notice).toContain('已保存')
+    expect(platform.members.value).toHaveLength(2)
+    await platform.switchWorkspace('b')
+    platform.setPage('settings')
+    expect(platform.page.value).toBe('overview')
+    expect(platform.members.value).toEqual([])
+  })
+
+  it('审计按需读取更早的记录并去重，切换空间后忽略迟到响应', async () => {
+    const first = { id: 'one', workspaceId: 'a', action: 'FILE_UPLOAD' }
+    const late = deferred()
+    const { platform, fetchImpl } = setup({
+      '/workspaces/a/members/me': () => response(membership('a', ['WORKSPACE_VIEW_AUDIT'])),
+      '/workspaces/a/audit?page=0&size=50': () => response({ ...page([first]), hasMore: true }),
+      '/workspaces/a/audit?page=1&size=50': () => response({ ...page([first, { ...first, id: 'two' }]), hasMore: true }),
+      '/workspaces/a/audit?page=2&size=50': () => late.promise,
+    })
+    await platform.restoreSession()
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('/audit'))).toBe(false)
+    platform.setPage('audit')
+    await flushPromises()
+    await platform.readAdministration(true)
+    expect(platform.auditEvents.value.map(row => row.id)).toEqual(['one', 'two'])
+    const request = platform.readAdministration(true)
+    await platform.switchWorkspace('b')
+    late.resolve(response(page([{ ...first, id: 'late' }])))
+    await request
+    expect(platform.auditEvents.value).toEqual([])
+    expect(platform.adminList.value.loading).toBe(false)
+    expect(platform.adminList.value.more).toBe(false)
+  })
+
+  it('只读成员通过设置地址进入时退回概览，不查询设置', async () => {
+    const { platform, fetchImpl } = setup()
+    const router = createWorkspaceRouter(createMemoryHistory())
+    await router.push('/workspaces/a/settings')
+    const scope = effectScope()
+    scope.run(() => useWorkspaceNavigation(platform, router))
+    await platform.restoreSession()
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/workspaces/a/dashboard')
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('policy'))).toBe(false)
+    scope.stop()
+  })
+})

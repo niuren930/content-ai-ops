@@ -150,7 +150,7 @@ export class Sessions {
     await navigate(page, '成员与权限')
     for (const actor of Object.keys(roles) as Actor[]) {
       if (actor === 'admin') continue
-      // 原表单没有隐式 form landmark 名称，用既有标题限定语义区域。
+      await page.getByRole('button', { name: '添加已有账号', exact: true }).click()
       const memberForm = page.locator('form').filter({ has: page.getByRole('heading', { name: '添加已有账号' }) })
       await memberForm.getByLabel('用户名', { exact: true }).fill(this.accounts[actor].username)
       for (const checkbox of await memberForm.getByRole('checkbox').all()) await checkbox.uncheck()
@@ -159,6 +159,7 @@ export class Sessions {
       await expect(row(page, this.accounts[actor].username)).toBeVisible()
     }
     await row(page, this.accounts.consumer.username).getByRole('button', { name: '配置角色与状态' }).click()
+    await page.getByRole('button', { name: '受众组', exact: true }).click()
     await page.getByLabel('内容受众组', { exact: true }).fill('consultants')
     await act(page, 'PUT', /\/members\/[^/]+\/audiences$/, () => page.getByRole('button', { name: '仅保存受众组' }).click())
   }

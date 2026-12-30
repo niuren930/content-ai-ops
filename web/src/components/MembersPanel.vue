@@ -1,142 +1,189 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { roleOptions } from '../constants/memberRoles'
-import type { Member, MemberAudienceUpdate, MemberUpdate, WorkspaceRole, WorkspacePermission } from '../types/api'
+import { computed, ref, watch } from 'vue'
+import type { AdminListState, Member, MemberAudienceUpdate, MemberUpdate, WorkspaceRole } from '../types/api'
+import { roleOptions, roleLabel } from '../constants/memberRoles'
+import { matchesText } from './distribution'
+import MemberEditor from './MemberEditor.vue'
+import MemberRoles from './MemberRoles.vue'
+import RequestFeedback from './RequestFeedback.vue'
+import UiPager from './UiPager.vue'
+import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{
+  /** 当前空间完整可见名单。 */
   members: Member[]
+  /** 无管理权限时不渲染名单与表单。 */
   denied: boolean
+  /** 成员写入互斥。 */
   busy: boolean
-  /** 从工作台配置自己的角色时预先展开该成员，仍通过保存按钮确认。 */
+  /** 读取和保存结果。 */
+  state?: AdminListState
+  /** 当前账号仅用于标记本人。 */
+  userId?: string
+  /** 从工作台进入时展开自己的角色配置。 */
   initialMember?: Member | null
 }>()
 const emit = defineEmits<{
-  (event: 'addMember', username: string, roles: WorkspaceRole[]): void
-  (event: 'updateMember', userId: string, update: MemberUpdate): void
-  (event: 'updateMemberAudiences', userId: string, update: MemberAudienceUpdate): void
+  addMember: [username: string, roles: WorkspaceRole[]]
+  updateMember: [userId: string, update: MemberUpdate]
+  updateMemberAudiences: [userId: string, update: MemberAudienceUpdate]
+  refresh: []
 }>()
-
+const tab = ref<'list' | 'invite' | 'add'>('list')
 const username = ref('')
 const newRoles = ref<WorkspaceRole[]>(['CONSUMER'])
-/** 用户从列表进入编辑时，将焦点带到角色表单。 */
-const editor = ref<HTMLFormElement | null>(null)
-const editing = ref<Member | null>(null)
-const editRoles = ref<WorkspaceRole[]>([])
-const editStatus = ref<Member['status']>('ACTIVE')
-const editAudiences = ref('')
-const editDenials = ref('')
-const selectedImpacts = computed(() => roleOptions.filter((role) => editRoles.value.includes(role.value)))
-
-/** 将成员列表的协议角色转为可读标签，未识别的扩展角色保留原值。 */
-function roleLabel(role: WorkspaceRole) {
-  return role === 'OWNER' ? '空间所有者' : roleOptions.find(item => item.value === role)?.label ?? role
-}
-
-/** 将成员当前配置复制到草稿，避免直接改写服务端快照。 */
-function edit(member: Member, focus = true) {
-  editing.value = member
-  editRoles.value = [...member.roles]
-  editStatus.value = member.status
-  editAudiences.value = member.audienceGroups.join(', ')
-  editDenials.value = (member.deniedPermissions ?? []).join(', ')
-  if (focus) void nextTick(() => editor.value?.focus())
-}
-
-if (props.initialMember && !props.denied) edit(props.initialMember)
-
-watch(() => props.members, (members) => {
-  const member = members.find((item) => item.userId === editing.value?.userId)
-  if (member) edit(member, false)
+const editing = ref(props.initialMember)
+const query = ref('')
+const role = ref<WorkspaceRole | ''>('')
+const status = ref<Member['status'] | 'restricted' | 'unassigned' | ''>('')
+const page = ref(0)
+const size = 12
+const loading = computed(() => props.busy || props.state?.loading)
+const admins = computed(() => props.members.filter(member => member.status === 'ACTIVE' && member.permissions.includes('WORKSPACE_MANAGE_MEMBERS')))
+const filtered = computed(() => props.members.filter(member => {
+  if (role.value && !member.roles.includes(role.value)) return false
+  if (status.value === 'restricted' && !member.deniedPermissions?.length) return false
+  if (status.value === 'unassigned' && (!member.roles.includes('CONSUMER') || member.audienceGroups.length)) return false
+  if ((status.value === 'DISABLED' || status.value === 'ACTIVE') && member.status !== status.value) return false
+  return matchesText(query.value, member.displayName, member.username, member.userId, ...member.audienceGroups)
+}))
+const visible = computed(() => filtered.value.slice(page.value * size, (page.value + 1) * size))
+watch([role, status, query], () => { page.value = 0 })
+watch(() => props.members, members => {
+  if (editing.value) editing.value = members.find(member => member.userId === editing.value?.userId) ?? (props.state?.loading ? editing.value : undefined)
+  if (page.value * size >= filtered.value.length) page.value = 0
+})
+watch(() => props.state?.notice, value => {
+  if (!value) return
+  if (tab.value === 'add') {
+    username.value = ''
+    newRoles.value = ['CONSUMER']
+    clear()
+  }
+  tab.value = 'list'
+  editing.value = undefined
+  page.value = 0
 })
 
+/** 清除本地过滤条件，不触发服务端写入。 */
+function clear() {
+  query.value = role.value = status.value = ''
+  page.value = 0
+}
+
+/** 直接加入的账号立即生效，仅提交明确选择的角色。 */
 function add() {
-  if (username.value.trim() && newRoles.value.length) emit('addMember', username.value.trim(), [...newRoles.value])
+  if (!loading.value && username.value.trim() && newRoles.value.length) emit('addMember', username.value.trim(), [...newRoles.value])
 }
 
-function save() {
-  if (!editing.value || !editRoles.value.length) return
-  emit('updateMember', editing.value.userId, {
-    deniedPermissions: editDenials.value.split(',').map(value => value.trim()).filter(Boolean) as WorkspacePermission[],
-    roles: [...editRoles.value], status: editStatus.value, lockVersion: editing.value.lockVersion,
-  })
-}
-
-function saveAudiences() {
-  if (!editing.value) return
-  emit('updateMemberAudiences', editing.value.userId, {
-    audienceGroups: editAudiences.value.split(',').map(value => value.trim()).filter(Boolean),
-    lockVersion: editing.value.lockVersion,
-  })
+/** 显式重读时退出旧版本编辑，避免错误地把原草稿绑定到新版本。 */
+function refresh() {
+  editing.value = undefined
+  emit('refresh')
 }
 </script>
 
 <template>
-  <section class="page-section">
-    <div class="page-heading"><div><h1>成员与权限</h1><p class="muted">管理身份不自动授予内容权限。兼任业务职责时，请明确分配对应角色。</p></div></div>
-    <p v-if="props.denied" class="notice">当前角色无权管理成员。</p>
+  <section class="page-section members" :aria-busy="!!loading">
+    <div class="page-heading">
+      <div><h1>成员与权限</h1><p class="muted">管理身份不自动授予内容权限。兼任业务职责时，请分配对应角色。</p></div>
+      <button v-if="!denied && !editing && tab === 'list'" class="primary" :disabled="loading || (!!state?.error && !members.length)" @click="tab = 'add'"><UiIcon name="plus" />添加已有账号</button>
+    </div>
+    <p v-if="denied" class="notice">当前角色无权管理成员。</p>
     <template v-else>
-      <form class="panel form-stack member-form" @submit.prevent="add">
-        <h2>添加已有账号</h2>
-        <label>用户名<input v-model="username" required autocomplete="off" /></label>
-        <fieldset :disabled="props.busy">
-          <legend>分配角色</legend>
-          <div class="role-options">
-            <label v-for="role in roleOptions" :key="role.value" class="role-option">
-              <input v-model="newRoles" type="checkbox" :value="role.value" />{{ role.label }}：{{ role.impact }}
-            </label>
+      <nav v-if="!editing" class="subnav-tabs" aria-label="团队管理">
+        <button :class="{ active: tab === 'list' }" :aria-pressed="tab === 'list'" :disabled="busy" @click="tab = 'list'">成员列表</button>
+        <button v-if="$slots.default" :class="{ active: tab === 'invite' }" :aria-pressed="tab === 'invite'" :disabled="busy" @click="tab = 'invite'">邀请管理</button>
+        <button v-if="tab === 'add'" class="active" aria-pressed="true">直接添加</button>
+      </nav>
+      <slot v-if="tab === 'invite'" />
+      <template v-else>
+        <RequestFeedback :error="state?.error" :notice="tab === 'list' && !editing ? state?.notice : ''" :pending="loading" reload-label="重新读取成员" @reload="refresh" />
+        <p v-if="state?.loading" role="status">正在读取空间成员…</p>
+        <MemberEditor v-else-if="editing" :key="editing.userId + '/' + editing.lockVersion" :member="editing" :busy="busy"
+          :last-admin="admins.length === 1 && admins[0]?.userId === editing.userId" :self="userId === editing.userId"
+          @save="emit('updateMember', editing.userId, $event)" @audiences="emit('updateMemberAudiences', editing.userId, $event)" @cancel="editing = undefined" />
+        <form v-else-if="tab === 'add'" class="panel form-stack" @submit.prevent="add">
+          <div><h2>添加已有账号</h2><p class="muted">保存后立即加入空间。如需对方确认，请使用「邀请管理」。</p></div>
+          <label>用户名<input v-model="username" required :disabled="busy" autocomplete="off" maxlength="160" /></label>
+          <fieldset :disabled="busy"><legend>分配角色</legend><MemberRoles v-model="newRoles" /></fieldset>
+          <div class="inline-form">
+            <button class="primary" type="submit" :disabled="busy || !username.trim() || !newRoles.length">添加成员</button>
+            <button type="button" class="secondary" :disabled="busy" @click="tab = 'list'">取消</button>
           </div>
-        </fieldset>
-        <button class="primary" type="submit" :disabled="props.busy || !newRoles.length">添加成员</button>
-      </form>
-
-      <div class="panel table-panel" tabindex="0" role="region" aria-label="空间成员，可横向滚动">
-        <table>
-          <thead><tr><th>成员</th><th>用户名</th><th>角色</th><th>受众组</th><th>状态</th><th>操作</th></tr></thead>
-          <tbody>
-            <tr v-for="member in props.members" :key="member.userId">
-              <td>{{ member.displayName }}</td><td>{{ member.username }}</td>
-              <td>{{ member.roles.map(roleLabel).join('、') }}</td><td>{{ member.audienceGroups.join('、') || '未分配' }}</td>
-              <td>{{ member.status === 'ACTIVE' ? '有效' : '已停用' }}</td>
-              <td><button class="secondary" type="button" :disabled="props.busy" @click="edit(member)">配置角色与状态</button></td>
-            </tr>
-            <tr v-if="!props.members.length"><td colspan="6" class="empty">暂无成员</td></tr>
-          </tbody>
-        </table>
-        <p class="muted member-audience-note">受众组仅在发布清单开放且开放窗口内生效；内容使用者未分配受众组时不能领取内容。</p>
-      </div>
-
-      <form v-if="editing" ref="editor" tabindex="-1" class="panel form-stack member-form" @submit.prevent="save">
-        <h2>配置 {{ editing.displayName }}</h2>
-        <fieldset :disabled="props.busy">
-          <legend>角色组合</legend>
-          <p v-if="editing.roles.includes('OWNER')" class="muted">保留空间所有者身份，可额外选择业务角色。</p>
-          <div class="role-options">
-            <label v-for="role in roleOptions" :key="role.value" class="role-option">
-              <input v-model="editRoles" type="checkbox" :value="role.value" />{{ role.label }}
-            </label>
+        </form>
+        <div v-else-if="!state?.error || members.length" class="form-stack">
+          <div class="member-heading">
+            <h2>空间成员 · {{ filtered.length }} <small v-if="filtered.length !== members.length">共 {{ members.length }} 人</small></h2>
+            <button class="quiet" :disabled="busy" @click="refresh"><UiIcon name="refresh" />刷新名单</button>
           </div>
-        </fieldset>
-        <label>明确禁止的操作权限
-          <input v-model="editDenials" :disabled="props.busy" placeholder="例如 FILE_READ, EXPORT_DATA" />
-        </label>
-        <p class="muted">填写权限代码并以逗号分隔。拒绝优先于全部角色授权，清空后恢复角色原有权限。禁止移除最后一名有效管理员的管理能力。</p>
-        <label>成员状态<select v-model="editStatus" :disabled="props.busy"><option value="ACTIVE">有效</option><option value="DISABLED">停用</option></select></label>
-        <label>
-          内容受众组
-          <input v-model="editAudiences" :disabled="props.busy" placeholder="例如 consultants-east, university" />
-        </label>
-        <div class="notice" aria-live="polite">
-          <strong>变更影响</strong>
-          <p v-if="editStatus === 'DISABLED'">停用后，下一次空间请求将被拒绝。</p>
-          <template v-else><p v-for="role in selectedImpacts" :key="role.value">{{ role.label }}：{{ role.impact }}</p></template>
-          <p>最后一名有效管理员的管理身份不能被移除或停用。</p>
+          <div class="filters">
+            <input v-model="query" type="search" aria-label="搜索成员" placeholder="搜索姓名、用户名、成员 ID 或受众组" />
+            <select v-model="role" aria-label="筛选角色">
+              <option value="">全部角色</option><option value="OWNER">空间所有者</option>
+              <option v-for="item in roleOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
+            </select>
+            <select v-model="status" aria-label="筛选成员">
+              <option value="">全部成员</option><option value="ACTIVE">有效</option><option value="DISABLED">已停用</option>
+              <option value="restricted">有禁止权限</option><option value="unassigned">使用者未分组</option>
+            </select>
+            <button v-if="query || status || role" class="quiet" @click="clear">清空筛选</button>
+          </div>
+          <div v-if="visible.length" class="table-panel panel">
+            <table aria-label="空间成员">
+              <thead><tr><th>成员</th><th>角色与限制</th><th>受众组</th><th>状态</th><th>操作</th></tr></thead>
+              <tbody>
+                <tr v-for="member in visible" :key="member.userId">
+                  <td><div class="person"><span class="avatar">{{ member.displayName.slice(0, 1) }}</span>
+                    <div><strong>{{ member.displayName }}{{ userId === member.userId ? '（我）' : '' }}</strong><small>@{{ member.username }}</small></div></div>
+                  </td>
+                  <td>{{ member.roles.map(roleLabel).join('、') }}<small v-if="member.deniedPermissions?.length" class="restricted">禁止 {{ member.deniedPermissions.length }} 项权限</small></td>
+                  <td><span class="muted">{{ member.audienceGroups.join('、') || '未分配' }}</span></td>
+                  <td><span class="status-tag" :class="{ disabled: member.status === 'DISABLED' }">{{ member.status === 'ACTIVE' ? '有效' : '已停用' }}</span></td>
+                  <td><button class="quiet" :disabled="busy" @click="editing = member">配置角色与状态</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="panel empty-state"><strong>{{ members.length ? '未找到匹配的成员' : '暂无成员' }}</strong></div>
+          <UiPager v-if="filtered.length > size" v-model="page" :size="size" :count="visible.length" :has-more="filtered.length > (page + 1) * size" />
+          <p class="muted">内容使用者需分配受众组，才能在开放时间内领取对应清单。</p>
         </div>
-        <div class="inline-form">
-          <button class="primary" type="submit" :disabled="props.busy || !editRoles.length">保存配置</button>
-          <button class="secondary" type="button" :disabled="props.busy" @click="saveAudiences">仅保存受众组</button>
-          <button class="secondary" type="button" :disabled="props.busy" @click="editing = null">关闭</button>
-        </div>
-      </form>
+      </template>
     </template>
   </section>
 </template>
+
+<style>
+.members { overflow-wrap: anywhere; }
+.members .member-heading, .members .filters, .members .person { display: flex; align-items: center; gap: 10px; }
+.members .member-heading, .members .filters { justify-content: space-between; flex-wrap: wrap; }
+.members .filters input { flex: 3 1 250px; }
+.members .filters select { flex: 1 1 138px; }
+.members .filters .quiet { flex: none; }
+.members .form-stack { grid-template-columns: minmax(0,1fr); }
+.members .panel fieldset { padding: 0; margin: 0; border: none; }
+.members legend { padding: 0 0 10px; font-weight: 600; }
+.members table { table-layout: fixed; }
+.members th:first-child { width: 27%; }
+.members th:nth-child(2) { width: 25%; }
+.members th:nth-child(4) { width: 95px; }
+.members th:last-child { width: 135px; }
+.members td { white-space: normal; }
+.members small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.members td small { display: block; }
+.members .restricted { color: #945810; }
+.members .disabled { background: #eeeff3; color: var(--muted); }
+.members .table-panel tr:last-child td { border-bottom: none; }
+.members .avatar { flex: none; }
+.members .muted { font-size: 13px; }
+@media(max-width:1020px) {
+  .members :is(table,tbody) { display: block; }
+  .members thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .members tr { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) auto; gap: 6px; padding: 14px; border-bottom: 1px solid var(--line); }
+  .members td { border: none; padding: 0; }
+  .members td:nth-child(4) { grid-area: 1/2; justify-self: end; }
+  .members td:nth-child(2) { grid-column: 1/-1; }
+  .members td:nth-child(3)::before { content: "受众组 · "; color: var(--muted); font-size: 13px; }
+}
+</style>

@@ -84,7 +84,9 @@ test('浏览器验证双空间六角色隔离、同文去重边界、显式拒�
     await operatorA.getByRole('button', { name: '业务导出' }).click()
     await navigate(page, '成员与权限')
     await row(page, first.accounts.operator.displayName).getByRole('button', { name: '配置角色与状态', exact: true }).click()
-    await page.getByLabel('明确禁止的操作权限').fill('EXPORT_DATA')
+    await page.locator('details.denials summary').click()
+    await page.getByLabel('搜索权限').fill('导出')
+    await page.locator('input[value="EXPORT_DATA"]').check()
     await act(page, 'PUT', /\/members\/[^/]+$/, () => page.getByRole('button', { name: '保存配置', exact: true }).click())
     await act(operatorA, 'GET', rootA + '/exports/business/details', () => operatorA.getByRole('button', { name: '下载业务明细 JSON' }).click(), 403)
     await act(operatorA, 'GET', rootA + '/exports/business', () => operatorA.getByRole('button', { name: '生成导出摘要' }).click(), 403)
@@ -96,12 +98,15 @@ test('浏览器验证双空间六角色隔离、同文去重边界、显式拒�
 
     await row(page, first.accounts.operator.displayName).getByRole('button', { name: '配置角色与状态', exact: true }).click()
     await page.getByRole('combobox', { name: '成员状态', exact: true }).selectOption('DISABLED')
+    await expect(page.getByRole('button', { name: '保存配置', exact: true })).toBeDisabled()
+    await page.getByRole('checkbox', { name: /确认停用/ }).check()
     await act(page, 'PUT', /\/members\/[^/]+$/, () => page.getByRole('button', { name: '保存配置', exact: true }).click())
     await denied(operatorA, rootA + '/assets', 403, importedA.resultAssetId!)
     await navigate(page, '审计记录')
     await expect(page.getByRole('table')).toContainText('MEMBERSHIP_UPDATE')
     // 真实上传的链路可以查到同一空间的中继与扫描，内容角色没有观测权限。
     await denied(operatorB, rootB + '/operations/metrics', 403, workspaceB.id)
+    await page.getByRole('button', { name: '任务与容量' }).click()
     const metricsPath = rootA + '/operations/metrics'
     const metrics = await act<WorkspaceMetrics>(page, 'GET', metricsPath, () => page.getByRole('button', { name: '查看监控' }).click())
     expect(metrics.usedBytes).toBe(importedA.sizeBytes)

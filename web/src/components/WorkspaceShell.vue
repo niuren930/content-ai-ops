@@ -3,11 +3,10 @@ import { ref, watch } from 'vue'
 import BrandMark from './BrandMark.vue'
 import UiIcon from './UiIcon.vue'
 import RequestFeedback from './RequestFeedback.vue'
-import type { Asset, AssetFile, AuditEvent, Member, MemberAudienceUpdate, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
+import type { Asset, AssetFile, AdminListState, AuditEvent, Member, MemberAudienceUpdate, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
 import AuditPanel from './AuditPanel.vue'
-import OperationsPanel from './OperationsPanel.vue'
-import UploadPolicyPanel from './UploadPolicyPanel.vue'
+import SettingsPanel from './SettingsPanel.vue'
 import InvitationPanel from './InvitationPanel.vue'
 import MembersPanel from './MembersPanel.vue'
 import OverviewPanel from './OverviewPanel.vue'
@@ -19,7 +18,6 @@ import DistributionPanel from './DistributionPanel.vue'
 import FeedbackPanel from './FeedbackPanel.vue'
 import UploadsPanel from './UploadsPanel.vue'
 import FileLifecyclePanel from './FileLifecyclePanel.vue'
-import FileRetentionPanel from './FileRetentionPanel.vue'
 
 const props = defineProps<{
   api?: PlatformApi
@@ -41,6 +39,8 @@ const props = defineProps<{
   assetFilesHasMore: boolean
   members: Member[]
   auditEvents: AuditEvent[]
+  /** 管理页面的独立加载、分页与写入结果。 */
+  adminList?: AdminListState
   membersDenied: boolean
   auditDenied: boolean
   permissions: WorkspacePermission[]
@@ -56,6 +56,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'switchWorkspace', workspaceId: string): void
   (event: 'refreshWorkspace'): void
+  /** 仅重读当前管理列表，追加仅适用于审计。 */
+  (event: 'readAdministration', append?: boolean): void
   /** 上传登记后仅同步资产选项，保留导入对账及失败重试状态。 */
   (event: 'refreshAssets'): void
   (event: 'setPage', page: PageKey): void
@@ -183,6 +185,9 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         <span v-if="can('WORKSPACE_MANAGE_MEMBERS') || can('WORKSPACE_VIEW_AUDIT')" class="nav-heading">空间管理</span>
         <button v-if="can('WORKSPACE_MANAGE_MEMBERS')" type="button" :aria-current="props.page === 'members' ? 'page' : undefined" :class="{ current: props.page === 'members' }" @click="emit('setPage', 'members')">
           <UiIcon name="members" />成员与权限
+        </button>
+        <button v-if="can('WORKSPACE_MANAGE_MEMBERS')" type="button" :aria-current="props.page === 'settings' ? 'page' : undefined" :class="{ current: props.page === 'settings' }" @click="emit('setPage', 'settings')">
+          <UiIcon name="settings" />系统设置
         </button>
         <button v-if="can('WORKSPACE_VIEW_AUDIT')" type="button" :aria-current="props.page === 'audit' ? 'page' : undefined" :class="{ current: props.page === 'audit' }" @click="emit('setPage', 'audit')">
           <UiIcon name="audit" />审计记录
@@ -318,8 +323,11 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
         :permissions="props.permissions"
       />
-      <template v-else-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS')">
       <MembersPanel
+        v-else-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS')"
+        :state="props.adminList"
+        :user-id="props.user?.id"
+        @refresh="emit('readAdministration')"
         :key="props.selectedWorkspaceId"
         :members="props.members"
         :initial-member="configureSelf ? props.currentMembership : null"
@@ -328,20 +336,19 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         @add-member="forwardAddMember"
         @update-member="forwardUpdateMember"
         @update-member-audiences="forwardUpdateMemberAudiences"
-      />
-      <InvitationPanel v-if="props.api && !props.membersDenied" :key="`invite/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
-      <FileRetentionPanel v-if="props.api" :key="`retention/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
-      </template>
-      <template v-else-if="props.page === 'audit' && can('WORKSPACE_VIEW_AUDIT')">
-        <AuditPanel :events="props.auditEvents" :denied="props.auditDenied">
-          <OperationsPanel v-if="props.api && !props.auditDenied" :key="props.selectedWorkspaceId" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
-        </AuditPanel>
-      </template>
+      >
+        <InvitationPanel v-if="props.api && !props.membersDenied" :api="props.api" :workspace-id="props.selectedWorkspaceId" :timezone="props.selectedWorkspace?.timezone" />
+      </MembersPanel>
+      <SettingsPanel v-else-if="props.page === 'settings' && can('WORKSPACE_MANAGE_MEMBERS') && props.api && props.selectedWorkspace"
+        :key="props.selectedWorkspaceId" :api="props.api" :workspace="props.selectedWorkspace" />
+      <AuditPanel v-else-if="props.page === 'audit' && can('WORKSPACE_VIEW_AUDIT')"
+        :key="props.selectedWorkspaceId" :workspace-id="props.selectedWorkspaceId" :api="props.api"
+        :timezone="props.selectedWorkspace?.timezone ?? 'UTC'" :events="props.auditEvents" :denied="props.auditDenied" :state="props.adminList"
+        @refresh="emit('readAdministration', $event)" />
       <div v-else class="notice">
         <p role="alert">当前角色无权打开此页面，请返回概览或重新选择工作空间。</p>
         <button class="secondary" type="button" @click="emit('setPage', 'overview')">返回概览</button>
       </div>
-      <UploadPolicyPanel v-if="!props.workspaceLoading && !props.workspaceLoadFailed && props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS') && props.api" :key="'upload-policy-' + props.selectedWorkspaceId" :api="props.api" :workspace-id="props.selectedWorkspaceId" />
       <details v-if="!props.selectedAssetId && !props.workspaceLoading && !props.workspaceLoadFailed && props.page === 'assets' && can('ASSET_READ') && props.api && can('FILE_READ')" class="archive-details">
         <summary>文件归档与保留</summary>
         <FileLifecyclePanel :key="`files/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions" @changed="emit('refreshWorkspace')" />

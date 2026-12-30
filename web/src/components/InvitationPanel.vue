@@ -2,12 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import { errorMessageOf } from '../api/feedback'
-import { roleOptions } from '../constants/memberRoles'
+import { audienceError, audienceGroups, roleOptions } from '../constants/memberRoles'
+import MemberRoles from './MemberRoles.vue'
+import { distributionTime } from './distribution'
 import type { MemberInvitation, WorkspaceRole } from '../types/api'
 import RequestFeedback from './RequestFeedback.vue'
 
 /** 指定空间时管理邀请，概览中仅展示当前登录账号收到的邀请。 */
-const props = defineProps<{ api: PlatformApi; workspaceId?: string }>()
+const props = defineProps<{ api: PlatformApi; workspaceId?: string; timezone?: string }>()
 /** 接受后重新读取可访问空间和当前权限。 */
 const emit = defineEmits<{ (event: 'joined'): void }>()
 /** 受邀人的现有登录名，提交后不保留。 */
@@ -17,7 +19,10 @@ const roles = ref<WorkspaceRole[]>(['CONSUMER'])
 /** 受众组留空时不额外授予领取范围。 */
 const audiences = ref('')
 /** 预览与提交共用去重后的受众组。 */
-const groups = computed(() => [...new Set(audiences.value.split(',').map(value => value.trim()).filter(Boolean))])
+const groups = computed(() => audienceGroups(audiences.value))
+const groupError = computed(() => audienceError(groups.value))
+/** 失效操作要求核对受邀人，避免点错相邻行。 */
+const revokeId = ref('')
 /** 当前页的有效收件或空间管理记录。 */
 const invitations = ref<MemberInvitation[]>([])
 /** 从零开始的页码。 */
@@ -57,7 +62,8 @@ async function run(operation: () => Promise<void>) {
 async function read(index: number) {
   const result = await props.api.invitations(props.workspaceId, index)
   if (!live) return
-  invitations.value = result.items
+  revokeId.value = ''
+  invitations.value = result.items.filter(item => !props.workspaceId || item.workspaceId === props.workspaceId)
   page.value = result.page
   hasMore.value = result.hasMore
 }
@@ -65,7 +71,7 @@ async function read(index: number) {
 /** 以表单预览的角色和受众发出邀请，接受前无成员权限。 */
 async function issue() {
   const workspace = props.workspaceId
-  if (!workspace || !username.value.trim() || !roles.value.length) return
+  if (!workspace || groupError.value || !username.value.trim() || !roles.value.length) return
   await run(async () => {
     const sent = await props.api.invite(workspace, username.value.trim(), [...roles.value], groups.value)
     if (!live) return
@@ -107,26 +113,27 @@ onMounted(() => run(() => read(0)))
       <label>受邀用户名<input v-model.trim="username" required maxlength="160" autocomplete="off" :disabled="busy" /></label>
       <fieldset :disabled="busy">
         <legend>邀请角色</legend>
-        <div class="role-options">
-          <label v-for="role in roleOptions" :key="role.value" class="role-option">
-            <input v-model="roles" type="checkbox" :value="role.value" />{{ role.label }}：{{ role.impact }}
-          </label>
-        </div>
+        <MemberRoles v-model="roles" />
       </fieldset>
       <label>邀请受众组<input v-model="audiences" :disabled="busy" placeholder="可选，多个组用英文逗号分隔" /></label>
-      <p class="notice" aria-live="polite">加入后角色为 {{ labels(roles) || '未选择' }}，受众组为 {{ groups.join('、') || '未分配' }}。</p>
-      <button class="primary" type="submit" :disabled="busy || !roles.length || !username.trim()">发送邀请</button>
+      <p v-if="groupError" class="notice" role="alert">{{ groupError }}</p>
+      <p v-else class="muted" aria-live="polite">加入后角色为 {{ labels(roles) || '未选择' }}，受众组为 {{ groups.join('、') || '未分配' }}。</p>
+      <button class="primary" type="submit" :disabled="busy || !!groupError || !roles.length || !username.trim()">发送邀请</button>
     </form>
     <RequestFeedback :error="error" :notice="notice" />
     <p v-if="!busy && !error && !invitations.length" class="muted">暂无待处理邀请</p>
     <article v-for="item in invitations" :key="item.id">
       <strong>{{ workspaceId ? item.username : item.workspaceName }}</strong>
       <p>角色为 {{ labels(item.roles) }}，受众组为 {{ item.audienceGroups.join('、') || '未分配' }}。</p>
-      <p class="muted">{{ Date.parse(item.expiresAt) <= Date.now() ? '已过期' : '有效期至' }} {{ new Date(item.expiresAt).toLocaleString() }}</p>
+      <p class="muted">{{ Date.parse(item.expiresAt) <= Date.now() ? '已过期' : '有效期至' }} {{ timezone ? distributionTime(item.expiresAt, timezone) + ' · ' + timezone : new Date(item.expiresAt).toLocaleString() }}</p>
       <div class="inline-form">
         <template v-if="workspaceId">
           <button class="secondary" type="button" :disabled="busy" @click="change(item, 'reissue')">重发邀请</button>
-          <button class="secondary" type="button" :disabled="busy" @click="change(item, 'revoke')">撤销邀请</button>
+          <button v-if="revokeId !== item.id" class="secondary" type="button" :disabled="busy" @click="revokeId = item.id">撤销邀请</button>
+          <template v-else>
+            <button class="secondary danger-button" type="button" :disabled="busy" @click="change(item, 'revoke')">确认撤销 {{ item.username }} 的邀请</button>
+            <button class="quiet" type="button" :disabled="busy" @click="revokeId = ''">取消</button>
+          </template>
         </template>
         <button v-else class="primary" type="button" :disabled="busy" @click="change(item, 'accept')">接受邀请</button>
       </div>

@@ -1,11 +1,13 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { errorMessageOf } from '../api/feedback'
+import { collectPages } from '../api/pagination'
 import { ApiClient } from '../api/client'
 import { PlatformApi, type LoginPayload } from '../api/platform'
 import { ERROR_MESSAGES } from '../constants/messages'
 import type {
   Asset,
   AssetFile,
+  AdminListState,
   AuditEvent,
   AuthCredentials,
   AuthMode,
@@ -61,6 +63,10 @@ export function usePlatform(client = new ApiClient()) {
   const assetFilePage = ref(0)
   const assetFilesHasMore = ref(false)
   const pendingFileOperations = ref(new Set<symbol>())
+  /** 成员与审计按页进入时读取，避免管理查询拖慢其他工作区。 */
+  const adminList = ref<AdminListState>({ loading: false, more: false, error: '', notice: '' })
+  let adminSequence = 0
+  let auditPage = 0
   const members = ref<Member[]>([])
   const auditEvents = ref<AuditEvent[]>([])
   const membersDenied = ref(false)
@@ -114,8 +120,7 @@ export function usePlatform(client = new ApiClient()) {
     detailError.value = ''
     selectedAssetId.value = ''
     clearAssetFiles()
-    members.value = []
-    auditEvents.value = []
+    clearAdministration()
     membersDenied.value = false
     auditDenied.value = false
     pendingFileOperations.value.clear()
@@ -128,7 +133,7 @@ export function usePlatform(client = new ApiClient()) {
       || (nextPage === 'work-orders' && can('WORK_ORDER_READ'))
       || (nextPage === 'distribution' && (can('RELEASE_READ') || can('CLAIM_READ')))
       || (nextPage === 'feedback' && (can('FEEDBACK_READ') || can('EXPORT_DATA')))
-      || (nextPage === 'members' && can('WORKSPACE_MANAGE_MEMBERS'))
+      || ((nextPage === 'members' || nextPage === 'settings') && can('WORKSPACE_MANAGE_MEMBERS'))
       || (nextPage === 'audit' && can('WORKSPACE_VIEW_AUDIT'))
   }
 
@@ -259,16 +264,10 @@ export function usePlatform(client = new ApiClient()) {
       if (!isCurrent()) return
       currentMembership.value = membership
       const allowed = (permission: WorkspacePermission) => membership.permissions.includes(permission)
-      const [assetPage, memberPage, auditPage] = await Promise.all([
-        allowed('ASSET_READ') ? api.listAssets(workspaceId, 0, 50) : emptyPage<Asset>(),
-        allowed('WORKSPACE_MANAGE_MEMBERS') ? api.listMembers(workspaceId, 0, 50) : emptyPage<Member>(),
-        allowed('WORKSPACE_VIEW_AUDIT') ? api.listAudit(workspaceId, 0, 50) : emptyPage<AuditEvent>(),
-      ])
+      const assetPage = allowed('ASSET_READ') ? await api.listAssets(workspaceId, 0, 50) : emptyPage<Asset>()
       if (!isCurrent()) return
       assets.value = assetPage.items
       selectedAssetId.value = assets.value.find((asset) => asset.status !== 'WITHDRAWN')?.id ?? ''
-      members.value = memberPage.items
-      auditEvents.value = auditPage.items
       membersDenied.value = !allowed('WORKSPACE_MANAGE_MEMBERS')
       auditDenied.value = !allowed('WORKSPACE_VIEW_AUDIT')
       if (!canOpenPage(page.value)) page.value = 'overview'
@@ -284,52 +283,100 @@ export function usePlatform(client = new ApiClient()) {
     }
   }
 
-  async function addMember(username: string, roles: WorkspaceRole[]) {
-    const workspaceId = selectedWorkspaceId.value
-    const requestId = workspaceRequestSequence
-    if (!workspaceId || !can('WORKSPACE_MANAGE_MEMBERS')) return
-    memberBusy.value = true
-    errorMessage.value = ''
+  /** 离开管理页或切换身份后，先清空含有成员身份和追踪标识的结果。 */
+  function clearAdministration() {
+    adminSequence++
+    auditPage = 0
+    members.value = []
+    auditEvents.value = []
+    memberBusy.value = false
+    adminList.value = { loading: false, more: false, error: '', notice: '' }
+  }
+
+  /** 成员汇总所有可见页便于按角色检索，审计按需向前翻页，避免一次读取全部历史。 */
+  async function readAdministration(append = false) {
+    const workspace = selectedWorkspaceId.value
+    const target = page.value
+    if (!workspace || workspaceLoading.value || !canOpenPage(target) || memberBusy.value || adminList.value.loading
+      || (target !== 'members' && target !== 'audit')) return
+    if (append && (target !== 'audit' || !adminList.value.more)) return
+    const sequence = ++adminSequence
+    const current = () => sequence === adminSequence && workspace === selectedWorkspaceId.value && target === page.value && canOpenPage(target)
+    adminList.value = { loading: true, more: append, error: '', notice: '' }
+    if (!append) {
+      members.value = []
+      auditEvents.value = []
+    }
     try {
-      await api.addMember(workspaceId, username.trim(), roles)
-      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) await loadWorkspace()
+      if (target === 'members') {
+        // 同一账号可加入多个空间，先按空间与账号组成唯一键，避免跨空间记录覆盖当前成员。
+        const rows = await collectPages((index, size) => api.listMembers(workspace, index, size),
+          row => row.workspaceId + '/' + row.userId, current)
+        if (current()) members.value = rows.filter(row => row.workspaceId === workspace)
+      } else {
+        const index = append ? auditPage + 1 : 0
+        const result = await api.listAudit(workspace, index, 50)
+        if (!current()) return
+        const events = new Map(auditEvents.value.map(row => [row.id, row]))
+        for (const row of result.items) if (row.workspaceId === workspace) events.set(row.id, row)
+        auditPage = index
+        auditEvents.value = [...events.values()]
+        adminList.value.more = result.hasMore
+      }
     } catch (error) {
-      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error)
+      if (current()) {
+        auditEvents.value = []
+        adminList.value.more = false
+        adminList.value.error = errorMessageOf(error)
+      }
     } finally {
-      memberBusy.value = false
+      if (current()) adminList.value.loading = false
     }
   }
 
-  async function updateMember(userId: string, update: MemberUpdate) {
-    const workspaceId = selectedWorkspaceId.value
-    const requestId = workspaceRequestSequence
-    if (!workspaceId || !can('WORKSPACE_MANAGE_MEMBERS')) return
+  watch([page, workspaceLoading], ([target, loading]) => {
+    clearAdministration()
+    if (!loading && (target === 'members' || target === 'audit')) void readAdministration()
+  })
+
+  /** 沿用服务端确认的成员快照。本人权限变化必须重读空间，即便已离开成员页。 */
+  async function writeMember(send: (workspace: string) => Promise<Member>, notice: string) {
+    const workspace = selectedWorkspaceId.value
+    const sequence = adminSequence
+    const request = workspaceRequestSequence
+    if (!workspace || page.value !== 'members' || !can('WORKSPACE_MANAGE_MEMBERS') || memberBusy.value || adminList.value.loading) return
     memberBusy.value = true
-    errorMessage.value = ''
+    adminList.value.error = adminList.value.notice = ''
     try {
-      await api.updateMember(workspaceId, userId, update)
-      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) await loadWorkspace()
+      const result = await send(workspace)
+      if (workspace !== selectedWorkspaceId.value || request !== workspaceRequestSequence || result.workspaceId !== workspace) return
+      if (result.userId === currentMembership.value?.userId) {
+        await loadWorkspace()
+        return
+      }
+      if (sequence !== adminSequence) return
+      members.value = [result, ...members.value.filter(row => row.userId !== result.userId)]
+      adminList.value.notice = notice
     } catch (error) {
-      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error)
+      if (sequence === adminSequence) adminList.value.error = errorMessageOf(error)
     } finally {
-      memberBusy.value = false
+      if (sequence === adminSequence) memberBusy.value = false
     }
   }
 
-  async function updateMemberAudiences(userId: string, update: MemberAudienceUpdate) {
-    const workspaceId = selectedWorkspaceId.value
-    const requestId = workspaceRequestSequence
-    if (!workspaceId || !can('WORKSPACE_MANAGE_MEMBERS')) return
-    memberBusy.value = true
-    errorMessage.value = ''
-    try {
-      await api.updateMemberAudiences(workspaceId, userId, update.audienceGroups, update.lockVersion)
-      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) await loadWorkspace()
-    } catch (error) {
-      if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error)
-    } finally {
-      memberBusy.value = false
-    }
+  /** 直接加入现有用户，邀请流程另行确认。 */
+  function addMember(username: string, roles: WorkspaceRole[]) {
+    return writeMember(workspace => api.addMember(workspace, username.trim(), roles), '成员已添加')
+  }
+
+  /** 角色与明确禁止的权限在同一版本上更新。 */
+  function updateMember(userId: string, update: MemberUpdate) {
+    return writeMember(workspace => api.updateMember(workspace, userId, update), '成员配置已保存')
+  }
+
+  /** 受众组独立提交，不携带角色草稿。 */
+  function updateMemberAudiences(userId: string, update: MemberAudienceUpdate) {
+    return writeMember(workspace => api.updateMemberAudiences(workspace, userId, update.audienceGroups, update.lockVersion), '受众组已保存')
   }
 
   /** 创建工作空间后切换到新空间并刷新数据。 */
@@ -661,6 +708,8 @@ export function usePlatform(client = new ApiClient()) {
     assetFilesHasMore,
     members,
     auditEvents,
+    adminList,
+    readAdministration,
     membersDenied,
     auditDenied,
     permissions,

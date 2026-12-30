@@ -15,6 +15,8 @@ test('浏览器验证键盘导航、离线输入保留、策略冲突恢复和�
     await expect(page.getByRole('main')).toBeFocused()
     await navigate(page, '成员与权限')
     await expect(page.getByRole('main')).toBeFocused()
+    await navigate(page, '系统设置')
+    await page.getByRole('button', { name: '保留与清理' }).click()
     const original = page.locator('form').filter({ has: page.getByRole('heading', { name: '文件保留策略', exact: true }) })
     await expect(original.getByLabel('最少保留天数')).toHaveValue('30')
 
@@ -24,7 +26,8 @@ test('浏览器验证键盘导航、离线输入保留、策略冲突恢复和�
       const concurrent = await context.newPage()
       sessions.observe(concurrent)
       await login(concurrent, sessions.accounts.admin)
-      await navigate(concurrent, '成员与权限')
+      await navigate(concurrent, '系统设置')
+      await concurrent.getByRole('button', { name: '保留与清理' }).click()
       const stale = concurrent.locator('form').filter({ has: concurrent.getByRole('heading', { name: '文件保留策略', exact: true }) })
       await expect(stale.getByLabel('最少保留天数')).toHaveValue('30')
       await original.getByLabel('最少保留天数').fill('60')
@@ -42,6 +45,8 @@ test('浏览器验证键盘导航、离线输入保留、策略冲突恢复和�
     }
 
     await test.step('管理员邀请并重发，已有账号通过概览确认加入', async () => {
+      await navigate(page, '成员与权限')
+      await page.getByRole('button', { name: '邀请管理' }).click()
       await page.getByLabel('受邀用户名').fill(sessions.accounts.consumer.username)
       await page.getByLabel('邀请受众组').fill('consultants')
       await act(page, 'POST', `/api/v1/workspaces/${first.id}/invitations`, () => page.getByRole('button', { name: '发送邀请' }).click(), 201)
