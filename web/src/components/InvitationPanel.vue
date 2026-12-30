@@ -97,7 +97,7 @@ onMounted(() => run(() => read(0)))
 </script>
 
 <template>
-  <section class="page-section panel invitations" :aria-busy="busy">
+  <section class="page-section panel invitations" :class="{ inbox: !workspaceId && !invitations.length && !error && !notice }" :aria-busy="busy">
     <div class="plan-summary__heading">
       <h2>{{ workspaceId ? '邀请成员' : '收到的工作空间邀请' }}</h2>
       <button class="secondary" type="button" :disabled="busy" @click="run(() => read(page))">刷新邀请</button>
@@ -142,4 +142,9 @@ onMounted(() => run(() => read(0)))
 .invitations { margin-top: 20px; overflow-wrap: anywhere; }
 .invitations article { margin: 14px 0; padding-top: 14px; border-top: 1px solid #dfe4e8; }
 .invitations p { margin: 8px 0; }
+.invitations.inbox { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; border: 0; padding: 10px 0; }
+.inbox .plan-summary__heading { display: contents; }
+.inbox h2 { font-size: 14px; font-weight: 550; }
+.inbox p { font-size: 13px; }
+.inbox .secondary { order: 1; margin-left: auto; color: var(--accent); border: none; }
 </style>

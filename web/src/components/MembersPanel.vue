@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { roleOptions } from '../constants/memberRoles'
 import type { Member, MemberAudienceUpdate, MemberUpdate, WorkspaceRole, WorkspacePermission } from '../types/api'
 
-const props = defineProps<{ members: Member[]; denied: boolean; busy: boolean }>()
+const props = defineProps<{
+  members: Member[]
+  denied: boolean
+  busy: boolean
+  /** 从工作台配置自己的角色时预先展开该成员，仍通过保存按钮确认。 */
+  initialMember?: Member | null
+}>()
 const emit = defineEmits<{
   (event: 'addMember', username: string, roles: WorkspaceRole[]): void
   (event: 'updateMember', userId: string, update: MemberUpdate): void
@@ -12,6 +18,8 @@ const emit = defineEmits<{
 
 const username = ref('')
 const newRoles = ref<WorkspaceRole[]>(['CONSUMER'])
+/** 用户从列表进入编辑时，将焦点带到角色表单。 */
+const editor = ref<HTMLFormElement | null>(null)
 const editing = ref<Member | null>(null)
 const editRoles = ref<WorkspaceRole[]>([])
 const editStatus = ref<Member['status']>('ACTIVE')
@@ -19,17 +27,26 @@ const editAudiences = ref('')
 const editDenials = ref('')
 const selectedImpacts = computed(() => roleOptions.filter((role) => editRoles.value.includes(role.value)))
 
-function edit(member: Member) {
+/** 将成员列表的协议角色转为可读标签，未识别的扩展角色保留原值。 */
+function roleLabel(role: WorkspaceRole) {
+  return role === 'OWNER' ? '空间所有者' : roleOptions.find(item => item.value === role)?.label ?? role
+}
+
+/** 将成员当前配置复制到草稿，避免直接改写服务端快照。 */
+function edit(member: Member, focus = true) {
   editing.value = member
   editRoles.value = [...member.roles]
   editStatus.value = member.status
   editAudiences.value = member.audienceGroups.join(', ')
   editDenials.value = (member.deniedPermissions ?? []).join(', ')
+  if (focus) void nextTick(() => editor.value?.focus())
 }
+
+if (props.initialMember && !props.denied) edit(props.initialMember)
 
 watch(() => props.members, (members) => {
   const member = members.find((item) => item.userId === editing.value?.userId)
-  if (member) edit(member)
+  if (member) edit(member, false)
 })
 
 function add() {
@@ -78,7 +95,7 @@ function saveAudiences() {
           <tbody>
             <tr v-for="member in props.members" :key="member.userId">
               <td>{{ member.displayName }}</td><td>{{ member.username }}</td>
-              <td>{{ member.roles.join('、') }}</td><td>{{ member.audienceGroups.join('、') || '未分配' }}</td>
+              <td>{{ member.roles.map(roleLabel).join('、') }}</td><td>{{ member.audienceGroups.join('、') || '未分配' }}</td>
               <td>{{ member.status === 'ACTIVE' ? '有效' : '已停用' }}</td>
               <td><button class="secondary" type="button" :disabled="props.busy" @click="edit(member)">配置角色与状态</button></td>
             </tr>
@@ -88,7 +105,7 @@ function saveAudiences() {
         <p class="muted member-audience-note">受众组仅在发布清单开放且开放窗口内生效；内容使用者未分配受众组时不能领取内容。</p>
       </div>
 
-      <form v-if="editing" class="panel form-stack member-form" @submit.prevent="save">
+      <form v-if="editing" ref="editor" tabindex="-1" class="panel form-stack member-form" @submit.prevent="save">
         <h2>配置 {{ editing.displayName }}</h2>
         <fieldset :disabled="props.busy">
           <legend>角色组合</legend>

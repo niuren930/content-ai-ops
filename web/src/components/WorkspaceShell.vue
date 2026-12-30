@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import BrandMark from './BrandMark.vue'
+import UiIcon from './UiIcon.vue'
 import RequestFeedback from './RequestFeedback.vue'
 import type { Asset, AssetFile, AuditEvent, Member, MemberAudienceUpdate, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
@@ -87,15 +89,43 @@ function forwardUpdateMemberAudiences(userId: string, update: MemberAudienceUpda
   emit('updateMemberAudiences', userId, update)
 }
 
+/** 仅展示当前空间实际授权的功能。 */
 function can(permission: WorkspacePermission) {
   return props.permissions.includes(permission)
 }
 
 /** 页面切换后让键盘和读屏用户直接进入正文；跳过导航链接复用同一焦点。 */
 const content = ref<HTMLElement | null>(null)
+/** 通过工作台快捷入口切页时，让窄屏横向导航中的当前项保持可见。 */
+const navigation = ref<HTMLElement | null>(null)
 watch([() => props.page, () => props.selectedWorkspaceId], () => {
+  const nav = navigation.value
+  if (nav && nav.scrollWidth > nav.clientWidth) {
+    nav.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
   content.value?.focus()
 }, { flush: 'post' })
+
+/** 从工作台定位具体制作单，离开页面或切换空间即清除。 */
+const initialOrderId = ref('')
+/** 仅在成员管理员主动选择配置时打开自己的角色表单。 */
+const configureSelf = ref(false)
+watch([() => props.page, () => props.selectedWorkspaceId], ([page, workspace], [, previous]) => {
+  if (workspace !== previous || page !== 'work-orders') initialOrderId.value = ''
+  if (workspace !== previous || page !== 'members') configureSelf.value = false
+})
+
+/** 仍由制作看板重新查询并校验所选记录。 */
+function showOrder(id: string) {
+  initialOrderId.value = id
+  emit('setPage', 'work-orders')
+}
+
+/** 复用成员编辑，不自动勾选或写入任何业务角色。 */
+function showOwnRoles() {
+  configureSelf.value = true
+  emit('setPage', 'members')
+}
 
 const workOrderPrefill = ref<WorkOrderPrefill | null>(null)
 
@@ -120,56 +150,59 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
   <div class="app-shell">
     <a class="skip-link" href="#workspace-content" @click.prevent="content?.focus()">跳到主要内容</a>
     <aside class="sidebar">
-      <div class="brand"><span class="brand-mark small">CA</span><strong>Content AI Ops</strong></div>
-      <label class="workspace-picker">
+      <div class="brand"><BrandMark />Content AI Ops</div>
+      <label v-if="props.workspaces.length || props.selectedWorkspaceId" class="workspace-picker">
         <span>当前工作空间</span>
         <select :value="props.selectedWorkspaceId" @change="onWorkspaceChange">
           <option value="" disabled>请选择工作空间</option>
           <option v-for="item in props.workspaces" :key="item.id" :value="item.id">{{ item.name }}</option>
         </select>
       </label>
-      <nav aria-label="工作空间功能">
+      <nav ref="navigation" aria-label="工作空间功能">
         <button type="button" :aria-current="props.page === 'overview' ? 'page' : undefined" :class="{ current: props.page === 'overview' }" @click="emit('setPage', 'overview')">
-          概览
+          <UiIcon name="overview" />概览
         </button>
+        <span v-if="can('ASSET_READ') || can('FILE_WRITE') || can('PLAN_READ') || can('WORK_ORDER_READ')" class="nav-heading">内容协作</span>
         <button v-if="can('ASSET_READ')" type="button" :aria-current="props.page === 'assets' ? 'page' : undefined" :class="{ current: props.page === 'assets' }" @click="emit('setPage', 'assets')">
-          内容资产
+          <UiIcon name="assets" />内容资产
         </button>
         <button v-if="can('FILE_WRITE')" type="button" :aria-current="props.page === 'uploads' ? 'page' : undefined" :class="{ current: props.page === 'uploads' }" @click="emit('setPage', 'uploads')">
-          上传与导入
+          <UiIcon name="uploads" />上传与导入
         </button>
         <button v-if="can('PLAN_READ')" type="button" :aria-current="props.page === 'planning' ? 'page' : undefined" :class="{ current: props.page === 'planning' }" @click="emit('setPage', 'planning')">
-          计划与缺口
+          <UiIcon name="planning" />计划与缺口
         </button>
         <button v-if="can('WORK_ORDER_READ')" type="button" :aria-current="props.page === 'work-orders' ? 'page' : undefined" :class="{ current: props.page === 'work-orders' }" @click="emit('setPage', 'work-orders')">
-          制作与审核
+          <UiIcon name="work-orders" />制作与审核
         </button>
+        <span v-if="can('RELEASE_READ') || can('CLAIM_READ') || can('FEEDBACK_READ') || can('EXPORT_DATA')" class="nav-heading">分发与反馈</span>
         <button v-if="can('RELEASE_READ') || can('CLAIM_READ')" type="button" :aria-current="props.page === 'distribution' ? 'page' : undefined" :class="{ current: props.page === 'distribution' }" @click="emit('setPage', 'distribution')">
-          发布与领取
+          <UiIcon name="distribution" />发布与领取
         </button>
         <button v-if="can('FEEDBACK_READ') || can('EXPORT_DATA')" type="button" :aria-current="props.page === 'feedback' ? 'page' : undefined" :class="{ current: props.page === 'feedback' }" @click="emit('setPage', 'feedback')">
-          反馈与导出
+          <UiIcon name="feedback" />反馈与导出
         </button>
+        <span v-if="can('WORKSPACE_MANAGE_MEMBERS') || can('WORKSPACE_VIEW_AUDIT')" class="nav-heading">空间管理</span>
         <button v-if="can('WORKSPACE_MANAGE_MEMBERS')" type="button" :aria-current="props.page === 'members' ? 'page' : undefined" :class="{ current: props.page === 'members' }" @click="emit('setPage', 'members')">
-          成员与权限
+          <UiIcon name="members" />成员与权限
         </button>
         <button v-if="can('WORKSPACE_VIEW_AUDIT')" type="button" :aria-current="props.page === 'audit' ? 'page' : undefined" :class="{ current: props.page === 'audit' }" @click="emit('setPage', 'audit')">
-          审计记录
+          <UiIcon name="audit" />审计记录
         </button>
       </nav>
       <div class="sidebar-footer">
-        <span>{{ props.user?.displayName }}</span>
-        <button type="button" @click="emit('logout')">退出登录</button>
+        <span class="avatar" :title="props.user?.username" aria-hidden="true">{{ props.user?.displayName.slice(0, 1) }}</span>
+        <span class="account-name">{{ props.user?.displayName }}<small v-if="props.user?.username !== props.user?.displayName">{{ props.user?.username }}</small></span>
+        <button type="button" aria-label="退出登录" title="退出登录" @click="emit('logout')"><UiIcon name="logout" /></button>
       </div>
     </aside>
 
     <main id="workspace-content" ref="content" class="content" tabindex="-1" :aria-busy="props.workspaceLoading">
       <header class="topbar">
         <div>
-          <span class="muted">工作空间</span>
-          <h2>{{ props.selectedWorkspace?.name || '尚未创建工作空间' }}</h2>
+          <h2>{{ props.selectedWorkspace?.name || '开始使用' }}</h2>
         </div>
-        <div class="inline-form"><button v-if="props.selectedWorkspaceId || props.workspaceLoadFailed" class="secondary" type="button" :disabled="props.workspaceLoading" @click="emit('refreshWorkspace')">刷新工作空间</button><span class="user-pill">{{ props.user?.username }}</span></div>
+        <button v-if="props.selectedWorkspaceId || props.workspaceLoadFailed" class="quiet" type="button" :disabled="props.workspaceLoading" aria-label="刷新工作空间" title="刷新工作空间" @click="emit('refreshWorkspace')"><UiIcon name="refresh" />刷新</button>
       </header>
       <RequestFeedback :error="props.errorMessage" :pending="props.workspaceLoading || props.busy" reload-label="重新读取工作空间" @reload="emit('refreshWorkspace')" />
 
@@ -179,14 +212,21 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         <p>请重新读取工作空间，或使用左侧选择器切换空间。</p>
       </div>
       <template v-else-if="props.page === 'overview'">
-      <OverviewPanel
-        :asset-count="can('ASSET_READ') ? props.assets.length : null"
-        :member-count="can('WORKSPACE_MANAGE_MEMBERS') ? props.members.length : null"
-        :audit-count="can('WORKSPACE_VIEW_AUDIT') ? props.auditEvents.length : null"
-        :busy="props.busy"
-        @create-workspace="emit('createWorkspace', $event)"
-      />
-      <InvitationPanel v-if="props.api" :key="props.user?.id" :api="props.api" @joined="emit('refreshWorkspace')" />
+        <OverviewPanel
+          :key="props.selectedWorkspaceId"
+          :api="props.api"
+          :workspace-id="props.selectedWorkspaceId"
+          :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
+          :permissions="props.permissions"
+          :assets="props.assets"
+          :busy="props.busy"
+          @create-workspace="emit('createWorkspace', $event)"
+          @set-page="emit('setPage', $event)"
+          @open-asset="openAsset"
+          @show-order="showOrder"
+          @configure-self="showOwnRoles"
+        />
+        <InvitationPanel v-if="props.api" :key="props.user?.id" :api="props.api" @joined="emit('refreshWorkspace')" />
       </template>
       <template v-else-if="props.page === 'assets' && can('ASSET_READ')">
       <AssetsPanel
@@ -206,7 +246,6 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         @load-more-asset-files="emit('loadMoreAssetFiles')"
         @download-asset-file="emit('downloadAssetFile', $event)"
       />
-      <FileLifecyclePanel v-if="props.api && can('FILE_READ')" :key="`files/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions" @changed="emit('refreshWorkspace')" />
       </template>
       <UploadsPanel
         v-else-if="props.page === 'uploads' && can('FILE_WRITE') && props.api"
@@ -236,6 +275,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
         :user-id="props.user?.id ?? ''"
         :permissions="props.permissions"
+        :initial-order-id="initialOrderId"
         :prefill="workOrderPrefill"
         @prefill-consumed="workOrderPrefill = null"
       />
@@ -259,6 +299,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
       <MembersPanel
         :key="props.selectedWorkspaceId"
         :members="props.members"
+        :initial-member="configureSelf ? props.currentMembership : null"
         :denied="props.membersDenied"
         :busy="props.memberBusy"
         @add-member="forwardAddMember"
@@ -291,6 +332,10 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :operator="props.currentMembership?.roles.includes('OPERATOR') ?? false"
         @changed="emit('versionChanged')"
       />
+      <details v-if="!props.workspaceLoading && !props.workspaceLoadFailed && props.page === 'assets' && can('ASSET_READ') && props.api && can('FILE_READ')" class="archive-details">
+        <summary>文件归档与保留</summary>
+        <FileLifecyclePanel :key="`files/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions" @changed="emit('refreshWorkspace')" />
+      </details>
     </main>
   </div>
 </template>

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 328" fill="none">
+  <!-- 三张错开的印刷稿，从网格到完整封面，表示同一份内容的不同版本。 -->
+  <defs>
+    <pattern id="grid" width="15" height="15" patternUnits="userSpaceOnUse">
+      <path d="M15 0H0V15" stroke="#b5b9e3" stroke-width=".85"/>
+    </pattern>
+    <pattern id="hatch" width="5" height="5" patternTransform="rotate(36)" patternUnits="userSpaceOnUse">
+      <path d="M1 0v5" stroke="#ffefd7" stroke-width="1.6"/>
+    </pattern>
+    <filter id="shade" x="-40%" y="-30%" width="180%" height="180%">
+      <feDropShadow dx="1" dy="10" stdDeviation="9" flood-color="#222546" flood-opacity=".15"/>
+    </filter>
+    <clipPath id="cover"><rect width="184" height="239" rx="4"/></clipPath>
+  </defs>
+  <g transform="translate(322 39) rotate(15 87 113)" filter="url(#shade)">
+    <rect width="174" height="226" rx="4" fill="#f4b48a"/>
+    <path d="M79 226A95 95 0 0 1 174 131V226" fill="#ea7853"/>
+    <path d="M28 226A146 146 0 0 1 174 80V226" fill="url(#hatch)"/>
+    <path d="M89 19h67m-48 6h48" stroke="#893b2a" stroke-width="2"/>
+  </g>
+  <g transform="translate(47 49) rotate(-13 87 113)" filter="url(#shade)">
+    <rect width="174" height="226" rx="4" fill="#fffefa"/>
+    <path fill="url(#grid)" d="M10 10h154v206H10z"/>
+    <g stroke="#777dbd"><circle cx="86" cy="116" r="61"/><path d="M10 116h154M86 10v206M21 181 151 51"/></g>
+    <path d="M22 23h36m-36 6h21" stroke="#3e4271" stroke-width="3"/>
+  </g>
+  <g transform="translate(175 28) rotate(-3 92 120)" filter="url(#shade)">
+    <g clip-path="url(#cover)">
+      <path fill="#dedfff" d="M0 0h184v239H0z"/>
+      <circle cx="130" cy="96" r="27" fill="#ff9163"/>
+      <path d="M0 144Q46 73 109 125T184 97V239H0" fill="#9895fd"/>
+      <path d="M0 131Q27 87 86 137T184 119V239H0" fill="#5452ea"/>
+      <path d="M0 166Q93 116 184 157V239H0" fill="#262881"/>
+      <path d="M0 192Q46 175 96 181T184 170V239H0" fill="#161839"/>
+      <path d="M96 142c55 6-31 13-5 22s94 8 69 27-66 30-65 48H42c18-29 96-36 103-52s-64-13-63-27 54-12 14-18" fill="#fdf1d8"/>
+      <path d="M9 0v239" stroke="#00002f" stroke-width="2" opacity=".12"/>
+      <path d="M24 22h64v6H24zm0 11h43v6H24zm0 13h55v1.5H24zm0 5h36v1.5H24z" fill="#202154"/>
+      <path d="M148 21h16v16h-16z" stroke="#202154"/><path d="M156 24v10m-5-5h10" stroke="#202154"/>
+      <path d="M20 213h21m-21 5h14" stroke="#fff" stroke-width="2"/>
+    </g>
+  </g>
+</svg>

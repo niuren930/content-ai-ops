@@ -87,3 +87,23 @@ describe('资产创建失败恢复', () => {
     wrapper.unmount()
   })
 })
+
+describe('资产筛选和状态', () => {
+  it('组合筛选不改变上传目标，撤回与待发布分别标识', async () => {
+    const wrapper = mount(AssetsPanel, { props: {
+      assets: [asset, { ...asset, id: 'retired', title: '旧版 PDF', status: 'WITHDRAWN' }],
+      selectedAssetId: asset.id, assetFiles: [file], assetFilesHasMore: false, busy: false, fileBusy: false,
+    } })
+    expect(wrapper.get('.asset-list .pending').text()).toBe('待版本发布')
+    expect(wrapper.get('.asset-list .danger').text()).toBe('资产已撤回')
+    expect(wrapper.get('.file-table').text()).toContain('扫描通过')
+    expect(wrapper.get('.file-table').text()).toContain('未开始')
+    await wrapper.get('input[type="search"]').setValue('pdf')
+    await wrapper.get('select').setValue('待版本发布')
+    expect(wrapper.get('.asset-list').text()).toContain('没有匹配的资产')
+    expect(wrapper.get('.file-panel').text()).toContain('课程资产')
+    expect(wrapper.emitted('selectAsset')).toBeUndefined()
+    await wrapper.get('.asset-list .quiet').trigger('click')
+    expect(wrapper.findAll('.asset-list tbody tr')).toHaveLength(2)
+  })
+})

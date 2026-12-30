@@ -220,3 +220,22 @@ describe('WorkOrdersPanel', () => {
     expect(wrapper.get('.work-order-summary h2').text()).toBe('制作单 B')
   })
 })
+
+describe('工作台进入制作看板', () => {
+  it('打开指定的可见任务，保留同状态任务并收起空列', async () => {
+    const getWorkOrder = vi.fn().mockResolvedValue(detail)
+    const api = {
+      listWorkOrders: vi.fn().mockResolvedValue({ items: [{ ...order, id: 'other' }, order] }),
+      getWorkOrder,
+    } as unknown as PlatformApi
+    const wrapper = mount(WorkOrdersPanel, { props: {
+      api, workspaceId, timezone: 'Asia/Shanghai', userId: 'reviewer',
+      permissions: ['WORK_ORDER_READ'], initialOrderId: order.id,
+    } })
+    await flushPromises()
+    expect(getWorkOrder).toHaveBeenCalledWith(workspaceId, order.id)
+    expect(wrapper.findAll('.board-column')).toHaveLength(1)
+    expect(wrapper.findAll('.board-card')).toHaveLength(2)
+    expect(wrapper.get('.work-order-summary').text()).toContain(order.title)
+  })
+})

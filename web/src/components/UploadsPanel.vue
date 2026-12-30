@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { saveBlob } from '../api/download'
+import UiIcon from './UiIcon.vue'
 import RequestFeedback from './RequestFeedback.vue'
 import { errorMessageOf as messageOf } from '../api/feedback'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -807,42 +808,19 @@ onMounted(() => { void reloadState() })
     <div class="page-heading">
       <div>
         <h1>上传与导入</h1>
-        <p class="muted">文件先独立上传并执行服务端预检，再确认新建资产、关联资产或跳过；CSV 批量导入先生成逐行预览再确认；上传成功不代表已审核或可发布。</p>
+        <p class="muted">上传后先预检，再确认新建或关联资产。发布前仍需单独审核。</p>
       </div>
-      <div class="inline-form">
-        <select v-model="statusFilter" aria-label="按状态筛选上传任务" @change="applyFilters">
-          <option v-for="option in statusFilterOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-        </select>
-        <select v-model="batchFilter" aria-label="按批次筛选上传任务" @change="applyFilters">
-          <option value="">全部批次</option>
-          <option v-for="batch in batches" :key="batch.id" :value="batch.id">
-            批次 {{ batch.id.slice(0, 8) }}
-          </option>
-        </select>
-        <input v-model="uploaderFilter" placeholder="上传人用户 ID" aria-label="按上传人筛选任务" />
-        <input v-model="extensionFilter" placeholder="扩展名 如 pdf" aria-label="按文件类型筛选上传任务" />
-        <input v-model="failureCodeFilter" placeholder="失败代码 如 EMPTY_FILE" aria-label="按失败原因筛选上传任务" />
-        <label>
-          开始时间
-          <input v-model="createdFromFilter" type="datetime-local" aria-label="按创建时间开始筛选" />
-        </label>
-        <label>
-          结束时间
-          <input v-model="createdToFilter" type="datetime-local" aria-label="按创建时间结束筛选" />
-        </label>
-        <button class="secondary" type="button" :disabled="loading" @click="applyFilters">应用筛选</button>
-        <button class="secondary" type="button" :disabled="loading" @click="loadJobs">刷新队列</button>
-        <button class="secondary" type="button" :disabled="loading" @click="loadBatches">刷新批次</button>
-      </div>
+      <a v-if="canWrite" class="quiet" href="#csv-import">批量导入 CSV <UiIcon name="arrow" /></a>
     </div>
 
     <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="reloadState()" />
 
-    <div v-if="canWrite" class="panel">
-      <h2>选择文件</h2>
-      <p v-if="uploadPolicy" class="muted">允许类型 {{ uploadPolicy.allowedExtensions.join('、') }}；单文件上限 {{ formatBytes(uploadPolicy.maxFileSizeBytes) }}；空间配额 {{ formatBytes(uploadPolicy.workspaceQuotaBytes) }}。</p>
-      <p v-else class="notice">上传限制尚未加载。<button class="secondary" type="button" :disabled="busy || loading" @click="loadUploadPolicy()">重新读取上传限制</button></p>
-      <div class="upload-drop" @dragover.prevent @drop.prevent="onDrop">
+    <div v-if="canWrite" class="upload-start">
+      <label class="upload-drop" @dragover.prevent @drop.prevent="onDrop">
+        <UiIcon name="uploads" />
+        <strong>拖放文件到这里，或<span>选择文件</span></strong>
+        <small v-if="uploadPolicy">支持多选 · 单文件不超过 {{ formatBytes(uploadPolicy.maxFileSizeBytes) }} · 空间配额 {{ formatBytes(uploadPolicy.workspaceQuotaBytes) }}</small>
+        <small v-if="uploadPolicy">{{ uploadPolicy.allowedExtensions.join(' · ') }}</small>
         <input
           ref="fileInput"
           class="file-picker"
@@ -852,8 +830,8 @@ onMounted(() => { void reloadState() })
           aria-label="选择待上传文件"
           @change="onFileChange"
         />
-        <span class="muted">可多选或拖拽文件到此处；支持常见文档、表格、演示、文本、图片和音视频。</span>
-      </div>
+      </label>
+      <p v-if="!uploadPolicy" class="notice">上传限制尚未加载。<button class="secondary" type="button" :disabled="busy || loading" @click="loadUploadPolicy()">重新读取上传限制</button></p>
       <p v-if="selectedFiles.length" class="muted">
         已选择 {{ selectedFiles.length }} 个文件：{{ selectedFiles.map((file) => file.name).join('、') }}
       </p>
@@ -881,7 +859,37 @@ onMounted(() => { void reloadState() })
       </table>
     </div>
     <div class="panel table-panel" tabindex="0" role="region" aria-label="上传与导入明细，可横向滚动">
-      <h2>上传队列</h2>
+      <div class="queue-heading">
+        <h2>上传队列</h2>
+        <button class="quiet" type="button" :disabled="loading" @click="loadJobs"><UiIcon name="refresh" />刷新队列</button>
+      </div>
+      <details class="queue-filters">
+        <summary><UiIcon name="filter" />筛选任务{{ statusFilter || batchFilter || uploaderFilter || extensionFilter || failureCodeFilter || createdFromFilter || createdToFilter ? '（已设置条件）' : '' }}</summary>
+        <div class="inline-form">
+          <select v-model="statusFilter" aria-label="按状态筛选上传任务" @change="applyFilters">
+            <option v-for="option in statusFilterOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+          <select v-model="batchFilter" aria-label="按批次筛选上传任务" @change="applyFilters">
+            <option value="">全部批次</option>
+            <option v-for="batch in batches" :key="batch.id" :value="batch.id">
+              批次 {{ batch.id.slice(0, 8) }}
+            </option>
+          </select>
+          <input v-model="uploaderFilter" placeholder="上传人用户 ID" aria-label="按上传人筛选任务" />
+          <input v-model="extensionFilter" placeholder="扩展名 如 pdf" aria-label="按文件类型筛选上传任务" />
+          <input v-model="failureCodeFilter" placeholder="失败代码 如 EMPTY_FILE" aria-label="按失败原因筛选上传任务" />
+          <label>
+            开始时间
+            <input v-model="createdFromFilter" type="datetime-local" aria-label="按创建时间开始筛选" />
+          </label>
+          <label>
+            结束时间
+            <input v-model="createdToFilter" type="datetime-local" aria-label="按创建时间结束筛选" />
+          </label>
+          <button class="secondary" type="button" :disabled="loading" @click="applyFilters">应用筛选</button>
+          <button class="secondary" type="button" :disabled="loading" @click="loadBatches">刷新批次</button>
+        </div>
+      </details>
       <div v-if="batchDetail" class="inline-form">
         <span class="muted">
           批次 {{ batchDetail.id.slice(0, 8) }}：共 {{ batchDetail.totalJobs }} 个任务（待确认 {{ batchDetail.readyCount }}、已登记 {{ batchDetail.importedCount }}、失败 {{ batchDetail.failedCount }}、隔离 {{ batchDetail.quarantinedCount }}、已取消 {{ batchDetail.cancelledCount }}）
@@ -914,7 +922,7 @@ onMounted(() => { void reloadState() })
             <td>{{ formatBytes(job.sizeBytes) }}</td>
             <td class="mono">{{ job.mimeType || job.detectedMimeType || job.declaredMimeType || '—' }}</td>
             <td>
-              <span v-if="job.fileSecurityStatus" class="status-tag">{{ job.fileSecurityStatus }}</span>
+              <span v-if="job.fileSecurityStatus" class="status-tag" :class="{ pending: ['NOT_SCANNED', 'SCANNING'].includes(job.fileSecurityStatus), danger: ['INFECTED', 'SCAN_FAILED'].includes(job.fileSecurityStatus) }">{{ job.fileSecurityStatus }}</span>
               <span v-else class="muted">—</span>
             </td>
             <td>
@@ -999,7 +1007,7 @@ onMounted(() => { void reloadState() })
       </div>
     </div>
 
-    <div v-if="canWrite" class="panel">
+    <div v-if="canWrite" id="csv-import" class="panel" tabindex="-1">
       <h2>CSV 批量导入</h2>
       <p class="muted">
         上传 UTF-8 CSV 并选择目标上传批次；file_key 只匹配该批次内已上传的文件，不能传路径或外部地址。预览不会写入资产或版本，确认后才创建草稿资产、追加版本或关联文件。未填写字段映射时按模板列名或中文别名自动识别。
@@ -1179,6 +1187,35 @@ onMounted(() => { void reloadState() })
 </template>
 
 <style scoped>
+/* 保留原生文件选择器和键盘焦点，标签提供完整拖放区域。 */
+.upload-drop {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  cursor: pointer;
+  padding: 26px 12px;
+  border: 1px dashed #b5b3dd;
+  border-radius: 12px;
+  background: #fafaff;
+  overflow-wrap: anywhere;
+}
+.upload-drop:hover, .upload-drop:focus-within { border-color: var(--accent); background: var(--tint); }
+.upload-drop .ui-icon { width: 26px; height: 26px; margin-bottom: 5px; }
+.upload-drop .ui-icon, .upload-drop span { color: var(--accent); }
+.upload-drop small { color: var(--muted); font-size: 12px; }
+.upload-drop .file-picker { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; }
+.upload-start > p { margin: 12px 0 0; overflow-wrap: anywhere; }
+.upload-start > button { margin-top: 14px; }
+.upload-start + .table-panel { margin-top: 22px; }
+.queue-heading { display: flex; align-items: center; gap: 15px; padding: 12px 18px 0; }
+.queue-filters { padding: 6px 18px 14px; }
+.queue-filters summary { color: var(--muted); font-size: 13px; width: fit-content; }
+.queue-filters .ui-icon { margin-right: 5px; width: 15px; }
+.queue-filters .inline-form { margin-top: 12px; align-items: end; }
+#csv-import { scroll-margin: 16px; }
+.page-heading a { text-decoration: none; }
+.page-heading a:hover { text-decoration: underline; }
+
 .mapping-details {
   margin: 12px 0;
 }

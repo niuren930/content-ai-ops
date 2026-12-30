@@ -448,7 +448,7 @@ onMounted(() => {
     <div class="page-heading">
       <div>
         <h1>发布与领取</h1>
-        <p class="muted">清单锁定具体版本；渠道回执通过后才能开放。领取后查看、下载和确认使用分别留证。</p>
+        <p class="muted">{{ canReadReleases ? '清单锁定具体版本，渠道回执通过后才能开放。' : '领取向你开放的内容。查看、下载和确认使用都会留下记录。' }}</p>
       </div>
       <button v-if="canManageRelease" class="primary" type="button" @click="openCreateRelease">创建发布清单</button>
     </div>
@@ -512,14 +512,17 @@ onMounted(() => {
         </div>
       </form>
 
-      <div class="planning-layout">
+      <div v-if="!loading && !error && !releases.length && !showReleaseForm" class="panel empty-state">
+        <strong>尚未创建发布清单</strong>
+        <span>{{ canManageRelease ? '选择已审核的正式版本，再设置领取范围和开放时间。' : '团队创建的发布清单会显示在这里。' }}</span>
+      </div>
+      <div v-if="releases.length" class="planning-layout">
         <div class="plan-list">
           <button v-for="release in releases" :key="release.id" class="plan-choice" :class="{ selected: selectedRelease?.id === release.id }" type="button" @click="selectRelease(release.id)">
             <strong>{{ release.revision.title }}</strong>
             <span>{{ releaseStatuses[release.status] }} · r{{ release.currentRevisionNo }}</span>
             <span>{{ local(release.revision.openFrom, release.revision.timezone) }} 开放</span>
           </button>
-          <p v-if="!releases.length" class="panel empty">尚未创建发布清单</p>
         </div>
         <div v-if="selectedRelease" class="planning-main">
           <article class="panel release-summary">

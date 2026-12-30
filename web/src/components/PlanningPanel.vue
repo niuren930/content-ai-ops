@@ -381,7 +381,7 @@ onMounted(() => {
     <div class="page-heading">
       <div>
         <h1>计划、需求与缺口</h1>
-        <p class="muted">冻结内容准备范围，按许可与完整使用窗口计算有效覆盖，并保留每次计算批次。</p>
+        <p class="muted">按用途和时间安排内容需求，核对可用版本，还缺多少一目了然。</p>
       </div>
       <button v-if="canManagePlan" class="primary" type="button" @click="openCreatePlan">新建计划</button>
     </div>
@@ -412,7 +412,11 @@ onMounted(() => {
     </div>
 
     <button v-if="loading" class="secondary" type="button" disabled>刷新中…</button>
-    <div v-else class="planning-layout">
+    <div v-else-if="!plans.length && !error && !showPlanForm" class="panel empty-state">
+      <strong>暂无计划</strong>
+      <span>{{ canManagePlan ? '新建计划，设置备齐时间，再添加需要的内容和数量。' : '团队创建计划后，你可以在这里查看需求和缺口。' }}</span>
+    </div>
+    <div v-else-if="plans.length" class="planning-layout">
       <aside class="panel plan-list">
         <div class="panel-heading"><h2>计划</h2></div>
         <button
@@ -426,7 +430,6 @@ onMounted(() => {
           <strong>{{ plan.title }}</strong>
           <span>{{ planStatuses[plan.status] }} · 第 {{ plan.revisionNo }} 版</span>
         </button>
-        <p v-if="!loading && !error && plans.length === 0" class="empty">暂无计划，请先创建计划草稿。</p>
       </aside>
 
       <div class="planning-main">

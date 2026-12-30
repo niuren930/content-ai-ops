@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workOrderLabels as statusLabels } from '../constants/workOrderLabels'
 import RequestFeedback from './RequestFeedback.vue'
 import { errorMessageOf as messageOf } from '../api/feedback'
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -27,12 +28,14 @@ const props = defineProps<{
   timezone: string
   userId: string
   permissions: WorkspacePermission[]
+  /** 从工作台打开的制作单，列表重读时仍需验证可见性。 */
+  initialOrderId?: string
   prefill?: WorkOrderPrefill | null
 }>()
 const emit = defineEmits<{ (event: 'prefillConsumed'): void }>()
 
 const orders = ref<WorkOrder[]>([])
-const selectedOrderId = ref('')
+const selectedOrderId = ref(props.initialOrderId ?? '')
 const detail = ref<WorkOrderDetail | null>(null)
 const stagingFiles = ref<AssetFile[]>([])
 const candidates = ref<WorkOrderCandidate[]>([])
@@ -96,16 +99,6 @@ const licenseForm = reactive({
   validUntil: '',
 })
 
-const statusLabels: Record<WorkOrderStatus, string> = {
-  UNASSIGNED: '待分派',
-  ASSIGNED: '待接单',
-  IN_PROGRESS: '制作中',
-  IN_REVIEW: '待审核',
-  CHANGES_REQUESTED: '已退回',
-  APPROVED: '审核通过',
-  CANCELLED: '已取消',
-  PUBLISHED: '已发布',
-}
 const boardStatuses: WorkOrderStatus[] = [
   'UNASSIGNED', 'ASSIGNED', 'IN_PROGRESS', 'IN_REVIEW',
   'CHANGES_REQUESTED', 'APPROVED', 'PUBLISHED', 'CANCELLED',
@@ -549,6 +542,10 @@ function reviewOf(deliverableId: string): DeliverableReview | undefined {
   return detail.value?.reviews.find((item) => item.deliverableId === deliverableId)
 }
 
+/** 隐藏没有任务的列，保留所有实际状态，避免用户横向翻找空列。 */
+const visibleStatuses = computed(() => boardStatuses.filter(status => orders.value.some(order => order.status === status)))
+
+/** 按状态分列，保持接口返回的顺序。 */
 function boardOrders(status: WorkOrderStatus) {
   return orders.value.filter((order) => order.status === status)
 }
@@ -563,7 +560,7 @@ onMounted(async () => {
     <div class="page-heading">
       <div>
         <h1>制作与审核</h1>
-        <p class="muted">从开放缺口派单，独立提交、退回、重交和逐项审核；通过稿由发布负责人确认入库。</p>
+        <p class="muted">跟进制作和审核进度，审核通过后由发布负责人确认入库。</p>
       </div>
       <div class="inline-form">
         <button v-if="can('WORK_ORDER_CREATE')" class="primary" type="button" @click="openCreate()">从缺口创建制作单</button>
@@ -574,7 +571,7 @@ onMounted(async () => {
 
     <div v-if="showCreate" class="panel planning-form">
       <div class="panel-heading">
-        <div><h2>从缺口创建制作单</h2><p class="muted">服务端会锁定缺口并原子预占份额，重复提交不会重复占用。</p></div>
+        <div><h2>从缺口创建制作单</h2><p class="muted">创建后会预留对应数量，重复提交不会多占份额。</p></div>
         <button class="secondary" type="button" @click="showCreate = false">关闭</button>
       </div>
       <div class="config-grid">
@@ -617,8 +614,8 @@ onMounted(async () => {
       <button class="primary" type="button" :disabled="createPending" @click="createWorkOrder">创建并预占份额</button>
     </div>
 
-    <div class="work-board" tabindex="0" role="region" aria-label="制作单看板，可横向滚动">
-      <div v-for="status in boardStatuses" :key="status" class="board-column">
+    <div v-if="orders.length" class="work-board" tabindex="0" role="region" aria-label="制作单看板，可横向滚动">
+      <div v-for="status in visibleStatuses" :key="status" class="board-column">
         <header><span>{{ statusLabels[status] }}</span><strong>{{ boardOrders(status).length }}</strong></header>
         <button
           v-for="order in boardOrders(status)"
@@ -631,20 +628,22 @@ onMounted(async () => {
           <strong>{{ order.title }}</strong>
           <span>{{ order.typeCode }} · {{ order.quantity }} 份</span>
           <span>制作：{{ order.assigneeDisplayName || '待分派' }} · 审核：{{ order.reviewerDisplayName || '未命名' }}</span>
-          <span>截止 {{ local(order.dueAt) }}</span>
+          <span>截止 {{ local(order.dueAt).replace('T', ' ') }}</span>
         </button>
-        <p v-if="!loading && !error && boardOrders(status).length === 0" class="empty small-empty">暂无</p>
       </div>
     </div>
 
     <p v-if="detailLoading" class="panel empty" role="status">正在加载制作单…</p>
-    <p v-else-if="!selectedOrder" class="panel empty">选择制作单查看详情、稿件和审核历史。</p>
-    <template v-else>
+    <div v-else-if="!selectedOrder && !loading && !error && !showCreate" class="panel empty-state">
+      <strong>{{ orders.length ? '选择制作单查看详情、稿件和审核历史。' : '暂无制作单' }}</strong>
+      <span v-if="!orders.length">{{ can('WORK_ORDER_CREATE') ? '计划出现缺口后，可以从这里派发制作任务。' : '分派给你的任务会显示在这里。' }}</span>
+    </div>
+    <template v-else-if="selectedOrder">
       <article class="panel work-order-summary">
         <div class="panel-heading plan-summary__heading">
           <div>
             <h2>{{ selectedOrder.title }}</h2>
-            <p class="muted">{{ selectedOrder.typeCode }} · {{ selectedOrder.path }} · {{ statusLabels[selectedOrder.status] }} · 第 {{ selectedOrder.lockVersion }} 次变更</p>
+            <p class="muted">{{ selectedOrder.typeCode }} · {{ selectedOrder.path === 'CREATE' ? '新建' : '修订' }} · {{ statusLabels[selectedOrder.status] }} · 第 {{ selectedOrder.lockVersion }} 次变更</p>
           </div>
           <div class="version-actions">
             <button v-if="can('WORK_ORDER_EXECUTE') && selectedOrder.status === 'ASSIGNED' && isAssignee" class="primary" type="button" :disabled="busy" @click="acceptOrder">接单</button>
@@ -655,10 +654,10 @@ onMounted(async () => {
         <dl class="version-facts">
           <dt>制作人</dt><dd>{{ selectedOrder.assigneeDisplayName || '待分派' }}</dd>
           <dt>独立审核人</dt><dd>{{ selectedOrder.reviewerDisplayName || selectedOrder.reviewerId }}</dd>
-          <dt>交付截止</dt><dd>{{ local(selectedOrder.dueAt) }}</dd>
-          <dt>需求截止</dt><dd>{{ local(selectedOrder.requirementDeadlineAt) }}</dd>
+          <dt>交付截止</dt><dd>{{ local(selectedOrder.dueAt).replace('T', ' ') }}</dd>
+          <dt>需求截止</dt><dd>{{ local(selectedOrder.requirementDeadlineAt).replace('T', ' ') }}</dd>
           <dt>冻结用途范围</dt><dd>{{ selectedOrder.purpose }} · {{ selectedOrder.audience }} · {{ selectedOrder.channel }} · {{ selectedOrder.region }}</dd>
-          <dt>使用窗口</dt><dd>{{ local(selectedOrder.useFrom) }} 至 {{ local(selectedOrder.useUntil) }}</dd>
+          <dt>使用窗口</dt><dd>{{ local(selectedOrder.useFrom).replace('T', ' ') }} 至 {{ local(selectedOrder.useUntil).replace('T', ' ') }}</dd>
           <dt>格式要求</dt><dd>{{ selectedOrder.formatSpec }}</dd>
           <dt>验收项</dt><dd>{{ selectedOrder.acceptanceItems.join('、') }}</dd>
         </dl>

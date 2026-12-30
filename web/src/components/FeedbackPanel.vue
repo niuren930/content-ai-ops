@@ -280,7 +280,7 @@ onMounted(() => void loadAll())
     <div class="page-heading">
       <div>
         <h1>反馈与导出</h1>
-        <p class="muted">反馈必须绑定具体版本；关闭和不采纳必须保留结果或理由。导出只包含当前角色有权查看的数据。</p>
+        <p class="muted">{{ canReadFeedback ? '按版本跟进反馈。关闭或不采纳时，请记录处理结果或理由。' : '只导出当前角色有权查看的数据。' }}</p>
       </div>
     </div>
     <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="loadAll()" />
