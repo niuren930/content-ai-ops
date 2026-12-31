@@ -42,9 +42,10 @@ public interface ImportJobMapper {
             """)
     int insertJob(ImportJobRow row);
 
-    /** 写入导入预览行。 */
+    /** 按有限批次写入预览行，JSON 字段保持与单行登记一致的类型。 */
     @Insert(
             """
+            <script>
             INSERT INTO import_row (
                 id, workspace_id, import_job_id, row_no, external_key, raw_data, title, type_code, file_key,
                 scenario_code, tags_json, source_label, license_ref, valid_from_raw, valid_to_raw, valid_from,
@@ -53,18 +54,22 @@ public interface ImportJobMapper {
                 suggested_result, suggested_asset_id, chosen_action, target_asset_id, previous_version_id,
                 result_status, result_code, result_message, result_asset_id, result_version_id, result_file_id,
                 created_at, updated_at
-            ) VALUES (
-                #{id}, #{workspaceId}, #{importJobId}, #{rowNo}, #{externalKey}, CAST(#{rawDataJson} AS jsonb),
-                #{title}, #{typeCode}, #{fileKey}, #{scenarioCode}, CAST(#{tagsJson} AS jsonb), #{sourceLabel},
-                #{licenseRef}, #{validFromRaw}, #{validToRaw}, #{validFrom}, #{validUntil}, #{uploadJobId},
-                #{fileObjectId}, #{matchedFileName}, CAST(#{duplicateCandidatesJson} AS jsonb),
-                CAST(#{missingFieldsJson} AS jsonb), CAST(#{missingEvidenceJson} AS jsonb), #{validationCode},
-                #{validationMessage}, #{suggestedAction}, #{suggestedResult}, #{suggestedAssetId}, #{chosenAction},
-                #{targetAssetId}, #{previousVersionId}, #{resultStatus}, #{resultCode}, #{resultMessage},
-                #{resultAssetId}, #{resultVersionId}, #{resultFileId}, #{createdAt}, #{updatedAt}
+            ) VALUES
+            <foreach collection="rows" item="row" separator=",">
+            (
+                #{row.id}, #{row.workspaceId}, #{row.importJobId}, #{row.rowNo}, #{row.externalKey}, CAST(#{row.rawDataJson} AS jsonb),
+                #{row.title}, #{row.typeCode}, #{row.fileKey}, #{row.scenarioCode}, CAST(#{row.tagsJson} AS jsonb), #{row.sourceLabel},
+                #{row.licenseRef}, #{row.validFromRaw}, #{row.validToRaw}, #{row.validFrom}, #{row.validUntil}, #{row.uploadJobId},
+                #{row.fileObjectId}, #{row.matchedFileName}, CAST(#{row.duplicateCandidatesJson} AS jsonb),
+                CAST(#{row.missingFieldsJson} AS jsonb), CAST(#{row.missingEvidenceJson} AS jsonb), #{row.validationCode},
+                #{row.validationMessage}, #{row.suggestedAction}, #{row.suggestedResult}, #{row.suggestedAssetId}, #{row.chosenAction},
+                #{row.targetAssetId}, #{row.previousVersionId}, #{row.resultStatus}, #{row.resultCode}, #{row.resultMessage},
+                #{row.resultAssetId}, #{row.resultVersionId}, #{row.resultFileId}, #{row.createdAt}, #{row.updatedAt}
             )
+            </foreach>
+            </script>
             """)
-    int insertRow(ImportRowRow row);
+    int insertRows(@Param("rows") List<ImportRowRow> rows);
 
     /** 按工作空间与任务 ID 查询导入任务。 */
     @Select(

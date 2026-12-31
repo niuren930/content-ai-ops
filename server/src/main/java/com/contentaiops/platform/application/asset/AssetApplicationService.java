@@ -126,11 +126,23 @@ public class AssetApplicationService {
     /** 在工作空间内创建草稿资产。 */
     @Transactional
     public Asset create(UUID workspaceId, String title, UUID actorId, RequestMetadata request) {
-        // 校验资产写入权限后创建草稿，并登记创建人用于后续受范围限制的可见性判断
-        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        return createDraft(
+                lockAndAuthorize(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request), title, request);
+    }
+
+    /** 先拒绝无权请求，等待空间变更提交后再按最新成员资格授权。 */
+    private WorkspaceContext lockAndAuthorize(
+            UUID workspaceId, UUID actorId, WorkspacePermission permission, RequestMetadata request) {
+        access.require(workspaceId, actorId, permission, request);
+        workspaces.lockQualification(workspaceId);
+        return access.require(workspaceId, actorId, permission, request);
+    }
+
+    /** 两种创建入口共用锁内授权结果，首次执行时登记创建人和成功审计。 */
+    private Asset createDraft(WorkspaceContext context, String title, RequestMetadata request) {
         Asset asset = Asset.create(context.workspaceId(), title, OffsetDateTime.now(clock));
         Asset saved = assets.create(asset);
-        assets.recordCreator(workspaceId, saved.id(), actorId);
+        assets.recordCreator(context.workspaceId(), saved.id(), context.actorId());
         audit.recordSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.ASSET_CREATE,
@@ -142,9 +154,7 @@ public class AssetApplicationService {
     /** 显式重试同一创建命令；先按当前成员授权，再加载原对象，避免回执成为旧权限缓存。 */
     @Transactional
     public Asset create(UUID workspaceId, String title, UUID requestKey, UUID actorId, RequestMetadata request) {
-        access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
-        workspaces.lockQualification(workspaceId);
-        var context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        var context = lockAndAuthorize(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
         UUID id = commands.execute(
                 workspaceId,
                 actorId,
@@ -152,7 +162,7 @@ public class AssetApplicationService {
                 requestKey,
                 java.util.Map.of("title", title == null ? "" : title.trim()),
                 request,
-                () -> create(workspaceId, title, actorId, request).id());
+                () -> createDraft(context, title, request).id());
         if (ContentScope.restrictedWriter(context) != null && !assets.isOwnedBy(workspaceId, id, actorId))
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
         return assets.findById(workspaceId, id)
@@ -226,8 +236,7 @@ public class AssetApplicationService {
     @Transactional
     public Asset withdraw(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {
         // 校验下架权限并锁定空间资格变更，避免与发布/许可操作并发冲突
-        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WITHDRAW, request);
-        workspaces.lockQualification(workspaceId);
+        WorkspaceContext context = lockAndAuthorize(workspaceId, actorId, WorkspacePermission.ASSET_WITHDRAW, request);
         Asset asset = assets.findById(context.workspaceId(), assetId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
         // 执行资产下架状态流转并持久化

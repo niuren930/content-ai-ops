@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { feedbackStatuses, trendBuckets, type FeedbackScope } from './feedbackReport'
 import type { FeedbackSummary } from '../types/api'
 import { distributionTime } from './distribution'
@@ -7,14 +7,28 @@ import { distributionTime } from './distribution'
 const props = defineProps<{
   /** 服务端按当前成员权限和空间时区生成的汇总。 */
   report: FeedbackSummary
+  /** 请求期间保留控件，暂时隐藏与新条件不符的数据。 */
+  loading: boolean
   /** 按导出权限显示打印入口。 */
   printable: boolean
 }>()
-const emit = defineEmits<{ inspect: [scope: FeedbackScope] }>()
+const emit = defineEmits<{ inspect: [scope: FeedbackScope, point: string] }>()
 /** 保留上次所选区间和来源，便于从明细返回报表。 */
 const period = defineModel<number>('period', { required: true })
 const source = defineModel<FeedbackScope['source']>('source', { required: true })
 const active = ref<number>()
+const panel = ref<HTMLElement>()
+watch(() => props.loading, () => { active.value = undefined })
+
+/** 按原图表按钮的业务值定位，排名改变不影响定位，原分组消失时回到所选周期。 */
+function restore(point: string) {
+  const target = Array.from(panel.value?.querySelectorAll<HTMLButtonElement>('[data-point]') ?? [])
+    .find(button => button.dataset.point === point && !button.disabled)
+  const fallback = panel.value?.querySelector<HTMLButtonElement>('.period [aria-pressed=true]')
+  const button = target ?? fallback
+  button?.focus()
+}
+defineExpose({ restore })
 const scope = computed<FeedbackScope>(() => ({
   start: props.report.start, end: props.report.end, source: source.value,
 }))
@@ -32,8 +46,8 @@ function ratio(count: number) {
   return total.value ? (count * 100 / total.value).toFixed(1) + '%' : '—'
 }
 /** 打开与当前图表口径一致的反馈记录。 */
-function inspect(filter: Partial<FeedbackScope>) {
-  emit('inspect', { ...scope.value, ...filter })
+function inspect(event: MouseEvent, filter: Partial<FeedbackScope>) {
+  emit('inspect', { ...scope.value, ...filter }, (event.currentTarget as HTMLButtonElement).dataset.point ?? '')
 }
 /** 打印样式只保留空间、统计口径与图表。 */
 function printReport() {
@@ -42,7 +56,7 @@ function printReport() {
 </script>
 
 <template>
-  <section class="report form-stack" aria-label="反馈统计报表">
+  <section ref="panel" class="report form-stack" :aria-busy="loading" aria-label="反馈统计报表">
     <div class="fb-row">
       <div class="period" role="group" aria-label="统计周期">
         <button v-for="n in [7, 30, 90, 0]" :key="n" :aria-pressed="period === n" @click="period = n">{{ n ? '近' + n + '天' : '全部' }}</button>
@@ -51,28 +65,29 @@ function printReport() {
         <select v-model="source" aria-label="反馈来源">
           <option value="">全部来源</option><option value="linked">关联领取</option><option value="direct">未关联领取</option>
         </select>
-        <button v-if="printable" class="secondary" :disabled="!total" @click="printReport">打印报表</button>
+        <button v-if="printable && !loading" class="secondary" :disabled="!total" @click="printReport">打印报表</button>
       </div>
     </div>
+    <template v-if="!loading">
     <div class="fb-row muted">
       <span>{{ scope.start }} 至 {{ scope.end }} · {{ report.timezone }}<span class="print-source"> · {{ source === 'linked' ? '关联领取' : source ? '未关联领取' : '全部来源' }}</span></span>
       <span>更新于 {{ distributionTime(report.observedAt, report.timezone) }}</span>
     </div>
     <template v-if="total">
       <div class="figures">
-        <button @click="inspect({})">登记反馈<strong>{{ total }}</strong></button>
-        <button @click="inspect({ status: 'pending' })">待跟进<strong>{{ stats.pending }}</strong></button>
-        <button @click="inspect({ status: 'CLOSED' })">已关闭<strong>{{ stats.counts.CLOSED }}</strong></button>
+        <button data-point="total" @click="inspect($event, {})">登记反馈<strong>{{ total }}</strong></button>
+        <button data-point="pending" @click="inspect($event, { status: 'pending' })">待跟进<strong>{{ stats.pending }}</strong></button>
+        <button data-point="closed" @click="inspect($event, { status: 'CLOSED' })">已关闭<strong>{{ stats.counts.CLOSED }}</strong></button>
         <div>关闭率<strong>{{ ratio(stats.counts.CLOSED) }}</strong></div>
       </div>
       <div class="graphs">
         <section class="panel trend">
           <div class="fb-row"><h2>新增反馈趋势</h2><span class="muted">{{ trend.step === 1 ? '按天' : '每 ' + trend.step + ' 天一组' }} · 单位为条</span></div>
           <div class="plot" @mouseleave="active = undefined">
-            <button v-for="(bucket, i) in trend.buckets" :key="bucket.start"
+            <button v-for="(bucket, i) in trend.buckets" :key="bucket.start" :data-point="'day:' + bucket.start + '/' + bucket.end"
               :aria-label="bucket.start + ' 至 ' + bucket.end + ' 新增 ' + bucket.count + ' 条'"
               :disabled="!bucket.count" @focus="active = i" @blur="active = undefined" @mouseenter="active = i"
-              @click="inspect({ start: bucket.start, end: bucket.end })">
+              @click="inspect($event, { start: bucket.start, end: bucket.end })">
               <span>{{ bucket.count }}</span>
               <i :style="{ height: bucket.count / trend.peak * 78 + '%' }" />
               <small>{{ bucket.start.slice(5).replace('-', '/') }}</small>
@@ -82,7 +97,7 @@ function printReport() {
         </section>
         <section class="panel distribution">
           <h2>当前状态分布</h2>
-          <button v-for="(label, status) in feedbackStatuses" :key="status" class="bar" :disabled="!stats.counts[status]" @click="inspect({ status })">
+          <button v-for="(label, status) in feedbackStatuses" :key="status" :data-point="'status:' + status" class="bar" :disabled="!stats.counts[status]" @click="inspect($event, { status })">
             <span>{{ label }}</span><i><b :style="{ width: ratio(stats.counts[status]) }" /></i>
             <strong>{{ stats.counts[status] }}</strong><small>{{ ratio(stats.counts[status]) }}</small>
           </button>
@@ -90,7 +105,7 @@ function printReport() {
       </div>
       <section class="panel scenarios">
         <div class="fb-row"><h2>高频使用场景</h2><span class="muted">按登记量排序 · 前 5 项</span></div>
-        <button v-for="({ scenario, count }, index) in stats.ranked" :key="scenario" class="bar" @click="inspect({ scenario })">
+        <button v-for="({ scenario, count }, index) in stats.ranked" :key="scenario" :data-point="'scenario:' + scenario" class="bar" @click="inspect($event, { scenario })">
           <small>{{ index + 1 }}</small><span :title="scenario">{{ scenario }}</span>
           <i><b :style="{ width: ratio(count) }" /></i><strong>{{ count }}</strong><small>{{ ratio(count) }}</small>
         </button>
@@ -102,6 +117,7 @@ function printReport() {
       <button v-if="period || source" class="quiet" @click="period = 0; source = ''">查看全部来源与日期</button>
       <p v-else>登记使用反馈后，这里将展示趋势和处理进度。</p>
     </div>
+    </template>
   </section>
 </template>
 
@@ -146,10 +162,12 @@ function printReport() {
   .plot button:nth-child(even) small { display: none; }
   .plot button:first-child small { left: 0; }
   .plot button:last-child small { right: 0; }
+  .distribution .bar { grid-template-columns: 4.2em minmax(0,1fr) auto 3.8em; gap: 6px; }
   .scenarios .bar { grid-template-columns: 12px minmax(0, 2fr) 1fr auto 3.8em; gap: 6px; }
 }
 @media screen { .print-source { display: none; } }
 @media print {
+  .scenarios span { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
   .report { print-color-adjust: exact; gap: 8px; }
   .panel { padding: 12px; }
   .graphs { grid-template-columns: minmax(0,1fr) 270px; }

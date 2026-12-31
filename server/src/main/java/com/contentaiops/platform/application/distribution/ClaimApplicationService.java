@@ -25,7 +25,6 @@ import com.contentaiops.platform.domain.distribution.ReleaseItem;
 import com.contentaiops.platform.domain.distribution.ReleaseRevision;
 import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
-import java.io.IOException;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.Comparator;
@@ -37,6 +36,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 /** 编排受众可见清单、受控领取、查看、下载和使用确认。 */
 @Service
@@ -50,6 +50,8 @@ public class ClaimApplicationService {
     private final WorkspaceAccessService access;
     private final AuditService audit;
     private final Clock clock;
+    /** 原件打开后，领取资格复查、下载证据和成功审计在同一短事务中完成。 */
+    private final TransactionOperations transactions;
 
     /** 注入编排受众可见清单、受控领取、查看、下载和使用确认所需的协作对象。 */
     public ClaimApplicationService(
@@ -61,7 +63,8 @@ public class ClaimApplicationService {
             FileStorage storage,
             WorkspaceAccessService access,
             AuditService audit,
-            Clock clock) {
+            Clock clock,
+            TransactionOperations transactions) {
         this.distribution = distribution;
         this.lookup = lookup;
         this.eligibility = eligibility;
@@ -71,6 +74,7 @@ public class ClaimApplicationService {
         this.access = access;
         this.audit = audit;
         this.clock = clock;
+        this.transactions = transactions;
     }
 
     /**
@@ -270,13 +274,35 @@ public class ClaimApplicationService {
      * @param request 请求元数据
      * @return 文件元数据与可读取的内容流
      */
-    @Transactional
     public DownloadedFile downloadClaimFile(
+            UUID workspaceId, UUID claimId, UUID fileId, UUID actorId, RequestMetadata request) {
+        ContentFile file = requireClaimFile(workspaceId, claimId, fileId, actorId, request);
+        return DownloadedFile.open(
+                storage,
+                file,
+                "文件内容暂时不可读取",
+                () -> transactions.executeWithoutResult(status -> {
+                    DownloadedFile.requireSameObject(
+                            file, requireClaimFile(workspaceId, claimId, fileId, actorId, request));
+                    distribution.appendClaimEvent(ClaimAccessEvent.create(
+                            workspaceId,
+                            claimId,
+                            actorId,
+                            ClaimEventType.DOWNLOADED,
+                            file.id(),
+                            "下载领取版本文件 " + file.originalName(),
+                            OffsetDateTime.now(clock)));
+                    recordClaim(workspaceId, actorId, AuditAction.CLAIM_ACCESS, claimId, request);
+                }));
+    }
+
+    /** 复用首次授权顺序，等待期间清单失效或受众变更均不能被记为下载成功。 */
+    private ContentFile requireClaimFile(
             UUID workspaceId, UUID claimId, UUID fileId, UUID actorId, RequestMetadata request) {
         Claim claim = requireOwnClaim(workspaceId, claimId, actorId, request);
         // 下载沿用先核对修订、再检查开放状态的顺序，保持冲突与拒绝的优先级。
         Release release = requireActiveClaimRelease(claim, actorId, request);
-        ReleaseRevision revision = revisionForClaim(claim, release);
+        revisionForClaim(claim, release);
         requireOpen(release, actorId, request);
         requireCurrentAccess(claim, actorId, request);
         AssetVersion version = version(workspaceId, claim.assetVersionId())
@@ -289,23 +315,7 @@ public class ClaimApplicationService {
                 files.findById(workspaceId, fileId).orElseThrow(() -> new ApplicationExceptions.NotFound("文件不存在"));
         // 按安全扫描状态分流：隔离、扫描失败禁止下载，扫描中返回冲突
         FileDownloadPolicy.DELIVERY.requireClean(file);
-        try {
-            // 打开对象存储流，并在成功打开后记录下载事件与审计
-            var stream = storage.open(file.objectKey());
-            OffsetDateTime now = OffsetDateTime.now(clock);
-            distribution.appendClaimEvent(ClaimAccessEvent.create(
-                    workspaceId,
-                    claim.id(),
-                    actorId,
-                    ClaimEventType.DOWNLOADED,
-                    file.id(),
-                    "下载领取版本文件 " + file.originalName(),
-                    now));
-            recordClaim(workspaceId, actorId, AuditAction.CLAIM_ACCESS, claim.id(), request);
-            return new DownloadedFile(file, stream);
-        } catch (IOException exception) {
-            throw new ApplicationExceptions.StorageFailure("文件内容暂时不可读取", exception);
-        }
+        return file;
     }
 
     /** 服务端限定本人或全空间，客户端只能主动缩小读取范围。 */

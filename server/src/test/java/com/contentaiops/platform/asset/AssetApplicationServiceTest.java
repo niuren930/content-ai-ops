@@ -98,9 +98,12 @@ class AssetApplicationServiceTest {
         Asset result = service.create(workspaceId, " Lesson ", actorId, REQUEST);
 
         assertEquals(saved, result);
-        verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, REQUEST);
+        var order = org.mockito.Mockito.inOrder(access, workspaces, assets);
+        order.verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, REQUEST);
+        order.verify(workspaces).lockQualification(workspaceId);
+        order.verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, REQUEST);
         ArgumentCaptor<Asset> captor = ArgumentCaptor.forClass(Asset.class);
-        verify(assets).create(captor.capture());
+        order.verify(assets).create(captor.capture());
         assertEquals("Lesson", captor.getValue().title());
         assertEquals(AssetStatus.DRAFT, captor.getValue().status());
         verify(audit)
@@ -141,6 +144,22 @@ class AssetApplicationServiceTest {
                         AuditAction.ASSET_PUBLISH,
                         "Asset",
                         draft.id());
+    }
+
+    /** 下架等待空间锁时撤权，不能继续读取或变更资产。 */
+    @Test
+    void withdrawRechecksPermissionAfterQualificationLock() {
+        UUID assetId = UUID.randomUUID();
+        when(access.require(workspaceId, actorId, WorkspacePermission.ASSET_WITHDRAW, REQUEST))
+                .thenReturn(workspaceContext)
+                .thenThrow(new ApplicationExceptions.Forbidden(ErrorMessages.ROLE_FORBIDDEN));
+        assertThrows(
+                ApplicationExceptions.Forbidden.class, () -> service.withdraw(workspaceId, assetId, actorId, REQUEST));
+        var order = org.mockito.Mockito.inOrder(access, workspaces);
+        order.verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_WITHDRAW, REQUEST);
+        order.verify(workspaces).lockQualification(workspaceId);
+        order.verify(access).require(workspaceId, actorId, WorkspacePermission.ASSET_WITHDRAW, REQUEST);
+        org.mockito.Mockito.verifyNoInteractions(assets);
     }
 
     @Test

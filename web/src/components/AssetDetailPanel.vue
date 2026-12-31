@@ -196,6 +196,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
                 class="secondary"
                 type="button"
                 :disabled="props.fileBusy || file.securityStatus !== 'CLEAN' || (file.lifecycleStatus ?? 'ACTIVE') !== 'ACTIVE'"
+                :aria-label="downloadLabel(file.securityStatus) + ' ' + file.originalName"
                 @click="emit('downloadAssetFile', file)"
               >
                 {{ downloadLabel(file.securityStatus) }}

@@ -70,7 +70,7 @@ function label(row: LocalUpload) {
     <p v-if="active || waiting" class="muted">{{ paused ? '队列已暂停，当前文件结束后不再开始下一项。' : '文件依次传输，达到 100% 后仍需等待服务端预检。' }}</p>
     <table>
       <tbody>
-        <tr v-for="row in rows" :key="row.prepareKey">
+        <tr v-for="(row, index) in rows" :key="row.prepareKey">
           <td>
             <strong>{{ row.file.name }}</strong>
             <small>{{ formatBytes(row.file.size) }}</small>
@@ -86,10 +86,10 @@ function label(row: LocalUpload) {
             <small v-if="row.error" class="failed">{{ row.error }}</small>
           </td>
           <td>
-            <button v-if="row.state === 'QUEUED' || row.state === 'UPLOADING'" type="button" class="quiet" @click="emit('cancel', row)">取消该文件</button>
-            <button v-if="row.state === 'FAILED' && row.interrupted" type="button" class="secondary" :disabled="busy || waiting" @click="emit('retry', row)">核对并重试</button>
+            <button v-if="row.state === 'QUEUED' || row.state === 'UPLOADING'" type="button" class="quiet" :aria-label="'取消该文件，第 ' + (index + 1) + ' 项 ' + row.file.name" @click="emit('cancel', row)">取消该文件</button>
+            <button v-if="row.state === 'FAILED' && row.interrupted" type="button" class="secondary" :disabled="busy || waiting" :aria-label="'核对并重试，第 ' + (index + 1) + ' 项 ' + row.file.name" @click="emit('retry', row)">核对并重试</button>
             <template v-if="workspaceId && resultId(row)">
-              <button type="button" class="quiet" :disabled="busy || waiting" @click="emit('openAsset', resultId(row))">查看内容</button>
+              <button type="button" class="quiet" :disabled="busy || waiting" :aria-label="'查看内容，第 ' + (index + 1) + ' 项 ' + row.file.name" @click="emit('openAsset', resultId(row))">查看内容</button>
               <AssetShare :workspace-id="workspaceId" :asset-id="resultId(row)" :title="row.file.name" />
             </template>
             <LocalFilePreview v-else-if="row.state !== 'UPLOADING' && row.state !== 'QUEUED'" :file="row.file" />
@@ -116,10 +116,14 @@ small { display: block; margin-top: 3px; }
 progress { display: block; height: 7px; width: 100%; margin-top: 4px; }
 @media (max-width: 760px) {
   table, tbody { display: block; }
-  tr { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; border-bottom: 1px solid var(--line); padding: 10px 0; }
+  tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; border-bottom: 1px solid var(--line); padding: 10px 0; }
   td, td:first-child, td:last-child { width: auto; padding: 0; border: 0; }
   td:nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
   td:last-child { display: grid; justify-items: end; }
   td:last-child .secondary { margin-right: 0; }
+}
+@media (max-width: 400px) {
+  tr { grid-template-columns: minmax(0, 1fr); }
+  td:last-child { display: flex; flex-wrap: wrap; gap: 6px; }
 }
 </style>

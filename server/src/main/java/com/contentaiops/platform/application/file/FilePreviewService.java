@@ -11,6 +11,7 @@ import com.contentaiops.platform.application.workspace.ContentScope;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.file.AssetFile;
+import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -86,14 +87,23 @@ public class FilePreviewService {
     public Preview open(UUID ws, UUID asset, UUID fileId, boolean thumbnail, UUID actor, RequestMetadata request) {
         var action = thumbnail ? AuditAction.FILE_THUMBNAIL : AuditAction.FILE_PREVIEW;
         var context = AuditContext.actor(ws, actor, request);
-        var file = eligible(ws, List.of(asset), fileId, actor, request).stream()
-                .findFirst()
-                .orElseThrow(() -> {
-                    audit.recordDenied(context, action, "FileObject", fileId);
-                    return new ApplicationExceptions.NotFound("文件已不可预览，请刷新后检查访问权限、许可和扫描状态");
-                })
-                .file();
+        // 生成缩略图或读取较慢的原件期间可能发生撤回，交付结果前必须重读精确关联。
+        java.util.function.Supplier<ContentFile> authorized =
+                () -> eligible(ws, List.of(asset), fileId, actor, request).stream()
+                        .findFirst()
+                        .orElseThrow(() -> {
+                            audit.recordDenied(context, action, "FileObject", fileId);
+                            return new ApplicationExceptions.NotFound("文件已不可预览，请刷新后检查访问权限、许可和扫描状态");
+                        })
+                        .file();
+        var file = authorized.get();
         FileDownloadPolicy.ASSET.requireClean(file);
+        Runnable beforeDelivery = () -> {
+            var current = authorized.get();
+            FileDownloadPolicy.ASSET.requireClean(current);
+            DownloadedFile.requireSameObject(file, current);
+            audit.recordReadSuccess(context, action, "FileObject", fileId);
+        };
         String type = file.mimeType();
         boolean plain = Set.of("text/plain", "text/markdown", "text/csv").contains(type);
         boolean office = type.startsWith("application/vnd.openxmlformats-officedocument.");
@@ -103,20 +113,14 @@ public class FilePreviewService {
         if (!plain && file.sizeBytes() > LIMIT) throw new ApplicationExceptions.Conflict("文件超过 64 MiB，请下载后查看");
         try {
             if (!thumbnail && MEDIA.contains(type)) {
-                var stream = storage.open(file.objectKey());
-                try {
-                    audit.recordReadSuccess(context, action, "FileObject", fileId);
-                    return new Preview(stream, type, file.sizeBytes());
-                } catch (RuntimeException e) {
-                    stream.close();
-                    throw e;
-                }
+                var opened = DownloadedFile.openChecked(storage, file, beforeDelivery);
+                return new Preview(opened.content(), type, file.sizeBytes());
             }
             try (var source = storage.open(file.objectKey())) {
                 byte[] result = thumbnail
                         ? renderer.thumbnail(source)
                         : office ? renderer.excerpt(source, type) : source.readNBytes(TEXT_LIMIT);
-                audit.recordReadSuccess(context, action, "FileObject", fileId);
+                beforeDelivery.run();
                 return new Preview(
                         new ByteArrayInputStream(result), thumbnail ? "image/jpeg" : "text/plain", result.length);
             }

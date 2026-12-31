@@ -31,6 +31,9 @@ public class ImportJobRepositoryImpl implements ImportJobRepository {
     private static final TypeReference<LinkedHashMap<String, String>> STRING_MAP = new TypeReference<>() {};
     private static final TypeReference<List<ImportCandidate>> CANDIDATE_LIST = new TypeReference<>() {};
 
+    /** 每行预览绑定 39 个值。限制单条语句的绑定参数数量和临时对象，批次始终共用调用方事务。 */
+    private static final int ROW_BATCH_SIZE = 100;
+
     private final ImportJobMapper mapper;
     private final ObjectMapper json;
 
@@ -50,9 +53,13 @@ public class ImportJobRepositoryImpl implements ImportJobRepository {
     /** 批量写入导入预览行。 */
     @Override
     public void createRows(List<ImportRow> rows) {
-        // 逐行写入导入预览行
-        for (ImportRow row : rows) {
-            mapper.insertRow(toRow(row));
+        for (int i = 0; i < rows.size(); i += ROW_BATCH_SIZE) {
+            var batch = rows.subList(i, Math.min(i + ROW_BATCH_SIZE, rows.size())).stream()
+                    .map(this::toRow)
+                    .toList();
+            if (mapper.insertRows(batch) != batch.size()) {
+                throw new ApplicationExceptions.Conflict(ErrorMessages.IMPORT_JOB_UPDATE_CONFLICT);
+            }
         }
     }
 
@@ -100,7 +107,7 @@ public class ImportJobRepositoryImpl implements ImportJobRepository {
     public void updateRows(List<ImportRow> rows) {
         // 任一行乐观锁更新失败时抛出并发冲突
         for (ImportRow row : rows) {
-            if (mapper.updateRow(toRow(row)) != 1) {
+            if (mapper.updateRow(toResult(row)) != 1) {
                 throw new ApplicationExceptions.Conflict(ErrorMessages.IMPORT_JOB_UPDATE_CONFLICT);
             }
         }
@@ -137,10 +144,7 @@ public class ImportJobRepositoryImpl implements ImportJobRepository {
 
     /** 将领域导入行转换为持久化行，空枚举用空字符串表示未设置。 */
     private ImportRowRow toRow(ImportRow row) {
-        ImportRowRow entity = new ImportRowRow();
-        entity.id = row.id();
-        entity.workspaceId = row.workspaceId();
-        entity.importJobId = row.importJobId();
+        ImportRowRow entity = toResult(row);
         entity.rowNo = row.rowNo();
         entity.externalKey = row.externalKey();
         entity.rawDataJson = writeJson(row.rawData());
@@ -167,6 +171,16 @@ public class ImportJobRepositoryImpl implements ImportJobRepository {
                 row.suggestedAction() == null ? "" : row.suggestedAction().name();
         entity.suggestedResult = row.suggestedResult().name();
         entity.suggestedAssetId = row.suggestedAssetId();
+        entity.createdAt = row.createdAt();
+        return entity;
+    }
+
+    /** 确认时只映射定位字段与处理结果，避免重复序列化每行的原始数据和候选信息。 */
+    private ImportRowRow toResult(ImportRow row) {
+        ImportRowRow entity = new ImportRowRow();
+        entity.id = row.id();
+        entity.workspaceId = row.workspaceId();
+        entity.importJobId = row.importJobId();
         entity.chosenAction =
                 row.chosenAction() == null ? "" : row.chosenAction().name();
         entity.targetAssetId = row.targetAssetId();
@@ -177,7 +191,6 @@ public class ImportJobRepositoryImpl implements ImportJobRepository {
         entity.resultAssetId = row.resultAssetId();
         entity.resultVersionId = row.resultVersionId();
         entity.resultFileId = row.resultFileId();
-        entity.createdAt = row.createdAt();
         entity.updatedAt = row.updatedAt();
         return entity;
     }

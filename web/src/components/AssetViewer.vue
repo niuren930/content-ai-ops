@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import { errorMessageOf } from '../api/feedback'
 import type { AssetFile } from '../types/api'
@@ -23,6 +23,8 @@ const props = defineProps<{
 const emit = defineEmits<{ download: [file: AssetFile], detail: [assetId: string] }>()
 /** 原生模态框负责焦点限制和关闭后的焦点归还。 */
 const dialog = ref<HTMLDialogElement>()
+/** 关联当前阅读器的键盘提示，避免多个弹框共用同一标识。 */
+const shortcutsId = useId()
 /** 缩略图导航与当前内容位置。 */
 const strip = ref<HTMLElement>()
 const index = ref(-1)
@@ -86,7 +88,17 @@ async function show(position: number) {
   loading.value = true
   const job = new AbortController()
   request = job
-  void nextTick(() => strip.value?.querySelector('[aria-current=true]')?.scrollIntoView?.({ block: 'nearest', inline: 'center' }))
+  // 序列内部翻页以及到达首末页时，避免焦点停留在已禁用的按钮或旧缩略图。
+  const origin = document.activeElement
+  const fromStrip = strip.value?.contains(origin)
+  void nextTick(() => {
+    if (job.signal.aborted) return
+    const active = strip.value?.querySelector<HTMLButtonElement>('[aria-current=true]')
+    if (fromStrip || (origin instanceof HTMLButtonElement && origin.disabled && dialog.value?.contains(origin))) {
+      active?.focus({ preventScroll: true })
+    }
+    active?.scrollIntoView?.({ block: 'nearest', inline: 'center' })
+  })
   try {
     const blob = await props.api.previewAssetFile(props.workspaceId, file.assetId, file.fileId, false, job.signal)
     if (job.signal.aborted) return
@@ -160,7 +172,9 @@ function zoom(step: number) {
 /** 视频、音频控件保留方向键，其他区域可用方向键翻页。 */
 function keydown(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.target instanceof HTMLMediaElement) return
-  if (event.key === 'ArrowLeft') void show(index.value - 1)
+  if (event.key === 'Home' && strip.value?.contains(event.target as Node)) void show(0)
+  else if (event.key === 'End' && strip.value?.contains(event.target as Node)) void show(props.files.length - 1)
+  else if (event.key === 'ArrowLeft') void show(index.value - 1)
   else if (event.key === 'ArrowRight') void show(index.value + 1)
   else if (kind.value === 'image' && ['+', '=', '-'].includes(event.key)) zoom(event.key === '-' ? -0.25 : 0.25)
   else if (kind.value === 'image' && event.key === '0') fit()
@@ -219,11 +233,11 @@ defineExpose({ open })
             :style="{ transform: 'translate(' + offset.x + 'px,' + offset.y + 'px) rotate(' + degrees + 'deg) scale(' + scale + ')' }"
             @error="error = '图片解析失败，请检查文件是否完整。'" />
         </div>
-        <video v-else-if="kind === 'video'" :key="src" :src="src" controls playsinline preload="metadata" @error="error = '此浏览器无法播放该视频。'" />
+        <video v-else-if="kind === 'video'" :aria-label="current.originalName" :key="src" :src="src" controls playsinline preload="metadata" @error="error = '此浏览器无法播放该视频。'" />
         <section v-else-if="kind === 'audio'" class="sound"><UiIcon name="file" /><h2>{{ current.originalName }}</h2>
-          <audio :key="src" :src="src" controls preload="metadata" @error="error = '此浏览器无法播放该音频。'" /></section>
+          <audio :aria-label="current.originalName" :key="src" :src="src" controls preload="metadata" @error="error = '此浏览器无法播放该音频。'" /></section>
         <object v-else-if="kind === 'pdf'" :key="src" type="application/pdf" :data="src" aria-label="PDF 文件内容">请使用本地阅读器打开此 PDF。</object>
-        <article v-else-if="kind === 'text'" :key="current.fileId" class="paper" tabindex="0">
+        <article v-else-if="kind === 'text'" :key="current.fileId" class="paper" :aria-label="current.originalName" tabindex="0">
           <p v-if="note">{{ note }}{{ text.length >= 64000 && current.mimeType.startsWith('application/vnd.openxmlformats') ? ' · 最多显示 64,000 个字符' : '' }}</p><pre>{{ text }}</pre>
         </article>
         <div v-if="kind === 'image' && !error" class="zoom">
@@ -237,13 +251,14 @@ defineExpose({ open })
       <footer v-if="files.length > 1">
         <button aria-label="上一份" :disabled="index === 0" @click="show(index - 1)"><UiIcon name="left" /></button>
         <nav ref="strip" aria-label="预览序列">
-          <button v-for="(file, i) in files" :key="file.assetId + file.fileId" :aria-current="i === index" :title="file.originalName"
+          <span class="sr-only" :id="shortcutsId">左右方向键切换文件，Home 和 End 跳到首尾。</span>
+          <button v-for="(file, i) in files" :key="file.assetId + file.fileId" :aria-current="i === index" :tabindex="i === index ? 0 : -1" :aria-describedby="shortcutsId" :title="file.originalName"
             :aria-label="'预览 ' + (i + 1) + ' ' + file.originalName" @click="show(i)">
             <img v-if="thumbs?.get(file.fileId)" alt="" :src="thumbs.get(file.fileId)" />
             <span v-else>{{ fileExtension(file.originalName).toUpperCase() || i + 1 }}</span>
           </button>
         </nav>
-        <span aria-live="polite">{{ index + 1 }} / {{ files.length }}</span>
+        <span aria-live="polite" aria-atomic="true"><span class="sr-only">{{ current.originalName }}，</span>{{ index + 1 }} / {{ files.length }}</span>
         <button aria-label="下一份" :disabled="index === files.length - 1" @click="show(index + 1)"><UiIcon name="right" /></button>
       </footer>
     </div>
@@ -291,6 +306,9 @@ nav button[aria-current=true] { border-color: #b6b4ff; }
   h2 { font-size: 14px; }
   .close { margin-left: 0; }
   footer { gap: 4px; padding-inline: 6px; }
-  nav { max-width: calc(100vw - 165px); }
+  nav { min-width: 0; max-width: max(0px, calc(100vw - 165px)); }
+  .filename h2 { white-space: normal; overflow-wrap: anywhere; max-height: 3em; overflow-y: auto; }
+  .zoom { gap: 0; max-width: 100%; }
+  .zoom button { min-width: 0; padding-inline: 7px; }
 }
 </style>

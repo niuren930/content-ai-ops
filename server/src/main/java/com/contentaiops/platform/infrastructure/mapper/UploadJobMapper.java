@@ -138,6 +138,18 @@ public interface UploadJobMapper {
             """)
     UploadJobRow lockJob(@Param("workspaceId") UUID workspaceId, @Param("jobId") UUID jobId);
 
+    /** 批量锁定非空任务集合。按 UUID 升序获取行锁，与批次取消的顺序一致。 */
+    @Select(
+            "<script>SELECT " + JOB_COLUMNS
+                    + """
+            FROM upload_job
+            WHERE workspace_id = #{workspaceId} AND id IN
+              <foreach collection="jobIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+            ORDER BY id FOR UPDATE
+            </script>
+            """)
+    List<UploadJobRow> lockJobs(@Param("workspaceId") UUID workspaceId, @Param("jobIds") List<UUID> jobIds);
+
     /** 按工作空间、上传人、状态、批次、扩展名、失败原因与创建时间范围分页查询上传任务。 */
     @Select(
             """

@@ -474,10 +474,30 @@ class PlatformFlowIT {
                 .andExpect(status().isOk())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
                         .bytes(output.toByteArray()));
+        revokeDuringOpen(
+                ws,
+                file,
+                url + "?thumbnail=true",
+                owner,
+                404,
+                () -> jdbcTemplate.update(
+                        "UPDATE file_object SET security_status='SCANNING' WHERE workspace_id=? AND id=?",
+                        UUID.fromString(ws),
+                        UUID.fromString(file)));
         jdbcTemplate.update(
-                "UPDATE file_object SET security_status='SCANNING' WHERE workspace_id=? AND id=?",
+                "UPDATE file_object SET security_status='CLEAN' WHERE workspace_id=? AND id=?",
                 UUID.fromString(ws),
                 UUID.fromString(file));
+        revokeDuringOpen(
+                ws,
+                file,
+                url,
+                owner,
+                404,
+                () -> jdbcTemplate.update(
+                        "UPDATE file_object SET security_status='SCANNING' WHERE workspace_id=? AND id=?",
+                        UUID.fromString(ws),
+                        UUID.fromString(file)));
         mockMvc.perform(get(url).header("satoken", owner)).andExpect(status().isNotFound());
         String text = dataValue(
                 uploadFile(author, ws, id, "note.txt", "text/plain", "说明".getBytes(StandardCharsets.UTF_8))
@@ -2005,7 +2025,7 @@ class PlatformFlowIT {
     @Autowired
     private com.contentaiops.platform.application.port.out.file.ContentFileRepository lifecycleFiles;
 
-    @Autowired
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
     private com.contentaiops.platform.application.port.out.file.FileStorage lifecycleStorage;
 
     /** 复用启动时的同卷日志，模拟事务回调缺失。 */
@@ -3120,6 +3140,99 @@ class PlatformFlowIT {
                 .andExpect(status().isBadRequest());
     }
 
+    /** 成员停用尚未提交时，普通和幂等创建都须等待本空间变更，并在获得锁后重新读取权限。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void assetCreationObservesRevocationAfterWaiting(boolean withKey) throws Exception {
+        String owner = registerAndLogin("lock-owner");
+        String writer = registerAndLogin("lock-writer");
+        String ws = createWorkspace(owner, "等待撤权");
+        var roles = List.of("OPERATOR");
+        var member = addMember(owner, ws, writer, roles);
+        var request = post("/api/v1/workspaces/{workspaceId}/assets", ws)
+                .header("satoken", writer)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"title\":\"等待中草稿\"}");
+        if (withKey) request.header("Idempotency-Key", UUID.randomUUID());
+        assertRevokedWhileWaiting(
+                owner, ws, member.path("userId").asText(), roles, "DISABLED", () -> mockMvc.perform(request)
+                        .andReturn());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM asset WHERE workspace_id=?", Integer.class, UUID.fromString(ws)))
+                .isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM command_receipt WHERE workspace_id=?",
+                        Integer.class,
+                        UUID.fromString(ws)))
+                .isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id=? AND action='ASSET_CREATE' AND outcome='SUCCESS'",
+                        Integer.class,
+                        UUID.fromString(ws)))
+                .isZero();
+    }
+
+    /** 管理员降为查看者后，等待成员锁的停用操作必须按新角色拒绝。 */
+    @Test
+    void memberChangeObservesRoleDowngradeAfterWaiting() throws Exception {
+        String owner = registerAndLogin("role-owner");
+        String admin = registerAndLogin("role-admin");
+        String target = registerAndLogin("role-target");
+        String ws = createWorkspace(owner, "管理权限变更");
+        String adminId =
+                addMember(owner, ws, admin, List.of("ADMIN")).path("userId").asText();
+        String targetId =
+                addMember(owner, ws, target, List.of("VIEWER")).path("userId").asText();
+        assertRevokedWhileWaiting(owner, ws, adminId, List.of("VIEWER"), "ACTIVE", () -> updateMember(
+                        admin, ws, targetId, List.of("VIEWER"), "DISABLED", 0)
+                .andReturn());
+        var unchanged = currentMembership(target, ws);
+        assertThat(unchanged.path("status").asText()).isEqualTo("ACTIVE");
+        assertThat(unchanged.path("lockVersion").asLong(-1)).isZero();
+    }
+
+    /** 通过独立连接检查跨空间写入可完成，再提交本空间的权限变更并验证等待请求返回拒绝。 */
+    private void assertRevokedWhileWaiting(
+            String owner,
+            String ws,
+            String memberId,
+            List<String> roles,
+            String status,
+            java.util.concurrent.Callable<MvcResult> pendingRequest)
+            throws Exception {
+        String other = createWorkspace(owner, "独立空间");
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var transaction = lifecycleTransactions.getTransaction(null);
+            java.util.concurrent.Future<MvcResult> pending;
+            try {
+                updateMember(owner, ws, memberId, roles, status, 0).andExpect(status().isOk());
+                pending = pool.submit(pendingRequest);
+                // 在持锁连接上观察真实等待关系，避免按线程启动时间猜测竞争顺序。
+                org.awaitility.Awaitility.await()
+                        .pollInSameThread()
+                        .atMost(java.time.Duration.ofSeconds(10))
+                        .until(() -> pending.isDone()
+                                || Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                                        """
+                                SELECT EXISTS (SELECT 1 FROM pg_locks
+                                  WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+                                """,
+                                        Boolean.class)));
+                assertThat(pending.isDone()).as("撤权提交前不得完成本空间写入").isFalse();
+                var independent = pool.submit(() -> createAsset(owner, other, "其他空间草稿"));
+                assertThat(independent.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                        .isNotBlank();
+                lifecycleTransactions.commit(transaction);
+            } finally {
+                if (!transaction.isCompleted()) lifecycleTransactions.rollback(transaction);
+            }
+            assertThat(pending.get(10, java.util.concurrent.TimeUnit.SECONDS)
+                            .getResponse()
+                            .getStatus())
+                    .isEqualTo(403);
+        }
+    }
+
     /** 同键并发只产生一个资产和一次成功审计，不能靠应用层先查后写碰运气。 */
     @Test
     void concurrentCommandsCreateOneBusinessResult() throws Exception {
@@ -3372,6 +3485,195 @@ class PlatformFlowIT {
                 .containsEntry("trace_id", "trace-origin");
     }
 
+    /** 暂停本地原件写入，验证同空间写锁、跨空间进度和恢复后原件的完整性。 */
+    @Test
+    void slowWriteSerializesOnlyItsWorkspace(@Autowired com.zaxxer.hikari.HikariDataSource dataSource)
+            throws Exception {
+        String owner = registerAndLogin("disk-upload");
+        String ws = createWorkspace(owner, "慢盘写入");
+        String other = createWorkspace(owner, "并行写入");
+        String target = createAsset(owner, ws, "原件目标");
+        int sizeMiB = Integer.parseInt(System.getProperty("upload.sizeMiB", "1"));
+        assertThat(sizeMiB).isBetween(1, 25);
+        byte[] bytes = "b".repeat(sizeMiB * 1024 * 1024).getBytes(StandardCharsets.UTF_8);
+        var holder = new java.util.concurrent.CompletableFuture<Integer>();
+        var release = new java.util.concurrent.CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(call -> {
+                    holder.complete(jdbcTemplate.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                    if (!release.await(12, java.util.concurrent.TimeUnit.SECONDS)) throw new IOException("等待写入恢复超时");
+                    return call.callRealMethod();
+                })
+                .when(lifecycleStorage)
+                .put(
+                        org.mockito.ArgumentMatchers.startsWith("workspaces/" + ws + "/"),
+                        org.mockito.ArgumentMatchers.any(Path.class));
+        String fileId;
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(3)) {
+            var upload = pool.submit(() -> uploadFile(owner, ws, target, "large.txt", "text/plain", bytes)
+                    .andExpect(status().isCreated())
+                    .andReturn());
+            java.util.concurrent.Future<String> blocked;
+            try {
+                int pid = holder.get(10, java.util.concurrent.TimeUnit.SECONDS);
+                blocked = pool.submit(() -> createAsset(owner, ws, "等待写入"));
+                // 将等待关系绑定到本次原件写入的会话，避免把线程调度延迟算作锁竞争。
+                org.awaitility.Awaitility.await()
+                        .atMost(java.time.Duration.ofSeconds(5))
+                        .until(() -> Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND ? = ANY(pg_blocking_pids(pid)))",
+                                Boolean.class,
+                                pid)));
+                var concurrent = pool.submit(() -> createAsset(owner, other, "独立写入"));
+                assertThat(concurrent.get(3, java.util.concurrent.TimeUnit.SECONDS))
+                        .isNotBlank();
+                assertThat(blocked.isDone()).isFalse();
+                var connections = dataSource.getHikariPoolMXBean();
+                System.out.printf(
+                        "slow-write sizeMiB=%d active=%d waiting=%d%n",
+                        sizeMiB, connections.getActiveConnections(), connections.getThreadsAwaitingConnection());
+            } finally {
+                release.countDown();
+            }
+            fileId = dataValue(upload.get(15, java.util.concurrent.TimeUnit.SECONDS), "fileId");
+            assertThat(blocked.get(10, java.util.concurrent.TimeUnit.SECONDS)).isNotBlank();
+        }
+        var stored = lifecycleFiles
+                .findById(UUID.fromString(ws), UUID.fromString(fileId))
+                .orElseThrow();
+        assertThat(stored.sizeBytes()).isEqualTo(bytes.length);
+        try (var stream = lifecycleStorage.open(stored.objectKey())) {
+            assertThat(stream.readAllBytes()).isEqualTo(bytes);
+        }
+        processing.runBatch(100);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_scan_record WHERE workspace_id=? AND file_object_id=? AND outcome='CLEAN'",
+                        Integer.class,
+                        UUID.fromString(ws),
+                        UUID.fromString(fileId)))
+                .isOne();
+    }
+
+    /** 在真实文件打开前暂停请求，让主线程完成权限或状态变更，再检查响应未交付文件。 */
+    private void revokeDuringOpen(
+            String workspaceId,
+            String fileId,
+            String path,
+            String token,
+            int expectedStatus,
+            java.util.concurrent.Callable<?> revoke)
+            throws Exception {
+        String key = lifecycleFiles
+                .findById(UUID.fromString(workspaceId), UUID.fromString(fileId))
+                .orElseThrow()
+                .objectKey();
+        var opened = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        org.mockito.Mockito.doAnswer(call -> {
+                    opened.countDown();
+                    if (!release.await(15, java.util.concurrent.TimeUnit.SECONDS)) throw new IOException("等待撤权超时");
+                    assertThat(org.springframework.transaction.support.TransactionSynchronizationManager
+                                    .isActualTransactionActive())
+                            .as("等待原件时不能持有事务")
+                            .isFalse();
+                    return call.callRealMethod();
+                })
+                .doCallRealMethod()
+                .when(lifecycleStorage)
+                .open(key);
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var response = executor.submit(
+                    () -> mockMvc.perform(get(path).header("satoken", token)).andReturn());
+            try {
+                assertThat(opened.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                        .as(path)
+                        .isTrue();
+                revoke.call();
+            } finally {
+                release.countDown();
+            }
+            assertThat(response.get(15, java.util.concurrent.TimeUnit.SECONDS)
+                            .getResponse()
+                            .getStatus())
+                    .as(path)
+                    .isEqualTo(expectedStatus);
+        }
+    }
+
+    /** 模拟磁盘打开阻塞，期间允许同空间写入和停用成员，返回字节前须重新核验资格。 */
+    @Test
+    void slowDownloadReleasesConnectionsAndRechecksAccess(@Autowired com.zaxxer.hikari.HikariDataSource dataSource)
+            throws Exception {
+        String owner = registerAndLogin("disk-owner");
+        String reader = registerAndLogin("disk-reader");
+        String ws = createWorkspace(owner, "慢盘下载");
+        String member =
+                addMember(owner, ws, reader, List.of("OPERATOR")).path("userId").asText();
+        String asset = createAsset(owner, ws, "读写并发");
+        byte[] bytes = "a".repeat(1024 * 1024).getBytes(StandardCharsets.UTF_8);
+        var uploaded = uploadFile(owner, ws, asset, "manual.txt", "text/plain", bytes)
+                .andExpect(status().isCreated())
+                .andReturn();
+        String id = dataValue(uploaded, "fileId");
+        processing.runBatch(100);
+        String key = lifecycleFiles
+                .findById(UUID.fromString(ws), UUID.fromString(id))
+                .orElseThrow()
+                .objectKey();
+        int readers = Integer.parseInt(System.getProperty("download.readers", "2"));
+        assertThat(readers).isBetween(2, dataSource.getMaximumPoolSize() - 1);
+        var entered = new java.util.concurrent.CountDownLatch(readers);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var inTransaction = new java.util.concurrent.atomic.AtomicInteger();
+        org.mockito.Mockito.doAnswer(call -> {
+                    if (org.springframework.transaction.support.TransactionSynchronizationManager
+                            .isActualTransactionActive()) inTransaction.incrementAndGet();
+                    entered.countDown();
+                    if (!release.await(15, java.util.concurrent.TimeUnit.SECONDS)) throw new IOException("等待读取超时");
+                    return call.callRealMethod();
+                })
+                .when(lifecycleStorage)
+                .open(key);
+        String url = "/api/v1/workspaces/" + ws + "/files/" + id + "/content";
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(readers)) {
+            var requests = new java.util.ArrayList<java.util.concurrent.Future<MvcResult>>();
+            try {
+                for (int i = 0; i < readers; i++) {
+                    String token = i == 0 ? reader : owner;
+                    requests.add(pool.submit(() ->
+                            mockMvc.perform(get(url).header("satoken", token)).andReturn()));
+                }
+                assertThat(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                var connections = dataSource.getHikariPoolMXBean();
+                System.out.printf(
+                        "slow-download readers=%d transactions=%d active=%d waiting=%d%n",
+                        readers,
+                        inTransaction.get(),
+                        connections.getActiveConnections(),
+                        connections.getThreadsAwaitingConnection());
+                assertThat(createAsset(owner, ws, "等待期间写入")).isNotBlank();
+                updateMember(owner, ws, member, List.of("OPERATOR"), "DISABLED", 0)
+                        .andExpect(status().isOk());
+            } finally {
+                release.countDown();
+            }
+            for (int i = 0; i < readers; i++) {
+                var response = requests.get(i)
+                        .get(15, java.util.concurrent.TimeUnit.SECONDS)
+                        .getResponse();
+                assertThat(response.getStatus()).isEqualTo(i == 0 ? 403 : 200);
+                if (i != 0) assertThat(response.getContentAsByteArray()).isEqualTo(bytes);
+            }
+        }
+        assertThat(inTransaction.get()).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id=? AND object_id=? AND action='FILE_DOWNLOAD' AND outcome='SUCCESS'",
+                        Integer.class,
+                        UUID.fromString(ws),
+                        UUID.fromString(id)))
+                .isEqualTo(readers - 1);
+    }
+
     /** 扫描失败和普通重试保持源链路，终态失败后的新上传启动新链路而不复用旧请求。 */
     @Test
     void scanRetryKeepsTraceAndNewAttemptRebindsTrace() throws Exception {
@@ -3390,10 +3692,16 @@ class PlatformFlowIT {
                         .andReturn(),
                 "fileId");
         processing.runBatch(100);
-        jdbcTemplate.update(
-                "UPDATE file_processing_task SET available_at=now()-interval '1 second' WHERE workspace_id=? AND file_object_id=?",
-                UUID.fromString(ws),
-                UUID.fromString(id));
+        // 领取服务使用应用时钟。沿用该时钟写入的创建时间，避免数据库容器时钟漂移使重试仍未到期。
+        assertThat(jdbcTemplate.update(
+                        """
+                        UPDATE file_processing_task SET available_at=created_at
+                        WHERE workspace_id=? AND file_object_id=? AND status='PENDING'
+                          AND attempts=1 AND available_at>created_at
+                        """,
+                        UUID.fromString(ws),
+                        UUID.fromString(id)))
+                .isOne();
         processing.runBatch(100);
         mockMvc.perform(get(root + "/operations/metrics")
                         .header("satoken", owner)
@@ -3761,12 +4069,28 @@ class PlatformFlowIT {
         mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/assets/{assetId}/files", workspaceId, firstAsset)
                         .header("satoken", token))
                 .andExpect(status().isForbidden());
+        // 同一个物理文件仍挂在独立资产上，按文件名和扩展名筛选都只能命中未撤回的关联。
+        String library = "/api/v1/workspaces/" + workspaceId + "/assets";
+        mockMvc.perform(get(library).header("satoken", token).param("keyword", ".txt"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(secondAsset));
+        mockMvc.perform(get(library).header("satoken", token).param("extension", "txt"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(secondAsset));
         mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/files/{fileId}/content", workspaceId, fileId)
                         .header("satoken", token))
                 .andExpect(status().isOk());
         mockMvc.perform(post("/api/v1/workspaces/{workspaceId}/assets/{assetId}/withdraw", workspaceId, secondAsset)
                         .header("satoken", token))
                 .andExpect(status().isOk());
+        mockMvc.perform(get(library).header("satoken", token).param("keyword", ".txt"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(get(library).header("satoken", token).param("keyword", "First asset"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(firstAsset));
         mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/files/{fileId}/content", workspaceId, fileId)
                         .header("satoken", token))
                 .andExpect(status().isForbidden());
@@ -3880,11 +4204,18 @@ class PlatformFlowIT {
         mockMvc.perform(get(root + "/" + secondId + "/decisions").header("satoken", reviewer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].reason").value("Needs revision"));
-        mockMvc.perform(post(root + "/" + versionId + "/withdraw")
-                        .header("satoken", owner)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 4, "reason", "Outdated"))))
-                .andExpect(status().isOk());
+        revokeDuringOpen(
+                workspaceId,
+                fileId,
+                root + "/" + versionId + "/files/" + fileId + "/content",
+                owner,
+                403,
+                () -> mockMvc.perform(post(root + "/" + versionId + "/withdraw")
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(
+                                        Map.of("lockVersion", 4, "reason", "Outdated"))))
+                        .andExpect(status().isOk()));
         mockMvc.perform(get(root + "/" + versionId + "/files/" + fileId + "/content")
                         .header("satoken", owner))
                 .andExpect(status().isForbidden());
@@ -4074,6 +4405,25 @@ class PlatformFlowIT {
                 .andExpect(status().isCreated())
                 .andReturn();
         String firstDeliverableId = dataValue(firstDeliverable, "id");
+        String download = workOrdersRoot + "/" + orderId + "/deliverables/" + firstDeliverableId + "/files/" + fileId
+                + "/content";
+        mockMvc.perform(get(download).header("satoken", producer))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes("case v1".getBytes(StandardCharsets.UTF_8)));
+        revokeDuringOpen(
+                workspaceId,
+                fileId,
+                download,
+                producer,
+                409,
+                () -> jdbcTemplate.update(
+                        "UPDATE file_object SET security_status='SCANNING' WHERE workspace_id=? AND id=?",
+                        UUID.fromString(workspaceId),
+                        UUID.fromString(fileId)));
+        jdbcTemplate.update(
+                "UPDATE file_object SET security_status='CLEAN' WHERE workspace_id=? AND id=?",
+                UUID.fromString(workspaceId),
+                UUID.fromString(fileId));
         mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/deliverables/" + firstDeliverableId + "/review")
                         .header("satoken", reviewer)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -4327,13 +4677,27 @@ class PlatformFlowIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.feedback.status").value("ACTIONED"))
                 .andExpect(jsonPath("$.data.actions[0].requirementId").isNotEmpty());
-        mockMvc.perform(post(releasesRoot + "/" + releaseId + "/invalidate")
-                        .header("satoken", owner)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("lockVersion", 2, "reason", "内容发现需补充授权"))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("INVALIDATED"))
-                .andExpect(jsonPath("$.data.dispositions[0].status").value("PENDING_DISPOSITION"));
+        revokeDuringOpen(
+                workspaceId,
+                fileId,
+                claimsRoot + "/" + claimId + "/files/" + fileId + "/content",
+                consumer,
+                403,
+                () -> mockMvc.perform(post(releasesRoot + "/" + releaseId + "/invalidate")
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(
+                                        Map.of("lockVersion", 2, "reason", "内容发现需补充授权"))))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.status").value("INVALIDATED"))
+                        .andExpect(jsonPath("$.data.dispositions[0].status").value("PENDING_DISPOSITION")));
+        // 失效前的一次下载是唯一有效证据，被中断的取用不能再登记。
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM claim_access_event WHERE workspace_id=? AND claim_id=? AND event_type='DOWNLOADED'",
+                        Integer.class,
+                        UUID.fromString(workspaceId),
+                        UUID.fromString(claimId)))
+                .isOne();
         mockMvc.perform(get(reportUrl).header("satoken", owner))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].confirmed").value(1))
@@ -4737,6 +5101,183 @@ class PlatformFlowIT {
                         .param("createdTo", "2020-01-01T00:00:00Z")
                         .header("satoken", owner))
                 .andExpect(status().isBadRequest());
+    }
+
+    /** 全有效批次从实际上传走到版本建档，默认小样本回归，可按需扩大至千行。 */
+    @Test
+    void validImportPreservesEachFileAndVersionOnReplay() throws Exception {
+        int size = Integer.parseInt(System.getProperty("import.validRows", "5"));
+        assertThat(size).isBetween(1, 1000);
+        String owner = registerAndLogin("csv-valid");
+        String ws = createWorkspace(owner, "全有效批次");
+        String root = "/api/v1/workspaces/" + ws;
+        String batch = createUploadBatchForTest(owner, root);
+        var files = new java.util.ArrayList<String>();
+        var csv = new StringBuilder(
+                "external_key,title,type_code,file_key,scenario_code,tags,source_label,license_ref,valid_from,valid_to\n");
+        for (int i = 0; i < size; i++) {
+            String name = "input-" + i + ".txt";
+            var uploaded = uploadJob(
+                            owner, ws, batch, name, "text/plain", ("独立材料正文" + i).getBytes(StandardCharsets.UTF_8))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+            files.add(dataValue(uploaded, "fileId"));
+            csv.append("ITEM-")
+                    .append(i)
+                    .append(",材料")
+                    .append(i)
+                    .append(",guide,")
+                    .append(name)
+                    .append(",internal,培训,自制,LIC-01,2027-04-01,2027-04-30\n");
+        }
+        assertThat(files).doesNotHaveDuplicates().doesNotContainNull();
+        processing.runBatch(size * 2 + 100);
+        String url = root + "/import-jobs";
+        var file = new MockMultipartFile(
+                "file", "valid.csv", "text/csv", csv.toString().getBytes(StandardCharsets.UTF_8));
+        var preview = dataNode(mockMvc.perform(
+                        multipart(url).file(file).param("batchId", batch).header("satoken", owner))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.totalRows").value(size))
+                .andReturn());
+        for (int i = 0; i < size; i++) {
+            var row = preview.path("rows").path(i);
+            assertThat(row.path("fileId").asText()).isEqualTo(files.get(i));
+            assertThat(row.path("suggestedResult").asText()).isEqualTo("CREATE_ASSET");
+        }
+        String confirm = url + "/" + preview.path("id").asText() + "/confirm";
+        var assetIds = new java.util.HashSet<UUID>();
+        var versionIds = new java.util.HashSet<UUID>();
+        JsonNode first = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var rows = dataNode(mockMvc.perform(post(confirm)
+                                    .header("satoken", owner)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"decisions\":[]}"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.data.createdCount").value(size))
+                            .andExpect(jsonPath("$.data.failedCount").value(0))
+                            .andExpect(jsonPath("$.data.rows.length()").value(size))
+                            .andReturn())
+                    .path("rows");
+            for (int i = 0; i < size; i++) {
+                var row = rows.get(i);
+                if (first != null) assertThat(row).as("重放第 %d 行", i + 2).isEqualTo(first.get(i));
+                assertThat(row.path("createdAt"))
+                        .isEqualTo(preview.path("rows").get(i).path("createdAt"));
+                assertThat(row.path("rowNo").asInt()).isEqualTo(i + 2);
+                assertThat(row.path("resultFileId").asText()).isEqualTo(files.get(i));
+                assertThat(row.path("resultStatus").asText()).isEqualTo("CREATED");
+                assetIds.add(UUID.fromString(row.path("resultAssetId").asText()));
+                versionIds.add(UUID.fromString(row.path("resultVersionId").asText()));
+            }
+            first = rows;
+        }
+        assertThat(assetIds).hasSize(size);
+        assertThat(versionIds).hasSize(size);
+        // 每份文件只有首次上传事件，关联与重放不再占用中继队列，证据与关联审计仍须逐份保留。
+        assertThat(jdbcTemplate.queryForObject(
+                        """
+                        SELECT count(*) FROM file_object f
+                        WHERE f.workspace_id=? AND f.security_status='CLEAN'
+                          AND (SELECT count(*) FROM outbox_event e
+                            WHERE e.workspace_id=f.workspace_id AND e.aggregate_id=f.id AND e.event_type='FILE_UPLOADED')=1
+                          AND (SELECT count(*) FROM file_scan_record s
+                            WHERE s.workspace_id=f.workspace_id AND s.file_object_id=f.id AND s.outcome='CLEAN')=1
+                          AND (SELECT count(*) FROM audit_event a
+                            WHERE a.workspace_id=f.workspace_id AND a.object_id=f.id
+                              AND a.action='FILE_UPLOAD' AND a.outcome='SUCCESS')=1
+                        """,
+                        Integer.class,
+                        UUID.fromString(ws)))
+                .isEqualTo(size);
+        assertThat(jdbcTemplate.queryForList(
+                        "SELECT id FROM asset WHERE workspace_id=?", UUID.class, UUID.fromString(ws)))
+                .containsExactlyInAnyOrderElementsOf(assetIds);
+        assertThat(jdbcTemplate.queryForList(
+                        "SELECT id FROM asset_version WHERE workspace_id=?", UUID.class, UUID.fromString(ws)))
+                .containsExactlyInAnyOrderElementsOf(versionIds);
+    }
+
+    /** 覆盖默认千行边界、批次末行、部分失败和重放，所有输入均为容器内合成数据。 */
+    @Test
+    void thousandRowImportReconcilesLastRowAndRejectsOverflow() throws Exception {
+        int samples = Integer.parseInt(System.getProperty("import.samples", "1"));
+        assertThat(samples).isBetween(1, 10);
+        for (int i = 0; i < samples; i++) verifyThousandRowImport();
+    }
+
+    /** 每轮使用独立成员与工作空间，避免上一轮建档影响重复内容判定。 */
+    private void verifyThousandRowImport() throws Exception {
+        String owner = registerAndLogin("csv-scale-owner");
+        String ws = createWorkspace(owner, "导入行数对账");
+        String root = "/api/v1/workspaces/" + ws;
+        String batch = dataValue(
+                mockMvc.perform(post(root + "/upload-batches").header("satoken", owner))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        uploadJob(owner, ws, batch, "ready.txt", "text/plain", "可登记的讲义".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated());
+        processing.runBatch(100);
+        var csv = new StringBuilder(
+                "external_key,title,type_code,file_key,scenario_code,tags,source_label,license_ref,valid_from,valid_to\n");
+        for (int n = 1; n <= 1000; n++) {
+            csv.append("ROW-")
+                    .append(n)
+                    .append(",材料")
+                    .append(n)
+                    .append(",guide,")
+                    .append(n == 1000 ? "ready.txt" : "missing-" + n + ".txt")
+                    .append(",internal,培训,自制,LIC-01,2027-04-01,2027-04-30\n");
+        }
+        String url = root + "/import-jobs";
+        var overflow = new MockMultipartFile(
+                "file",
+                "overflow.csv",
+                "text/csv",
+                (csv + "ROW-1001,多余行,guide,extra.txt,internal,,,,,\n").getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart(url).file(overflow).param("batchId", batch).header("satoken", owner))
+                .andExpect(status().isBadRequest());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM import_job WHERE workspace_id=?", Integer.class, UUID.fromString(ws)))
+                .isZero();
+        var file = new MockMultipartFile(
+                "file", "bulk.csv", "text/csv", csv.toString().getBytes(StandardCharsets.UTF_8));
+        MvcResult preview = mockMvc.perform(
+                        multipart(url).file(file).param("batchId", batch).header("satoken", owner))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.totalRows").value(1000))
+                .andExpect(jsonPath("$.data.rows.length()").value(1000))
+                .andExpect(jsonPath("$.data.rows[999].rowNo").value(1001))
+                .andExpect(jsonPath("$.data.rows[999].suggestedResult").value("CREATE_ASSET"))
+                .andReturn();
+        String job = dataValue(preview, "id");
+        String confirm = url + "/" + job + "/confirm";
+        for (int attempt = 0; attempt < 2; attempt++) {
+            MvcResult result = mockMvc.perform(post(confirm)
+                            .header("satoken", owner)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"decisions\":[]}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.createdCount").value(1))
+                    .andExpect(jsonPath("$.data.failedCount").value(999))
+                    .andExpect(jsonPath("$.data.rows.length()").value(1000))
+                    .andReturn();
+            var rows = objectMapper
+                    .readTree(result.getResponse().getContentAsByteArray())
+                    .path("data")
+                    .path("rows");
+            for (int i = 0; i < 1000; i++) {
+                var row = rows.get(i);
+                assertThat(row.path("rowNo").asInt()).isEqualTo(i + 2);
+                assertThat(row.path("resultStatus").asText()).isEqualTo(i == 999 ? "CREATED" : "FAILED");
+                if (i < 999) assertThat(row.path("resultCode").asText()).isEqualTo("FILE_NOT_FOUND");
+            }
+        }
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM asset WHERE workspace_id=?", Integer.class, UUID.fromString(ws)))
+                .isOne();
     }
 
     @Test
@@ -5148,6 +5689,28 @@ class PlatformFlowIT {
                         .param("extension", "txt")
                         .param("keyword", "visible"))
                 .andExpect(jsonPath("$.data.items.length()").value(1));
+        // 同一资产的其他扩展名或不可见附件不能代替匹配文件，多份符合的附件也只返回一行。
+        uploadFile(author, ws, id, "Visible-two.txt", "text/plain", "第二份".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated());
+        uploadFile(author, ws, id, "Notes.md", "text/markdown", "笔记".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated());
+        for (String term : List.of("教学", "visible")) {
+            mockMvc.perform(get(path)
+                            .header("satoken", author)
+                            .param("extension", "txt")
+                            .param("keyword", term))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.items.length()").value(1))
+                    .andExpect(jsonPath("$.data.items[0].id").value(id));
+        }
+        for (String term : List.of("private_", "notes")) {
+            mockMvc.perform(get(path)
+                            .header("satoken", author)
+                            .param("extension", "txt")
+                            .param("keyword", term))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.items").isEmpty());
+        }
     }
 
     /** 即使空间可读，个人目录也不在成员间共享。范围收窄后目录不能恢复内容访问权。 */

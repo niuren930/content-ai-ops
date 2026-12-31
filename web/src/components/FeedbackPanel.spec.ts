@@ -67,7 +67,7 @@ describe('FeedbackPanel', () => {
 })
 
 /** 共享接口桩保留不同记录的真实标识和状态。 */
-function panel(rows: FeedbackView[], permissions: WorkspacePermission[] = ['FEEDBACK_READ'], methods: object = {}) {
+function panel(rows: FeedbackView[], permissions: WorkspacePermission[] = ['FEEDBACK_READ'], methods: object = {}, attach = false) {
   const api = {
     /** 按原本的本地算法构造服务端分页面，检测漏传的筛选条件。 */
     listFeedback: vi.fn(async (space: string, status: FeedbackStatus | '', index: number, size: number, filter: FeedbackQuery) => {
@@ -101,6 +101,7 @@ function panel(rows: FeedbackView[], permissions: WorkspacePermission[] = ['FEED
     ...methods,
   } as unknown as PlatformApi
   const wrapper = mount(FeedbackPanel, {
+    attachTo: attach ? document.body : undefined,
     props: { api, workspaceId: 'workspace-1', timezone: 'Asia/Shanghai', permissions, userId: 'user-1' },
   })
   /** 等待接口回执，按可见按钮名称操作。 */
@@ -162,6 +163,48 @@ describe('反馈统计与记录联动', () => {
     expect(wrapper.get('.feedback-detail h2').text()).toBe('顾问咨询使用新版')
     await click('清空筛选')
     expect(wrapper.findAll('.choice')).toHaveLength(5)
+  })
+
+  it('调整周期保留键盘焦点，图表回查定位队列，返回时恢复到原场景', async () => {
+    const { wrapper, click } = panel([feedback], ['FEEDBACK_READ'], {}, true)
+    try {
+      await flushPromises()
+      await click('统计分析')
+      const period = wrapper.get<HTMLButtonElement>('.period button:last-child')
+      period.element.focus()
+      await period.trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get('.period button:last-child').element)
+      const scenario = wrapper.get<HTMLButtonElement>('.scenarios button')
+      scenario.element.focus()
+      await scenario.trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get('aside h2').element)
+      await click('返回报表')
+      expect(document.activeElement).toBe(wrapper.get('.scenarios button').element)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('快速切换来源时隐藏旧数字和打印入口，迟到的旧汇总不能覆盖当前来源', async () => {
+    const { wrapper, click, api } = panel([feedback], ['FEEDBACK_READ', 'EXPORT_DATA'])
+    await flushPromises()
+    await click('统计分析')
+    await click('全部')
+    const original = await api.feedbackReport('workspace-1', 0, '')
+    let finish!: (value: typeof original) => void
+    vi.mocked(api.feedbackReport).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await wrapper.get('[aria-label="反馈来源"]').setValue('direct')
+    expect(wrapper.find('.figures').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('打印报表')
+    await wrapper.get('[aria-label="反馈来源"]').setValue('linked')
+    await flushPromises()
+    finish(original)
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂无可统计的反馈')
+    expect(wrapper.find('.figures').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('跨夏令时的日期连续，最后一组不超出区间', () => {

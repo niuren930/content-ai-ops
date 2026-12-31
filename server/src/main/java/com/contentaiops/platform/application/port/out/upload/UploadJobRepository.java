@@ -5,6 +5,7 @@ import com.contentaiops.platform.domain.upload.UploadBatch;
 import com.contentaiops.platform.domain.upload.UploadJob;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** 上传批次与上传任务的持久化端口；查询始终限定工作空间。 */
@@ -47,6 +48,9 @@ public interface UploadJobRepository {
 
     /** 按工作空间与任务 ID 查询并锁定任务行，用于串行化确认和取消。 */
     Optional<UploadJob> lockById(UUID workspaceId, UUID jobId);
+
+    /** 在当前事务内按固定顺序锁定指定任务，缺失或其他空间的任务不返回。 */
+    List<UploadJob> lockByIds(UUID workspaceId, Set<UUID> jobIds);
 
     /** 按工作空间与筛选条件分页查询上传任务，按创建时间倒序。 */
     List<UploadJob> list(UUID workspaceId, UploadJobFilter filter, long offset, int limit);

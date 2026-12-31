@@ -12,14 +12,20 @@ import com.contentaiops.platform.domain.upload.UploadJobStatus;
 import com.contentaiops.platform.infrastructure.mapper.UploadJobMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.UploadBatchRow;
 import com.contentaiops.platform.infrastructure.persistence.entity.UploadJobRow;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Repository;
 
 /** 上传批次与上传任务持久化适配器，所有读写都限定工作空间。 */
 @Repository
 public class UploadJobRepositoryImpl implements UploadJobRepository {
+    /** 单条语句最多绑定标准千行批次的任务数，部署调高导入上限时仍限制参数数量。 */
+    private static final int LOCK_BATCH_SIZE = 1000;
+
     private final UploadJobMapper mapper;
 
     /** 创建上传任务持久化适配器并注入 Mapper。 */
@@ -115,6 +121,19 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
     @Override
     public Optional<UploadJob> lockById(UUID workspaceId, UUID jobId) {
         return Optional.ofNullable(mapper.lockJob(workspaceId, jobId)).map(this::toDomain);
+    }
+
+    /** 全局按 UUID 文本排序再分批，避免 Java 有符号 UUID 比较与数据库行锁次序不同。 */
+    @Override
+    public List<UploadJob> lockByIds(UUID workspaceId, Set<UUID> jobIds) {
+        var ordered =
+                jobIds.stream().sorted(Comparator.comparing(UUID::toString)).toList();
+        List<UploadJob> locked = new ArrayList<>(ordered.size());
+        for (int start = 0; start < ordered.size(); start += LOCK_BATCH_SIZE) {
+            var batch = ordered.subList(start, Math.min(start + LOCK_BATCH_SIZE, ordered.size()));
+            mapper.lockJobs(workspaceId, batch).stream().map(this::toDomain).forEach(locked::add);
+        }
+        return locked;
     }
 
     /** 按筛选条件分页查询上传任务。 */

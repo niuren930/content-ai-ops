@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import type { FeedbackDetail, FeedbackSummary, FeedbackStatus, FeedbackView, WorkspacePermission } from '../types/api'
 import { errorMessageOf } from '../api/feedback'
@@ -42,6 +42,11 @@ const detailError = ref('')
 const notice = ref('')
 /** 报表独立读取，不能由当前页推算。 */
 const report = ref<FeedbackSummary>()
+const chart = ref<InstanceType<typeof FeedbackReport>>()
+const queueHeading = ref<HTMLElement>()
+/** 只在用户通过「返回报表」返回时恢复，不影响主动切换标签。 */
+let chartPoint = ''
+let restorePoint = ''
 const period = ref(30)
 const source = ref<FeedbackScope['source']>('')
 const scope = ref<FeedbackScope>()
@@ -100,11 +105,19 @@ async function refresh() {
   detailError.value = ''
   rows.value = []
   hasMore.value = false
-  report.value = undefined
+  const point = restorePoint
+  restorePoint = ''
+  if (tab.value !== 'report') report.value = undefined
   try {
     if (tab.value === 'report') {
       const data = await props.api.feedbackReport(workspace, period.value, source.value)
-      if (current()) report.value = data
+      if (current()) {
+        report.value = data
+        // 刷新期间用户已转到别处时保留新的焦点。
+        if (point) void nextTick(() => {
+          if (current() && document.activeElement === document.body) chart.value?.restore(point)
+        })
+      }
       return
     }
     const pending = status.value === 'pending'
@@ -115,24 +128,42 @@ async function refresh() {
     hasMore.value = data.hasMore
     if (!data.items.length && page.value > 0) page.value = 0
   } catch (cause) {
-    if (current()) error.value = errorMessageOf(cause)
+    if (current()) {
+      report.value = undefined
+      error.value = errorMessageOf(cause)
+    }
   } finally {
     if (current()) loading.value = false
   }
 }
 
 /** 从图表进入时将状态放进可编辑的筛选框，其余范围用可清除的标签显示。 */
-function inspect(filter: FeedbackScope) {
+function inspect(filter: FeedbackScope, point: string) {
+  chartPoint = point
   const { status: group, ...range } = filter
   scope.value = range
   status.value = group ?? ''
   keyword.value = ''
   tab.value = 'queue'
+  void nextTick(() => queueHeading.value?.focus())
+}
+
+/** 重新鉴权读完报表再定位原分组。 */
+function returnToReport() {
+  restorePoint = chartPoint
+  tab.value = 'report'
+}
+
+/** 翻页后焦点离开即将暂时禁用的分页按钮，定位到队列标题。 */
+function changePage(value: number) {
+  page.value = value
+  queueHeading.value?.focus()
 }
 
 /** 同时清掉图表来源与队列条件。 */
 function clearFilters() {
   scope.value = undefined
+  chartPoint = restorePoint = ''
   keyword.value = status.value = ''
 }
 
@@ -214,17 +245,17 @@ watch([rows, tab, loading, creating], () => {
       <template v-else-if="canRead">
         <RequestFeedback :error="error" :notice="tab === 'queue' ? notice : ''" :pending="loading || busy" reload-label="重新读取当前状态" @reload="refresh" />
         <p v-if="loading" role="status" class="muted">{{ tab === 'report' ? '正在汇总可见反馈…' : '正在读取反馈记录…' }}</p>
-        <FeedbackReport v-if="report && tab === 'report'" v-model:period="period" v-model:source="source" :report="report" :printable="canExport" @inspect="inspect" />
+        <FeedbackReport v-if="report && tab === 'report'" ref="chart" :loading="loading" v-model:period="period" v-model:source="source" :report="report" :printable="canExport" @inspect="inspect" />
         <div v-else-if="tab === 'queue'" class="queue">
           <aside class="form-stack">
             <div class="fb-row">
-              <h2>反馈记录 · 本页 {{ rows.length }} 条</h2>
+              <h2 ref="queueHeading" tabindex="-1">反馈记录<span aria-live="polite">{{ !loading && !error ? ' · 本页 ' + rows.length + ' 条' : '' }}</span></h2>
               <button v-if="scope || keyword || status" class="quiet" :disabled="busy" @click="clearFilters">清空筛选</button>
             </div>
             <div v-if="scope" class="range">
               {{ scope.start }} 至 {{ scope.end }}{{ scope.source === 'linked' ? ' · 关联领取' : scope.source ? ' · 未关联领取' : '' }}
               <span v-if="scope.scenario"> · {{ scope.scenario }}</span>
-              <button class="quiet" :disabled="busy" @click="tab = 'report'">返回报表</button>
+              <button class="quiet" :disabled="busy" @click="returnToReport">返回报表</button>
             </div>
             <input v-model="keyword" type="search" :disabled="busy" aria-label="搜索反馈" placeholder="搜索场景、反馈内容或关联 ID" />
             <select v-model="status" :disabled="busy" aria-label="状态筛选">
@@ -238,7 +269,7 @@ watch([rows, tab, loading, creating], () => {
                 <small>{{ distributionTime(row.updatedAt, timezone) }} · 版本 {{ row.assetVersionId.slice(0,8) }}</small>
               </button>
             </div>
-            <UiPager v-if="page || hasMore" v-model="page" :count="rows.length" :size="size" :has-more="hasMore" :inert="busy || loading" />
+            <UiPager v-if="page || hasMore" :model-value="page" @update:model-value="changePage" :count="rows.length" :size="size" :has-more="hasMore" :inert="busy || loading" />
           </aside>
           <div v-if="!loading && !error && !rows.length" class="panel empty-state">
             <strong>{{ filtering ? '没有匹配的反馈' : '当前没有可见反馈' }}</strong>

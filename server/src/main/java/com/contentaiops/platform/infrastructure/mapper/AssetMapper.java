@@ -190,16 +190,38 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             + " AND NOT (wo.path IN ('CREATE','SOURCE') AND wo.status = 'PUBLISHED'))")
     boolean staging(@Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId);
 
-    /** 检索与文件列表使用完全相同的本人关联判定。 */
-    String FILE_MATCH =
-            "EXISTS (SELECT 1 FROM asset_file af JOIN file_object fo ON fo.workspace_id=af.workspace_id AND fo.id=af.file_object_id WHERE af.workspace_id=a.workspace_id AND af.asset_id=a.id AND a.status != 'WITHDRAWN' "
-                    + "<if test='library.restrictedFiles'> AND " + AssetFileMapper.FILE_VISIBLE + " </if>"
-                    + "<if test=\"library.extension != ''\"> AND lower(right(fo.original_name,length(#{library.extension})+1)) = concat('.',lower(#{library.extension})) </if>";
+    /** 附件按空间匹配，扩展名和文件名都只在用户可见的同一份附件上判断。 */
+    String VISIBLE_FILES =
+            " FROM asset_file af JOIN file_object fo ON fo.workspace_id=af.workspace_id AND fo.id=af.file_object_id WHERE af.workspace_id=#{workspaceId} "
+                    + "<if test='library.restrictedFiles'> AND " + AssetFileMapper.FILE_VISIBLE + " </if>";
+
+    /** 精确标签已收窄候选时按资产查找其他标签，普通关键词则按空间生成匹配集合。 */
+    String TITLE_OR_LABEL =
+            """
+            strpos(lower(a.title),lower(#{library.keyword})) &gt; 0
+            OR a.id IN (SELECT t.asset_id FROM asset_label t WHERE t.workspace_id=#{workspaceId}
+                  <if test="library.label != ''">AND t.asset_id=a.id</if>
+                  AND strpos(lower(t.label),lower(#{library.keyword})) &gt; 0)
+            """;
 
     /** 共用授权与暂存过滤。标题按字面子串匹配，排序仅允许预定义分支，末尾按标识稳定分页。 */
     @Select(
             "<script>SELECT a.* FROM asset a "
                     + "<if test='library != null and library.view != null'> LEFT JOIN asset_bookmark b ON b.workspace_id=a.workspace_id AND b.asset_id=a.id AND b.owner_id=#{personal.ownerId} </if>"
+                    + """
+              <if test="library != null and library.extension != ''">
+                JOIN (SELECT af.asset_id
+                  <if test="library.files and library.keyword != ''">
+                    , bool_or(strpos(lower(fo.original_name),lower(#{library.keyword})) &gt; 0) AS matches_name
+                  </if>
+                """
+                    + VISIBLE_FILES
+                    + """
+                  AND lower(right(fo.original_name,length(#{library.extension})+1)) = concat('.',lower(#{library.extension}))
+                  GROUP BY af.asset_id
+                ) matching_files ON matching_files.asset_id=a.id
+              </if>
+              """
                     + "WHERE a.workspace_id = #{workspaceId} AND " + HIDE_STAGING
                     + "<if test='actorId != null and broad != true'> AND " + VISIBLE + "</if>"
                     + """
@@ -226,23 +248,20 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
                 <if test="library.label != ''">
                   AND EXISTS (SELECT 1 FROM asset_label t WHERE t.workspace_id=a.workspace_id AND t.asset_id=a.id AND t.label=#{library.label})
                 </if>
-                <if test="library.extension != ''">
-                  AND
-                  """
-                    + FILE_MATCH + ") "
-                    + """
-                </if>
+                <if test="library.extension != ''">AND a.status != 'WITHDRAWN'</if>
                 <if test="library.keyword != ''">
-                  AND (strpos(lower(a.title),lower(#{library.keyword})) &gt; 0
-                    OR EXISTS (SELECT 1 FROM asset_label t WHERE t.workspace_id=a.workspace_id AND t.asset_id=a.id AND strpos(lower(t.label),lower(#{library.keyword})) &gt; 0)
-                    <if test="library.files">
-                      OR
-                      """
-                    + FILE_MATCH
+                  AND (
+                    <if test="library.files and library.extension != ''">matching_files.matches_name OR</if>
+                  """
+                    + TITLE_OR_LABEL
                     + """
-                        AND strpos(lower(fo.original_name),lower(#{library.keyword})) &gt; 0)
-                    </if>
-                  )
+                    <if test="library.files and library.extension == ''">
+                      OR (a.status != 'WITHDRAWN' AND a.id IN (SELECT af.asset_id
+                    """
+                    + VISIBLE_FILES
+                    + """
+                        AND strpos(lower(fo.original_name),lower(#{library.keyword})) &gt; 0))
+                    </if>)
                 </if>
               </if>
               <if test="title != ''"> AND strpos(lower(a.title), lower(#{title})) &gt; 0 </if>

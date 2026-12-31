@@ -5,6 +5,7 @@ import com.contentaiops.platform.infrastructure.persistence.entity.WorkspaceEnti
 import java.util.List;
 import java.util.UUID;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -12,6 +13,8 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface WorkspaceMapper extends BaseMapper<WorkspaceEntity> {
     /** 资格变更使用 FOR NO KEY UPDATE 串行化，允许独立拒绝审计取得外键键共享锁，避免请求等待自身事务。 */
+    // 等锁前读到的成员或角色可能已失效，清空当前会话的查询缓存，确保锁内复查访问数据库。
+    @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
     @Select("SELECT id::text FROM workspace WHERE id = #{workspaceId} FOR NO KEY UPDATE")
     String lockQualification(@Param("workspaceId") UUID workspaceId);
 

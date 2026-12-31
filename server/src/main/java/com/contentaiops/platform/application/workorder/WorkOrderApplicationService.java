@@ -24,7 +24,6 @@ import com.contentaiops.platform.domain.file.*;
 import com.contentaiops.platform.domain.planning.*;
 import com.contentaiops.platform.domain.workorder.*;
 import com.contentaiops.platform.domain.workspace.*;
-import java.io.IOException;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -590,7 +589,6 @@ public class WorkOrderApplicationService {
     }
 
     /** 下载稿件文件内容：校验可见性、文件归属与安全扫描状态，读取成功时记录下载审计。 */
-    @Transactional(readOnly = true)
     public DownloadedFile downloadDeliverable(
             UUID workspaceId,
             UUID workOrderId,
@@ -598,7 +596,26 @@ public class WorkOrderApplicationService {
             UUID fileId,
             UUID actorId,
             RequestMetadata request) {
-        // 校验读取权限、制作单可见性及文件属于该稿件版本
+        var file = requireDeliverableFile(workspaceId, workOrderId, deliverableId, fileId, actorId, request);
+        return DownloadedFile.open(storage, file, "文件内容暂时不可读取", () -> {
+            DownloadedFile.requireSameObject(
+                    file, requireDeliverableFile(workspaceId, workOrderId, deliverableId, fileId, actorId, request));
+            audit.recordReadSuccess(
+                    AuditContext.actor(workspaceId, actorId, request),
+                    AuditAction.FILE_DOWNLOAD,
+                    "DeliverableVersion",
+                    deliverableId);
+        });
+    }
+
+    /** 稿件文件打开前后均校验读取权限、制作单可见性及文件归属。 */
+    private ContentFile requireDeliverableFile(
+            UUID workspaceId,
+            UUID workOrderId,
+            UUID deliverableId,
+            UUID fileId,
+            UUID actorId,
+            RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_READ, request);
         WorkOrder order = requireOrder(workspaceId, workOrderId);
         requireVisible(context, order);
@@ -611,18 +628,7 @@ public class WorkOrderApplicationService {
                 files.findById(workspaceId, fileId).orElseThrow(() -> new ApplicationExceptions.NotFound("文件不存在"));
         // 按安全扫描状态限制下载：隔离或扫描失败禁止，扫描中暂不可下载
         FileDownloadPolicy.DELIVERY.requireClean(file);
-        try {
-            var stream = storage.open(file.objectKey());
-            // 文件内容成功打开后记录下载审计
-            audit.recordReadSuccess(
-                    AuditContext.actor(workspaceId, actorId, request),
-                    AuditAction.FILE_DOWNLOAD,
-                    "DeliverableVersion",
-                    deliverableId);
-            return new DownloadedFile(file, stream);
-        } catch (IOException exception) {
-            throw new ApplicationExceptions.StorageFailure("文件内容暂时不可读取", exception);
-        }
+        return file;
     }
 
     /** 锁定制作单并校验乐观锁版本，返回最新制作单快照。 */

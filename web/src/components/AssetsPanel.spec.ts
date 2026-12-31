@@ -169,6 +169,36 @@ describe('远程资产目录', () => {
     wrapper.unmount()
   })
 
+  it('翻页后定位新结果，返回时恢复到原内容，内容移除后回到搜索', async () => {
+    let removed = false
+    const wrapper = catalog(async input => {
+      const page = Number(new URL(String(input), 'http://localhost').searchParams.get('page'))
+      return Response.json({ data: { items: removed ? [] : [asset], size: 12, page, hasMore: page === 0 } })
+    })
+    try {
+      await flushPromises()
+      const next = wrapper.get<HTMLButtonElement>('[aria-label="下一页"]')
+      next.element.focus()
+      await next.trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.get('.asset-list').element)
+      expect(wrapper.get('.asset-list').attributes('aria-label')).toContain('第 2 页')
+      for (const remove of [false, true]) {
+        const title = wrapper.get<HTMLButtonElement>('.asset-name')
+        title.element.focus()
+        await title.trigger('click')
+        await wrapper.setProps({ selectedAssetId: asset.id, detailAsset: asset })
+        removed = remove
+        await wrapper.get('.page-section > .quiet').trigger('click')
+        await wrapper.setProps({ selectedAssetId: '', detailAsset: null })
+        await flushPromises()
+        expect(document.activeElement).toBe(wrapper.get(remove ? 'input[type="search"]' : '.asset-name').element)
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('慢响应不能覆盖新查询，失败提示允许重试且不伪装为空目录', async () => {
     let finish!: (value: Response) => void
     const pending = new Promise<Response>(resolve => { finish = resolve })

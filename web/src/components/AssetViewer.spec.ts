@@ -12,7 +12,7 @@ const note = { ...photo, assetId: 'b', fileId: '2', originalName: '讲稿.docx' 
 /** jsdom 的原生模态框仅模拟打开状态，媒体地址由测试记录。 */
 function setup(files = [photo, note]) {
   const previewAssetFile = vi.fn()
-  const wrapper = mount(AssetViewer, { props: { api: { previewAssetFile } as unknown as PlatformApi,
+  const wrapper = mount(AssetViewer, { attachTo: document.body, props: { api: { previewAssetFile } as unknown as PlatformApi,
     workspaceId: 's', files, busy: false, catalog: true } })
   const dialog = wrapper.get('dialog').element
   dialog.showModal = vi.fn(() => { dialog.open = true })
@@ -45,6 +45,31 @@ describe('在线浏览', () => {
     expect(wrapper.emitted('detail')).toEqual([['b']])
     expect(dialog.open).toBe(false)
     wrapper.unmount()
+  })
+
+  it('缩略图只有当前项进入 Tab 序列，方向键沿序列移动且播报完整文件名', async () => {
+    const { wrapper, previewAssetFile } = setup()
+    previewAssetFile.mockResolvedValue(new Blob(['讲稿'], { type: 'text/plain' }))
+    try {
+      wrapper.vm.open(photo)
+      await flushPromises()
+      const first = wrapper.get<HTMLButtonElement>('nav button')
+      first.element.focus()
+      await first.trigger('keydown', { key: 'ArrowRight' })
+      await flushPromises()
+      const buttons = wrapper.findAll('nav button')
+      expect(buttons.map(button => button.attributes('tabindex'))).toEqual(['-1', '0'])
+      expect(document.activeElement).toBe(buttons[1]!.element)
+      expect(wrapper.get('[aria-live="polite"]').text()).toContain(note.originalName)
+      await buttons[1]!.trigger('keydown', { key: 'Home' })
+      await flushPromises()
+      expect(document.activeElement).toBe(first.element)
+      await first.trigger('keydown', { key: 'End' })
+      await flushPromises()
+      expect(document.activeElement).toBe(buttons[1]!.element)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('拒绝网页响应，重新加载成功后支持旋转和缩放，关闭销毁临时地址', async () => {

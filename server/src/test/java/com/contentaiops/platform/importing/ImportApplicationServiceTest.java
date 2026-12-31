@@ -85,7 +85,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 @ExtendWith(MockitoExtension.class)
 class ImportApplicationServiceTest {
-    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+    /** 保留亚微秒尾数，确保预览和确认的首次响应可按数据库精度重放。 */
+    private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-01-01T00:00:00.123456789Z"), ZoneOffset.UTC);
+
     private static final RequestMetadata REQUEST = new RequestMetadata("request-1", "trace-1");
     private static final OffsetDateTime NOW = OffsetDateTime.of(2026, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC);
     private static final String HEADER =
@@ -187,6 +189,8 @@ class ImportApplicationServiceTest {
                 service.create(workspaceId, batch.id(), command("import.csv", csv), null, actorId, REQUEST);
 
         assertEquals(ImportJobStatus.PREVIEW, detail.job().status());
+        assertEquals(NOW.withNano(123456000), detail.job().createdAt());
+        assertEquals(detail.job().createdAt(), detail.rows().get(0).createdAt());
         assertEquals(1, detail.job().totalRows());
         assertEquals(0, detail.job().summary().total());
         assertEquals("title", detail.job().mapping().get("title"));
@@ -259,9 +263,8 @@ class ImportApplicationServiceTest {
         when(files.findById(workspaceId, createFileId)).thenReturn(Optional.of(createFile));
         when(files.findById(workspaceId, linkFileId)).thenReturn(Optional.of(linkFile));
         when(files.findById(workspaceId, appendFileId)).thenReturn(Optional.of(appendFile));
-        when(uploadJobs.lockById(workspaceId, createJob.id())).thenReturn(Optional.of(createJob));
-        when(uploadJobs.lockById(workspaceId, linkJob.id())).thenReturn(Optional.of(linkJob));
-        when(uploadJobs.lockById(workspaceId, appendJob.id())).thenReturn(Optional.of(appendJob));
+        when(uploadJobs.lockByIds(workspaceId, java.util.Set.of(createJob.id(), linkJob.id(), appendJob.id())))
+                .thenReturn(List.of(createJob, linkJob, appendJob));
         Lookup lookup = new Lookup()
                 .file(createFileId, createFile)
                 .file(linkFileId, linkFile)
@@ -285,6 +288,8 @@ class ImportApplicationServiceTest {
 
         assertEquals(ImportJobStatus.CONFIRMED, result.job().status());
         ImportSummary summary = result.job().summary();
+        assertEquals(NOW.withNano(123456000), result.job().confirmedAt());
+        assertEquals(result.job().confirmedAt(), result.rows().get(0).updatedAt());
         assertEquals(3, summary.total());
         assertEquals(1, summary.created());
         assertEquals(1, summary.linked());
@@ -354,9 +359,8 @@ class ImportApplicationServiceTest {
         ContentFile badTargetFile = file(badTargetFileId, SHA("c"));
         when(files.findById(workspaceId, draftFileId)).thenReturn(Optional.of(draftFile));
         when(files.findById(workspaceId, badTargetFileId)).thenReturn(Optional.of(badTargetFile));
-        when(uploadJobs.lockById(workspaceId, draftJob.id())).thenReturn(Optional.of(draftJob));
-        when(uploadJobs.lockById(workspaceId, skipJob.id())).thenReturn(Optional.of(skipJob));
-        when(uploadJobs.lockById(workspaceId, badTargetJob.id())).thenReturn(Optional.of(badTargetJob));
+        when(uploadJobs.lockByIds(workspaceId, java.util.Set.of(draftJob.id(), skipJob.id(), badTargetJob.id())))
+                .thenReturn(List.of(draftJob, skipJob, badTargetJob));
         when(assets.findById(eq(workspaceId), any(UUID.class))).thenReturn(Optional.empty());
         Lookup lookup = new Lookup()
                 .file(draftFileId, draftFile)
@@ -426,7 +430,7 @@ class ImportApplicationServiceTest {
         when(files.findById(workspaceId, fileId)).thenReturn(Optional.of(file));
         when(attachments.find(workspaceId, assetId, fileId))
                 .thenReturn(Optional.of(AssetFile.create(workspaceId, assetId, file, UUID.randomUUID(), NOW)));
-        when(uploadJobs.lockById(workspaceId, job.id())).thenReturn(Optional.of(job));
+        when(uploadJobs.lockByIds(workspaceId, java.util.Set.of(job.id()))).thenReturn(List.of(job));
         Lookup lookup = new Lookup()
                 .file(fileId, file)
                 .title(
@@ -452,7 +456,7 @@ class ImportApplicationServiceTest {
         UploadJob job = readyJob("manual.pdf", fileId, "a".repeat(64), NOW);
         ContentFile file = file(fileId, SHA("a"));
         when(files.findById(workspaceId, fileId)).thenReturn(Optional.of(file));
-        when(uploadJobs.lockById(workspaceId, job.id())).thenReturn(Optional.of(job));
+        when(uploadJobs.lockByIds(workspaceId, java.util.Set.of(job.id()))).thenReturn(List.of(job));
         Lookup lookup = new Lookup().file(fileId, file);
         String csv = HEADER + "IMP-001,产品使用手册,guide,manual.pdf,internal,t,s,L,2027-04-01,2027-04-30\n";
         ImportJobDetail preview = preview(csv, List.of(job), lookup);

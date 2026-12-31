@@ -105,7 +105,16 @@ class DistributionApplicationServiceTest {
                 distribution, planning, workspaces, versions, lookup, eligibility, queries, access, audit, clock);
         invalidations = new ReleaseInvalidationService(distribution, workspaces, lookup, queries, access, audit, clock);
         claims = new ClaimApplicationService(
-                distribution, lookup, eligibility, versions, files, storage, access, audit, clock);
+                distribution,
+                lookup,
+                eligibility,
+                versions,
+                files,
+                storage,
+                access,
+                audit,
+                clock,
+                org.springframework.transaction.support.TransactionOperations.withoutTransaction());
     }
 
     /** 同一资产缺失时，创建清单返回资源不存在，既有清单领取返回资格冲突。 */

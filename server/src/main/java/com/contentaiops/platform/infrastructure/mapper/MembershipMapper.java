@@ -8,6 +8,7 @@ import java.util.UUID;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -144,6 +145,8 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             @Param("workspaceId") UUID workspaceId, @Param("userIds") java.util.Collection<UUID> userIds);
 
     /** 对工作空间行加锁（FOR NO KEY UPDATE），返回文本 ID，不存在时返回 null，用于串行化成员配置变更。 */
+    // 等锁前读到的成员或角色可能已失效，清空当前会话的查询缓存，确保锁内复查访问数据库。
+    @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
     @Select("SELECT id::text FROM workspace WHERE id = #{workspaceId} FOR NO KEY UPDATE")
     String lockWorkspace(@Param("workspaceId") UUID workspaceId);
 

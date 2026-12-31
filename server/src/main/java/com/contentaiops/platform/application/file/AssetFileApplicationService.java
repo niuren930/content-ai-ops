@@ -136,7 +136,10 @@ public class AssetFileApplicationService {
         OffsetDateTime now = OffsetDateTime.now(clock);
         AssetFile attachment =
                 assetFiles.createOrGet(AssetFile.create(context.workspaceId(), assetId, file, context.actorId(), now));
-        outbox.append(OutboxEvent.fileUploaded(context.workspaceId(), file.id(), now));
+        // 暂存上传已登记扫描事件。只关联已扫描通过的原件时保留关联审计，避免重复投递阻塞后续扫描。
+        if (file.securityStatus() != SecurityStatus.CLEAN) {
+            outbox.append(OutboxEvent.fileUploaded(context.workspaceId(), file.id(), now));
+        }
         audit.recordSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.FILE_UPLOAD,
@@ -145,8 +148,8 @@ public class AssetFileApplicationService {
         return attachment;
     }
 
-    /** 分页查询指定资产已关联的文件。 */
-    @Transactional(readOnly = true)
+    /** 文件列表与成功审计共用事务，避免并发读取占满连接后还需借用第二条连接。 */
+    @Transactional
     public PageResult<AssetFile> list(
             UUID workspaceId, UUID assetId, PageRequest page, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, request);
@@ -169,7 +172,7 @@ public class AssetFileApplicationService {
         var fetched = ContentScope.restrictedReader(context, WorkspacePermission.FILE_READ) == null
                 ? assetFiles.findByAsset(context.workspaceId(), assetId, page.offset(), page.fetchSize())
                 : assetFiles.findVisibleByAsset(workspaceId, assetId, actorId, page.offset(), page.fetchSize());
-        audit.recordReadSuccess(
+        audit.recordSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.FILE_LIST,
                 "Asset",
@@ -177,9 +180,25 @@ public class AssetFileApplicationService {
         return PageResult.fromFetched(fetched, page);
     }
 
-    /** 打开工作空间内文件内容并记录下载审计。 */
-    @Transactional(readOnly = true)
+    /** 在事务外打开对象，避免慢盘长期占用连接。交付流前复核等待期间可能变化的授权和文件状态。 */
     public DownloadedFile download(UUID workspaceId, UUID fileId, UUID actorId, RequestMetadata request) {
+        return download(workspaceId, fileId, actorId, request, () -> {});
+    }
+
+    /** 精确版本入口额外复查版本和许可，禁止共享文件的其他有效关联替代指定版本资格。 */
+    public DownloadedFile download(
+            UUID workspaceId, UUID fileId, UUID actorId, RequestMetadata request, Runnable recheckVersion) {
+        ContentFile file = requireDownload(workspaceId, fileId, actorId, request);
+        return DownloadedFile.open(storage, file, ErrorMessages.FILE_CONTENT_UNAVAILABLE, () -> {
+            recheckVersion.run();
+            DownloadedFile.requireSameObject(file, requireDownload(workspaceId, fileId, actorId, request));
+            audit.recordReadSuccess(
+                    AuditContext.actor(workspaceId, actorId, request), AuditAction.FILE_DOWNLOAD, "FileObject", fileId);
+        });
+    }
+
+    /** 下载前后执行相同的空间、文件扫描和有效关联检查。 */
+    private ContentFile requireDownload(UUID workspaceId, UUID fileId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, request);
         ContentFile file = files.findById(context.workspaceId(), fileId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.FILE_NOT_FOUND));
@@ -194,17 +213,7 @@ public class AssetFileApplicationService {
                     fileId);
             throw new ApplicationExceptions.Forbidden(ErrorMessages.FILE_ACCESS_UNAVAILABLE);
         }
-        try {
-            InputStream content = storage.open(file.objectKey());
-            audit.recordReadSuccess(
-                    AuditContext.actor(context.workspaceId(), context.actorId(), request),
-                    AuditAction.FILE_DOWNLOAD,
-                    "FileObject",
-                    file.id());
-            return new DownloadedFile(file, content);
-        } catch (IOException exception) {
-            throw new ApplicationExceptions.StorageFailure(ErrorMessages.FILE_CONTENT_UNAVAILABLE, exception);
-        }
+        return file;
     }
 
     /** 按工作空间查询资产身份。 */

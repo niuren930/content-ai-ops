@@ -305,8 +305,19 @@ public class AssetVersionApplicationService {
     }
 
     /** 下载版本关联的指定文件，校验资产、版本与许可状态是否允许访问。 */
-    @Transactional(readOnly = true)
     public DownloadedFile download(
+            UUID workspaceId, UUID assetId, UUID versionId, UUID fileId, UUID actorId, RequestMetadata request) {
+        requireDownload(workspaceId, assetId, versionId, fileId, actorId, request);
+        return fileAccess.download(
+                workspaceId,
+                fileId,
+                actorId,
+                request,
+                () -> requireDownload(workspaceId, assetId, versionId, fileId, actorId, request));
+    }
+
+    /** 首次授权和存储等待后的复查均按当前版本许可、可见范围与撤回状态判断。 */
+    private void requireDownload(
             UUID workspaceId, UUID assetId, UUID versionId, UUID fileId, UUID actorId, RequestMetadata request) {
         AssetVersion version = readable(workspaceId, assetId, versionId, actorId, request);
         // 文件必须是该版本声明的内容文件之一
@@ -325,7 +336,6 @@ public class AssetVersionApplicationService {
                     versionId);
             throw new ApplicationExceptions.Forbidden("版本已撤回或许可不允许访问");
         }
-        return fileAccess.download(workspaceId, fileId, actorId, request);
     }
 
     /** 版本写操作统一入口：校验权限、锁定资产、复查权限并校验资产状态与制作范围。 */

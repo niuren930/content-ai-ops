@@ -290,8 +290,48 @@ class AssetFileApplicationServiceTest {
 
         assertEquals(0, result.items().size());
         verify(audit)
-                .recordReadSuccess(
+                .recordSuccess(
                         AuditContext.actor(workspaceId, actorId, REQUEST), AuditAction.FILE_LIST, "Asset", assetId);
+    }
+
+    /** 最后一个有效关联在打开文件期间被撤回，关闭流并仅记录拒绝。 */
+    @Test
+    void downloadClosesStreamIfLastAttachmentIsWithdrawn() throws IOException {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, REQUEST))
+                .thenReturn(workspaceContext);
+        var file = seededFile();
+        var stream = new CloseTrackingInputStream("hello".getBytes(StandardCharsets.UTF_8));
+        when(files.findById(workspaceId, file.id())).thenReturn(Optional.of(file));
+        when(assetFiles.hasActiveAsset(workspaceId, file.id())).thenReturn(true, false);
+        when(storage.open(file.objectKey())).thenReturn(stream);
+        assertThrows(
+                ApplicationExceptions.Forbidden.class,
+                () -> service.download(workspaceId, file.id(), actorId, REQUEST));
+        assertTrue(stream.isClosed());
+        verify(audit)
+                .recordDenied(
+                        AuditContext.actor(workspaceId, actorId, REQUEST),
+                        AuditAction.FILE_DOWNLOAD,
+                        "FileObject",
+                        file.id());
+        verify(audit, never()).recordReadSuccess(any(), any(), any(), any());
+    }
+
+    /** 审计持久化出错不得继续传输，不能将打开的句柄遗留给调用者。 */
+    @Test
+    void downloadClosesStreamIfAuditFails() throws IOException {
+        when(access.require(workspaceId, actorId, WorkspacePermission.FILE_READ, REQUEST))
+                .thenReturn(workspaceContext);
+        var file = seededFile();
+        var stream = new CloseTrackingInputStream("hello".getBytes(StandardCharsets.UTF_8));
+        when(files.findById(workspaceId, file.id())).thenReturn(Optional.of(file));
+        when(assetFiles.hasActiveAsset(workspaceId, file.id())).thenReturn(true);
+        when(storage.open(file.objectKey())).thenReturn(stream);
+        org.mockito.Mockito.doThrow(new IllegalStateException("模拟审计写入失败"))
+                .when(audit)
+                .recordReadSuccess(any(), any(), any(), any());
+        assertThrows(IllegalStateException.class, () -> service.download(workspaceId, file.id(), actorId, REQUEST));
+        assertTrue(stream.isClosed());
     }
 
     @Test
@@ -410,7 +450,37 @@ class AssetFileApplicationServiceTest {
         verify(assetFiles, never()).createOrGet(any());
     }
 
+    /** 关联已扫描原件只写审计，待扫描原件仍需发出扫描事件。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(
+            value = SecurityStatus.class,
+            names = {"CLEAN", "NOT_SCANNED", "SCANNING"})
+    void attachingExistingFileKeepsScanAndAuditObligations(SecurityStatus status) {
+        stubWritableAsset();
+        var file = seededFile(status);
+        when(files.findById(workspaceId, file.id())).thenReturn(Optional.of(file));
+        when(assetFiles.createOrGet(any(AssetFile.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.attachExistingFile(workspaceId, assetId, file.id(), actorId, REQUEST);
+
+        verify(files).lockForUse(workspaceId, file.id());
+        verify(outbox, org.mockito.Mockito.times(status == SecurityStatus.CLEAN ? 0 : 1))
+                .append(any(OutboxEvent.class));
+        verify(audit)
+                .recordSuccess(
+                        AuditContext.actor(workspaceId, actorId, REQUEST),
+                        AuditAction.FILE_UPLOAD,
+                        "FileObject",
+                        file.id());
+    }
+
+    /** 默认使用通过扫描的测试原件。 */
     private ContentFile seededFile() {
+        return seededFile(SecurityStatus.CLEAN);
+    }
+
+    /** 构造指定扫描状态的原件，验证关联操作的事件边界。 */
+    private ContentFile seededFile(SecurityStatus status) {
         return ContentFile.reconstitute(
                 UUID.randomUUID(),
                 workspaceId,
@@ -420,7 +490,7 @@ class AssetFileApplicationServiceTest {
                 SHA256,
                 "workspaces/" + workspaceId + "/objects/lesson.bin",
                 UploadStatus.UPLOADED,
-                SecurityStatus.CLEAN,
+                status,
                 ContentProcessingStatus.NOT_STARTED,
                 1,
                 OffsetDateTime.now(CLOCK));

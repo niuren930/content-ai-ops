@@ -76,6 +76,37 @@ function openPreview(id: string) {
   if (file) viewer.value?.open(file)
 }
 
+/** 翻页定位新结果，返回时优先定位原内容。异步期间用户已转到别处则保留新焦点。 */
+const results = ref<HTMLElement>()
+const searchInput = ref<HTMLInputElement>()
+let focusTarget: string | undefined
+
+/** 仅用户主动翻页时定位结果，输入搜索或切换筛选仍由原控件持有焦点。 */
+function changePage(value: number) {
+  focusTarget = ''
+  page.value = value
+}
+
+watch([() => props.selectedAssetId, loading], ([id, pending], [previous]) => {
+  if (id) {
+    focusTarget = undefined
+    return
+  }
+  if (previous) focusTarget = previous
+  if (pending || focusTarget === undefined) return
+  const assetId = focusTarget
+  focusTarget = undefined
+  const active = document.activeElement
+  if (active && active !== document.body && active !== results.value?.closest('main') && !results.value?.contains(active)) return
+  if (!assetId) {
+    results.value?.focus()
+    return
+  }
+  const original = Array.from(results.value?.querySelectorAll<HTMLButtonElement>('[data-asset-id]') ?? [])
+    .find(button => button.dataset.assetId === assetId && !button.disabled)
+  ;(original ?? searchInput.value)?.focus()
+}, { flush: 'post' })
+
 const grid = ref(false)
 /** 个人文件夹与详情路由分离，返回列表时保留目录和选择。 */
 const folder = ref<AssetFolder>()
@@ -191,7 +222,7 @@ function submitAsset() {
     <div class="asset-filters">
       <div class="search-field">
         <UiIcon name="search" />
-        <input v-model="query" type="search" maxlength="512" :aria-label="member ? '搜索内容库' : '搜索内容标题'" :placeholder="member ? (canReadFiles ? '标题、标签或文件名' : '标题或标签') : '搜索内容标题'" />
+        <input ref="searchInput" v-model="query" type="search" maxlength="512" :aria-label="member ? '搜索内容库' : '搜索内容标题'" :placeholder="member ? (canReadFiles ? '标题、标签或文件名' : '标题或标签') : '搜索内容标题'" />
       </div>
       <select v-model="filter" aria-label="筛选资产状态">
         <option value="">全部状态</option>
@@ -217,7 +248,8 @@ function submitAsset() {
       @detail="emit('selectAsset', $event)" @download="emit('downloadAssetFile', $event)" />
     <p v-if="previewError" role="status">{{ previewError }} <button type="button" class="quiet" @click="previewAttempt++">重试预览</button></p>
     <p v-if="markError" role="alert">{{ markError }} <button class="quiet" @click="retry++">重试</button></p>
-    <div class="asset-list" :aria-busy="loading">
+    <span class="sr-only" role="status" aria-atomic="true">{{ !loading && !error && items.length ? '第 ' + (page + 1) + ' 页，本页 ' + items.length + ' 项内容' : '' }}</span>
+    <div ref="results" class="asset-list" tabindex="-1" role="region" :aria-label="'内容库结果，第 ' + (page + 1) + ' 页'" :aria-busy="loading">
       <div v-if="loading" class="empty-state panel" role="status">正在读取内容…</div>
       <div v-else-if="error" class="empty-state panel" role="alert">
         {{ error }}<button type="button" class="secondary" @click="retry++">重新读取</button>
@@ -241,7 +273,7 @@ function submitAsset() {
         <article v-for="asset in items" :key="asset.id" class="card-wrap" :class="{ picked: selectedIds.has(asset.id) }">
           <input v-if="selecting" type="checkbox" :checked="selectedIds.has(asset.id)" :aria-label="'选择 ' + asset.title"
             :disabled="saving || (selected.length >= 100 && !selectedIds.has(asset.id))" @change="toggleSelection(asset)" />
-          <button type="button" class="asset-card"
+          <button type="button" class="asset-card" :data-asset-id="asset.id"
             :disabled="inactive(asset)" @click="activate(asset)">
             <span class="cover" :class="coverTone(asset)" aria-hidden="true">
               <img v-if="thumbs.has(covers.get(asset.id)?.fileId ?? '')" :src="thumbs.get(covers.get(asset.id)!.fileId)" alt="" />
@@ -285,7 +317,7 @@ function submitAsset() {
                   <span v-else>{{ formatTag(asset.id) }}</span>
                   <UiIcon name="eye" />
                 </button>
-                <button class="asset-name" type="button" :disabled="inactive(asset)" @click="activate(asset)">
+                <button class="asset-name" type="button" :data-asset-id="asset.id" :disabled="inactive(asset)" @click="activate(asset)">
                   <span v-if="selecting || !covers.has(asset.id)" class="glyph" :class="coverTone(asset)"><UiIcon name="assets" /></span>
                   <span>{{ asset.title }}<time :datetime="asset.createdAt">{{ workspaceTime(asset.createdAt, timezone, true) }}</time></span>
                 </button>
@@ -306,7 +338,7 @@ function submitAsset() {
         </table>
       </div>
     </div>
-    <UiPager v-if="!loading && !error && items.length && (hasMore || page)" v-model="page" :size="size" :count="items.length" :has-more="hasMore" />
+    <UiPager v-if="!loading && !error && items.length && (hasMore || page)" :model-value="page" @update:model-value="changePage" :size="size" :count="items.length" :has-more="hasMore" />
     </div>
     </div>
   </section>
@@ -410,7 +442,7 @@ tr.picked td { background: var(--tint); }
 .asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 222px), 1fr)); gap: 18px; }
 .asset-card { display: flex; flex-direction: column; min-width: 0; text-align: left; color: inherit; padding: 0; border-radius: 12px; border: 1px solid var(--line); background: white; overflow: hidden; }
 .asset-card:hover:enabled { border-color: #b2adea; box-shadow: 0 4px 16px #3937780e; }
-.asset-card strong { font-size: 15px; margin: 15px 15px 10px; font-weight: 600; }
+.asset-card strong { max-width: calc(100% - 30px); overflow-wrap: anywhere; font-size: 15px; margin: 15px 15px 10px; font-weight: 600; }
 .card-wrap { --cover-height: 136px; }
 .cover { width: 100%; height: var(--cover-height); overflow: hidden; }
 .cover, .miniature { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
@@ -450,7 +482,15 @@ tr.picked td { background: var(--tint); }
   .asset-entry { gap: 5px; }
   .peek { padding: 5px; }
   .cover svg { width: 76px; }
-  .asset-card strong { margin: 10px; font-size: 14px; }
+  .asset-card strong { max-width: calc(100% - 20px); margin: 10px; font-size: 14px; }
   .card-meta { align-items: start; flex-direction: column; gap: 5px; padding: 0 10px 10px; }
+}
+@media (max-width: 400px) {
+  .asset-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .search-field { grid-column: 1 / -1; width: 100%; min-width: 0; }
+  .asset-filters select { width: 100%; min-width: 0; }
+  .view-switch { justify-self: end; }
+  .asset-grid { grid-template-columns: minmax(0, 1fr); }
+  .page-heading .inline-form { flex-wrap: wrap; }
 }
 </style>

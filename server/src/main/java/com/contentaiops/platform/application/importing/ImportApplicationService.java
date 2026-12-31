@@ -59,7 +59,6 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -142,6 +141,11 @@ public class ImportApplicationService {
         this.filePolicy = filePolicy;
         this.clock = clock;
         this.commands = commands;
+    }
+
+    /** 与数据库保存的微秒精度对齐，避免首次响应与重放时的任务和行时间不同。 */
+    private OffsetDateTime importTime() {
+        return OffsetDateTime.now(clock).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     }
 
     /** 接收 UTF-8 CSV 并生成逐行预览；file_key 只能匹配指定上传批次内的文件。 */
@@ -302,7 +306,7 @@ public class ImportApplicationService {
                 return files.findById(context.workspaceId(), fileId).orElse(null);
             }
         };
-        OffsetDateTime now = OffsetDateTime.now(clock);
+        OffsetDateTime now = importTime();
         ImportJob job = ImportJob.preview(
                 context.workspaceId(),
                 batchId,
@@ -407,7 +411,7 @@ public class ImportApplicationService {
             verifyConfirmedSelection(rows, resolvedByRow);
             return new ImportJobDetail(job, rows);
         }
-        OffsetDateTime now = OffsetDateTime.now(clock);
+        OffsetDateTime now = importTime();
         // 只要存在实际写入行，就在开始写入前校验 ASSET_WRITE，避免中途失败触发整批回滚。
         boolean needsAssetWrite = rows.stream().anyMatch(row -> {
             ResolvedDecision resolved = resolvedByRow.get(row.rowNo());
@@ -536,7 +540,7 @@ public class ImportApplicationService {
     /** 按固定顺序锁定本次确认会改动的上传任务，避免与手工确认或取消并发冲突。 */
     private Map<UUID, UploadJob> lockUploadJobs(
             WorkspaceContext context, List<ImportRow> rows, Map<Integer, ResolvedDecision> resolvedByRow) {
-        List<UUID> jobIds = rows.stream()
+        Set<UUID> jobIds = rows.stream()
                 .filter(row -> {
                     ResolvedDecision resolved = resolvedByRow.get(row.rowNo());
                     if (resolved.action() == null || row.uploadJobId() == null) {
@@ -548,14 +552,9 @@ public class ImportApplicationService {
                     return row.suggestedResult() != ImportSuggestion.FAILED;
                 })
                 .map(ImportRow::uploadJobId)
-                .distinct()
-                .sorted(Comparator.comparing(UUID::toString))
-                .toList();
-        Map<UUID, UploadJob> locked = new HashMap<>();
-        for (UUID jobId : jobIds) {
-            uploadJobs.lockById(context.workspaceId(), jobId).ifPresent(job -> locked.put(jobId, job));
-        }
-        return locked;
+                .collect(java.util.stream.Collectors.toSet());
+        return uploadJobs.lockByIds(context.workspaceId(), jobIds).stream()
+                .collect(java.util.stream.Collectors.toMap(UploadJob::id, job -> job));
     }
 
     /** 在写入前完成逐行校验并预计算结果与目标对象，避免行级业务错误中断整个确认事务。 */
