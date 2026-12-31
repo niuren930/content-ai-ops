@@ -77,6 +77,22 @@ public class WorkspaceApplicationService {
             RequestMetadata request,
             WorkspaceMode mode,
             boolean joinAsProducer) {
+        return createConfigured(name, timezone, actorId, request, mode, joinAsProducer, mode.defaults(), null);
+    }
+
+    /** 创建前统一校验模块依赖和时区，调用方已经核验模板来源。 */
+    @Transactional
+    public Workspace createConfigured(
+            String name,
+            String timezone,
+            UUID actorId,
+            RequestMetadata request,
+            WorkspaceMode mode,
+            boolean joinAsProducer,
+            Set<WorkspaceFeature> features,
+            String templateCode) {
+        if (features.stream().anyMatch(java.util.Objects::isNull)) throw new ApplicationExceptions.BadRequest("无效的功能");
+        if (!WorkspaceFeature.valid(features)) throw new ApplicationExceptions.BadRequest("制作与审核、发布与领取需先启用计划与缺口");
         // 校验时区是否为有效 IANA 时区，非法时返回 400
         try {
             java.time.ZoneId.of(timezone.trim());
@@ -84,7 +100,8 @@ public class WorkspaceApplicationService {
             throw new ApplicationExceptions.BadRequest("工作空间时区必须是有效的 IANA 时区");
         }
         // 创建空间的同时由仓储建立创建者的 OWNER 成员关系
-        Workspace workspace = workspaces.create(name.trim(), timezone.trim(), actorId, mode, joinAsProducer);
+        Workspace workspace =
+                workspaces.create(name.trim(), timezone.trim(), actorId, mode, joinAsProducer, features, templateCode);
         audit.recordSuccess(
                 AuditContext.actor(workspace.id(), actorId, request),
                 AuditAction.WORKSPACE_CREATE,

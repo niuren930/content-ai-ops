@@ -124,6 +124,30 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/templates:
+    get:
+      summary: "浏览行业模板"
+      description: "登录后预览服务端提供的行业场景。仅返回配置，不创建空间或授予权限。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: listWorkspaceTemplates
+      responses:
+        '200':
+          description: "按展示顺序返回的行业模板"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data:
+                        type: array
+                        description: "可供当前部署使用的模板。"
+                        items: { $ref: '#/components/schemas/WorkspaceTemplate' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces:
     get:
       description: "需要登录，分页返回当前用户具有有效成员关系的工作空间。"
@@ -144,7 +168,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
-      description: "需要登录。创建者默认仅为 OWNER，显式选择 joinAsProducer 才兼任制作人。timezone 须为有效的 IANA 时区。"
+      description: "需要登录。创建者默认仅为 OWNER，显式选择 joinAsProducer 才兼任制作人。timezone 须为有效的 IANA 时区。行业模板的角色和可选草稿在同一事务创建，不自动分配业务角色。"
       summary: "创建工作空间"
       security: [{ SaToken: [] }]
       tags: ["工作空间"]
@@ -3414,12 +3438,47 @@ components:
         mode: { $ref: '#/components/schemas/WorkspaceMode', description: "所选模式。" }
         enabledFeatures: { $ref: '#/components/schemas/WorkspaceFeatures', description: "实际开启的功能。" }
         lockVersion: { type: integer, format: int64, minimum: 0, description: "保存前的空间并发版本。" }
+    TemplateRolePreset:
+      title: "行业角色原型"
+      type: string
+      description: "从对应内置业务角色复制，排除审计、成员管理与导出权限。"
+      enum: [OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER]
+    WorkspaceTemplate:
+      title: "工作空间行业模板"
+      description: "创建时复制功能与业务角色，后续修改模板不会覆盖已有空间。"
+      type: object
+      required: [code, name, summary, features, roles, audiences, samples]
+      properties:
+        code: { type: string, description: "稳定场景代码。", example: EDUCATION }
+        name: { type: string, description: "行业名称。" }
+        summary: { type: string, description: "场景及典型用途。" }
+        features: { $ref: '#/components/schemas/WorkspaceFeatures', description: "推荐模块。" }
+        roles:
+          type: array
+          description: "仅创建可分配的角色定义。"
+          items:
+            type: object
+            required: [name, preset, scope, description]
+            properties:
+              name: { type: string, description: "行业角色名。" }
+              preset: { $ref: '#/components/schemas/TemplateRolePreset', description: "授权原型。" }
+              scope: { type: string, enum: [WORKSPACE, RELATED], description: "空间内或仅本人相关的数据。" }
+              description: { type: string, description: "角色职责。" }
+        audiences:
+          type: array
+          description: "仅供参考的受众分组建议，不创建成员关系。"
+          items: { type: string, description: "建议的分组名称。" }
+        samples:
+          type: array
+          description: "可选示例草稿标题，最多五条。"
+          items: { type: string, description: "带示例前缀的标题。" }
     Workspace:
       title: "工作空间信息"
       description: "工作空间信息，字段约束与业务含义见各属性说明。"
       type: object
       required: [id, name, timezone, createdAt, mode, enabledFeatures, lockVersion]
       properties:
+        templateCode: { type: [string, "null"], description: "创建时使用的模板代码，通用及旧空间为空。" }
         mode: { $ref: '#/components/schemas/WorkspaceMode', description: "当前预设。" }
         enabledFeatures: { $ref: '#/components/schemas/WorkspaceFeatures', description: "实际启用的可选模块。" }
         lockVersion: { type: integer, format: int64, minimum: 0, description: "空间设置并发版本。" }
@@ -3434,7 +3493,16 @@ components:
       additionalProperties: false
       required: [name, timezone]
       properties:
-        mode: { $ref: '#/components/schemas/WorkspaceMode', description: "初始预设，兼容旧客户端，省略时使用企业治理。" }
+        mode: { $ref: '#/components/schemas/WorkspaceMode', description: "初始预设，省略时行业模板使用团队协作，通用空间兼容旧客户端使用企业治理。" }
+        templateCode: { type: string, maxLength: 48, description: "目录中可用的模板代码，省略使用通用模式。" }
+        enabledFeatures: { $ref: '#/components/schemas/WorkspaceFeatures', description: "实际启用模块，未指定时优先取模板推荐组合，否则取模式默认值。" }
+        templateRoles:
+          type: array
+          uniqueItems: true
+          maxItems: 5
+          description: "仅模板创建可用，省略复制全部预设角色，空数组不复制。"
+          items: { $ref: '#/components/schemas/TemplateRolePreset' }
+        includeSamples: { type: boolean, default: false, description: "创建模板中的标题草稿，要求指定模板且显式兼任制作人。" }
         joinAsProducer: { type: boolean, default: false, description: "仅为创建者追加制作人角色，默认仅拥有所有者身份。" }
         name: { type: string, minLength: 1, maxLength: 160 , description: "工作空间名称。"}
         timezone: { type: string, minLength: 1, maxLength: 64 , description: "工作空间默认 IANA 时区，例如 Asia/Shanghai；本地时间输入按此时区解释。"}

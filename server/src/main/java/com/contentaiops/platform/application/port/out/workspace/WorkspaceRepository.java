@@ -33,7 +33,20 @@ public interface WorkspaceRepository {
     }
 
     /** 按预设创建，只有显式选择时才追加制作人角色。 */
-    Workspace create(String name, String timezone, UUID actorUserId, WorkspaceMode mode, boolean joinAsProducer);
+    default Workspace create(
+            String name, String timezone, UUID actorUserId, WorkspaceMode mode, boolean joinAsProducer) {
+        return create(name, timezone, actorUserId, mode, joinAsProducer, mode.defaults(), null);
+    }
+
+    /** 在初次写入时保存实际模块和场景，避免创建后再次改写设置版本。 */
+    Workspace create(
+            String name,
+            String timezone,
+            UUID actorUserId,
+            WorkspaceMode mode,
+            boolean joinAsProducer,
+            Set<WorkspaceFeature> features,
+            String templateCode);
 
     /** 按空间版本更新模式和开关，不变更任何成员配置。 */
     Workspace updateFeatures(

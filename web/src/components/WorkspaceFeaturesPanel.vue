@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { errorMessageOf } from '../api/feedback'
 import type { PlatformApi } from '../api/platform'
-import { features, preset, sameFeatures } from '../constants/workspaceModes'
+import { features, preset, requiresPlanning, sameFeatures, toggleFeature } from '../constants/workspaceModes'
 import type { Workspace, WorkspaceFeature, WorkspaceMode } from '../types/api'
 import WorkspaceModePicker from './WorkspaceModePicker.vue'
 import UiIcon from './UiIcon.vue'
@@ -29,7 +29,7 @@ let live = true
 onBeforeUnmount(() => { live = false })
 
 /** 依赖计划的功能开启时要求先明确关闭它们，避免级联停用。 */
-const needsPlan = computed(() => enabled.value.includes('WORK_ORDERS') || enabled.value.includes('DISTRIBUTION'))
+const needsPlan = computed(() => requiresPlanning(enabled.value))
 /** 手动调整后允许一键恢复当前预设。 */
 const custom = computed(() => !sameFeatures(enabled.value, preset(mode.value)))
 /** 保存前提示将受影响的模块。 */
@@ -48,11 +48,7 @@ function choose(value: WorkspaceMode) {
 function toggle(key: WorkspaceFeature) {
   if (saving.value || (key === 'PLANNING' && needsPlan.value)) return
   saved.value = false
-  if (enabled.value.includes(key)) enabled.value = enabled.value.filter(item => item !== key)
-  else {
-    if ((key === 'WORK_ORDERS' || key === 'DISTRIBUTION') && !enabled.value.includes('PLANNING')) enabled.value.push('PLANNING')
-    enabled.value.push(key)
-  }
+  enabled.value = toggleFeature(enabled.value, key)
 }
 
 /** 按版本提交完整组合。切换空间时丢弃旧回执，禁止自动覆盖并发修改。 */

@@ -86,7 +86,7 @@ export async function register(page: Page, account: Account) {
 export async function createWorkspace(page: Page, name: string) {
   if (await page.locator('.first-use').isVisible()) await expect(page.getByRole('heading', { name: '你想怎么开始？' })).toBeVisible()
   else await navigate(page, '首页')
-  const expand = page.locator('.space-create:not([open]) summary')
+  const expand = page.locator('.space-create:not([open]) > summary')
   if (await expand.isVisible()) await expand.click()
   await page.getByLabel('工作空间名称').fill(name)
   await page.getByRole('button', { name: '企业治理', exact: true }).click()

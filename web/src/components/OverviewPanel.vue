@@ -5,8 +5,8 @@ import { collectPages } from '../api/pagination'
 import { errorMessageOf } from '../api/feedback'
 import { localInWorkspace } from '../api/time'
 import { actionable, workOrderLabels } from '../constants/workOrderLabels'
-import type { Asset, PageKey, WorkOrder, WorkspaceOptions, WorkspaceMode, WorkspacePermission } from '../types/api'
-import WorkspaceModePicker from './WorkspaceModePicker.vue'
+import type { Asset, PageKey, WorkOrder, WorkspaceOptions, WorkspaceTemplate, WorkspacePermission } from '../types/api'
+import WorkspaceCreator from './WorkspaceCreator.vue'
 import AssetPublication from './AssetPublication.vue'
 import UiIcon from './UiIcon.vue'
 import RequestFeedback from './RequestFeedback.vue'
@@ -17,6 +17,8 @@ const props = defineProps<{
   api?: PlatformApi
   /** 没有空间时显示创建引导。 */
   workspaceId: string
+  /** 初始场景仅决定提示文案，所有入口仍按当前权限展示。 */
+  templateCode?: string | null
   /** 分派关系只用于筛选已授权的任务。 */
   userId?: string
   /** 欢迎语仅显示当前账号的名称。 */
@@ -41,12 +43,63 @@ const emit = defineEmits<{
   (event: 'invite'): void
 }>()
 
-/** 未完成的空间名称，创建失败时保留。 */
-const workspaceName = ref('')
-/** 团队入口打开协作功能，兼任制作人须手动选择。 */
-const mode = ref<WorkspaceMode>('TEAM')
-/** 不自动给管理者授予内容权限。 */
-const joinAsProducer = ref(false)
+/** 打开创建面板或进入行业空间时才读取目录。 */
+const templates = ref<WorkspaceTemplate[]>([])
+/** 加载中合并重复展开请求。 */
+const loadingTemplates = ref(false)
+/** 请求失败时提供重试。 */
+const unavailable = ref(false)
+/** 已下架的模板不再展示初始引导。 */
+const scene = computed(() => templates.value.find(item => item.code === props.templateCode))
+/** 展开创建入口时释放首页欢迎区域。 */
+const creating = ref(false)
+
+/** 目录异常不影响普通团队、个人和自定义模式。 */
+async function loadTemplates() {
+  if (!props.api?.listWorkspaceTemplates || templates.value.length || loadingTemplates.value) return
+  loadingTemplates.value = true
+  unavailable.value = false
+  try {
+    templates.value = await props.api.listWorkspaceTemplates()
+  } catch { unavailable.value = true }
+  finally { loadingTemplates.value = false }
+}
+
+/** 展开时收起欢迎插图，给表单留出空间。 */
+function toggleCreation(event: Event) {
+  creating.value = (event.target as HTMLDetailsElement).open
+  if (creating.value) void loadTemplates()
+}
+
+/** 引导关闭状态跟随本机账号和空间，不影响其他成员。 */
+const dismissed = ref(false)
+/** 每个空间和成员独立控制引导。 */
+const guideKey = computed(() => 'scene-guide.v1.' + props.userId + '.' + props.workspaceId)
+watch([guideKey, () => props.templateCode], () => {
+  dismissed.value = false
+  if (!props.templateCode || !props.workspaceId) return
+  try { dismissed.value = localStorage.getItem(guideKey.value) === 'hidden' } catch { /* 本机存储不可用时仍展示引导。 */ }
+  if (!dismissed.value) void loadTemplates()
+}, { immediate: true })
+
+/** 可随时收起引导，不改变空间配置。 */
+function dismiss() {
+  dismissed.value = true
+  try { localStorage.setItem(guideKey.value, 'hidden') } catch { /* 本次浏览仍可关闭。 */ }
+}
+
+/** 优先展示当前岗位真实可用的一项操作，角色改名不影响指引。 */
+const next = computed<{ page: PageKey, label: string } | null>(() => {
+  if (can('WORKSPACE_MANAGE_MEMBERS')) return { page: 'members', label: '分配团队角色' }
+  if (can('PLAN_MANAGE') && can('PLAN_READ')) return { page: 'planning', label: '安排内容计划' }
+  if (can('WORK_ORDER_REVIEW') && can('WORK_ORDER_READ')) return { page: 'work-orders', label: '查看待审核稿件' }
+  if (can('RELEASE_CONTROL') && can('RELEASE_READ')) return { page: 'distribution', label: '查看发布清单' }
+  if (can('CLAIM_USE') && can('CLAIM_READ')) return { page: 'distribution', label: '查看可领取内容' }
+  if (can('ASSET_WRITE') && can('ASSET_READ')) return { page: 'assets', label: '准备第一份内容' }
+  if (can('ASSET_READ')) return { page: 'assets', label: '浏览内容库' }
+  return null
+})
+
 /** 只用实际权限决定入口，角色名称不代表权限。 */
 function can(permission: WorkspacePermission) {
   return props.permissions.includes(permission)
@@ -97,15 +150,11 @@ function personal() {
   if (!props.busy && !props.workspaceId) emit('createWorkspace', '我的空间', { mode: 'SIMPLE', joinAsProducer: true })
 }
 
-/** 只提交去除首尾空白的空间名称。 */
-function submitWorkspace() {
-  if (!props.busy && workspaceName.value.trim()) emit('createWorkspace', workspaceName.value.trim(), { mode: mode.value, joinAsProducer: joinAsProducer.value })
-}
 </script>
 
 <template>
   <section class="page-section overview" :class="{ newcomer: !workspaceId }">
-    <div v-if="!workspaceId" class="first-use">
+    <div v-if="!workspaceId" v-show="!creating" class="first-use">
       <div>
         <p class="kicker">欢迎使用 Content AI Ops</p>
         <h1>你想怎么开始？</h1>
@@ -180,23 +229,24 @@ function submitWorkspace() {
         </section>
       </div>
     </template>
-    <details class="space-create" :class="{ first: !workspaceId }">
+    <aside v-if="workspaceId && scene && next && !dismissed && !creating" class="guide">
+      <div>
+        <strong>{{ scene.name }} · 开始使用</strong>
+        <p v-if="can('WORKSPACE_MANAGE_MEMBERS') && scene.audiences.length">邀请成员时可按{{ scene.audiences.join('、') }}分组。预设角色可在成员管理中修改。</p>
+        <p v-else>{{ scene.summary }}</p>
+      </div>
+      <button type="button" class="secondary" @click="emit('setPage', next.page)">{{ next.label }} <UiIcon name="arrow" /></button>
+      <button type="button" class="quiet" aria-label="关闭场景引导" @click="dismiss">关闭</button>
+    </aside>
+    <details class="space-create" :class="{ first: !workspaceId }" @toggle="toggleCreation">
       <summary>
         <UiIcon :name="workspaceId ? 'plus' : 'members'" />
-        <span>{{ workspaceId ? '新建其他空间' : '创建团队空间' }}<small v-if="!workspaceId">邀请同事，分工制作和审核内容</small></span>
+        <span>{{ workspaceId ? '新建其他空间' : '创建团队空间' }}<small v-if="!workspaceId">选择行业模板，或自定义团队功能</small></span>
         <UiIcon name="arrow" />
       </summary>
-      <div class="creation-fields">
-        <label>工作空间名称
-        <input v-model="workspaceName" placeholder="工作空间名称，例如品牌内容组" aria-label="工作空间名称" :disabled="busy" maxlength="160" @keyup.enter="submitWorkspace" />
-        </label>
-        <div><h2>选择要启用的功能</h2><p class="muted">创建后可在「设置」中调整，切换模式会保留已有内容。</p></div>
-        <WorkspaceModePicker v-model="mode" :disabled="busy" />
-        <label class="creator-role"><input v-model="joinAsProducer" type="checkbox" :disabled="busy" />
-          <span>我也要上传和制作内容<small>为自己添加制作人角色。未勾选时仅管理空间。</small></span>
-        </label>
-        <button class="primary" type="button" :disabled="busy || !workspaceName.trim()" @click="submitWorkspace"><UiIcon name="plus" />创建</button>
-      </div>
+      <p v-if="loadingTemplates" class="muted" role="status">正在读取行业模板…</p>
+      <p v-if="unavailable" class="muted" role="status">行业模板暂不可用，可继续创建通用空间。<button class="quiet" type="button" @click="loadTemplates">重试</button></p>
+      <WorkspaceCreator :templates="templates" :busy="busy" :user-id="userId" @create="(name, options) => emit('createWorkspace', name, options)" />
     </details>
     <slot name="invitations" />
   </section>
@@ -229,13 +279,9 @@ function submitWorkspace() {
 .desk-item .ui-icon { color: var(--accent); }
 .space-create { padding: 0; margin-top: 28px; border-top: 1px solid var(--line); }
 
-.creation-fields { display: grid; gap: 18px; margin-top: 18px; max-width: 920px; }
-.creation-fields h2 { font-size: 15px; }
-.creation-fields p, .creator-role small { display: block; margin: 5px 0 0; color: var(--muted); font-weight: 400; font-size: 13px; }
-.creator-role { display: flex; align-items: flex-start; gap: 10px; }
-.creator-role input { flex: none; margin-top: 3px; }
-.creation-fields > button { justify-self: start; min-width: 112px; }
-
+.guide { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 24px; border-top: 1px solid var(--line); padding-top: 20px; }
+.guide div { flex: 1 1 300px; }
+.guide p { color: var(--muted); font-size: 13px; margin: 6px 0 0; line-height: 1.65; }
 .desk-item .status-tag { flex: none; }
 
 .space-create.first { margin: 0; }

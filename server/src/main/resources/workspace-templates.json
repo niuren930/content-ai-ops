@@ -1,0 +1,202 @@
+[
+  {
+    "code": "EDUCATION",
+    "name": "教育培训",
+    "summary": "组织课程制作与审核，向校区分发招生材料。",
+    "features": [
+      "PLANNING",
+      "WORK_ORDERS",
+      "DISTRIBUTION",
+      "FEEDBACK"
+    ],
+    "roles": [
+      {
+        "name": "教研负责人",
+        "preset": "OPERATOR",
+        "scope": "WORKSPACE",
+        "description": "安排计划、协调内容和处理反馈"
+      },
+      {
+        "name": "课程制作人",
+        "preset": "PRODUCER",
+        "scope": "RELATED",
+        "description": "上传文件和制作内容"
+      },
+      {
+        "name": "审核老师",
+        "preset": "REVIEWER",
+        "scope": "RELATED",
+        "description": "检查内容质量与审核稿件"
+      },
+      {
+        "name": "课程发布专员",
+        "preset": "PUBLISHER",
+        "scope": "WORKSPACE",
+        "description": "负责正式发布与撤回"
+      },
+      {
+        "name": "招生顾问",
+        "preset": "CONSUMER",
+        "scope": "RELATED",
+        "description": "领取可用内容并提交反馈"
+      }
+    ],
+    "audiences": [
+      "北京校区",
+      "小学组",
+      "招生团队"
+    ],
+    "samples": [
+      "[示例] 秋季公开课讲义",
+      "[示例] 新生报名常见问题"
+    ]
+  },
+  {
+    "code": "COMMERCE",
+    "name": "电商运营",
+    "summary": "筹备上新素材，核对商品卖点并跟进渠道反馈。",
+    "features": [
+      "PLANNING",
+      "WORK_ORDERS",
+      "DISTRIBUTION",
+      "FEEDBACK"
+    ],
+    "roles": [
+      {
+        "name": "商品运营",
+        "preset": "OPERATOR",
+        "scope": "WORKSPACE",
+        "description": "安排计划、协调内容和处理反馈"
+      },
+      {
+        "name": "商品设计师",
+        "preset": "PRODUCER",
+        "scope": "RELATED",
+        "description": "上传文件和制作内容"
+      },
+      {
+        "name": "商品审核专员",
+        "preset": "REVIEWER",
+        "scope": "RELATED",
+        "description": "检查内容质量与审核稿件"
+      },
+      {
+        "name": "上架专员",
+        "preset": "PUBLISHER",
+        "scope": "WORKSPACE",
+        "description": "负责正式发布与撤回"
+      },
+      {
+        "name": "店铺客服",
+        "preset": "CONSUMER",
+        "scope": "RELATED",
+        "description": "领取可用内容并提交反馈"
+      }
+    ],
+    "audiences": [
+      "旗舰店",
+      "直播间",
+      "客服组"
+    ],
+    "samples": [
+      "[示例] 新品详情页文案",
+      "[示例] 直播间卖点清单"
+    ]
+  },
+  {
+    "code": "RETAIL",
+    "name": "连锁零售",
+    "summary": "统一活动物料，让门店领取并反馈使用情况。",
+    "features": [
+      "PLANNING",
+      "DISTRIBUTION",
+      "FEEDBACK"
+    ],
+    "roles": [
+      {
+        "name": "区域督导",
+        "preset": "OPERATOR",
+        "scope": "WORKSPACE",
+        "description": "安排计划、协调内容和处理反馈"
+      },
+      {
+        "name": "物料设计师",
+        "preset": "PRODUCER",
+        "scope": "RELATED",
+        "description": "上传文件和制作内容"
+      },
+      {
+        "name": "品牌审核专员",
+        "preset": "REVIEWER",
+        "scope": "RELATED",
+        "description": "检查内容质量与审核稿件"
+      },
+      {
+        "name": "活动发布专员",
+        "preset": "PUBLISHER",
+        "scope": "WORKSPACE",
+        "description": "负责正式发布与撤回"
+      },
+      {
+        "name": "门店店长",
+        "preset": "CONSUMER",
+        "scope": "RELATED",
+        "description": "领取可用内容并提交反馈"
+      }
+    ],
+    "audiences": [
+      "华东区",
+      "直营店",
+      "加盟店"
+    ],
+    "samples": [
+      "[示例] 门店促销海报",
+      "[示例] 节日陈列指引"
+    ]
+  },
+  {
+    "code": "MEDIA",
+    "name": "新媒体运营",
+    "summary": "从选题、交稿到审校，管理多平台内容。",
+    "features": [
+      "PLANNING",
+      "WORK_ORDERS",
+      "FEEDBACK"
+    ],
+    "roles": [
+      {
+        "name": "选题主编",
+        "preset": "OPERATOR",
+        "scope": "WORKSPACE",
+        "description": "安排计划、协调内容和处理反馈"
+      },
+      {
+        "name": "内容编辑",
+        "preset": "PRODUCER",
+        "scope": "RELATED",
+        "description": "上传文件和制作内容"
+      },
+      {
+        "name": "审校编辑",
+        "preset": "REVIEWER",
+        "scope": "RELATED",
+        "description": "检查内容质量与审核稿件"
+      },
+      {
+        "name": "渠道主编",
+        "preset": "PUBLISHER",
+        "scope": "WORKSPACE",
+        "description": "负责正式发布与撤回"
+      }
+    ],
+    "audiences": [
+      "短视频组",
+      "图文组",
+      "社群组"
+    ],
+    "samples": [
+      "[示例] 本周选题提案",
+      "[示例] 短视频分镜脚本"
+    ]
+  }
+]

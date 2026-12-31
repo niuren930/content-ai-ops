@@ -3,7 +3,9 @@ package com.contentaiops.platform.interfaces.rest.workspace;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.in.CurrentUser;
+import com.contentaiops.platform.application.setup.WorkspaceSetupService;
 import com.contentaiops.platform.application.workspace.WorkspaceApplicationService;
+import com.contentaiops.platform.domain.workspace.WorkspaceTemplate;
 import com.contentaiops.platform.interfaces.rest.common.ApiResponse;
 import com.contentaiops.platform.interfaces.rest.common.PageResponse;
 import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
@@ -41,9 +43,13 @@ import org.springframework.web.bind.annotation.RestController;
 public class WorkspaceController {
     private final WorkspaceApplicationService workspaces;
     private final CurrentUser currentUser;
+    /** 模板预览与空间初始化入口。 */
+    private final WorkspaceSetupService setup;
 
     /** 创建工作空间接口适配器并注入工作空间用例与当前用户端口。 */
-    public WorkspaceController(WorkspaceApplicationService workspaces, CurrentUser currentUser) {
+    public WorkspaceController(
+            WorkspaceApplicationService workspaces, CurrentUser currentUser, WorkspaceSetupService setup) {
+        this.setup = setup;
         this.workspaces = workspaces;
         this.currentUser = currentUser;
     }
@@ -61,17 +67,28 @@ public class WorkspaceController {
         return ApiResponse.success(PageResponse.from(result, WorkspaceResponse::from));
     }
 
+    /** 目录只有公开的配置说明，需登录后读取。 */
+    @GetMapping("/templates")
+    public ApiResponse<List<WorkspaceTemplate>> templates() {
+        currentUser.requireId();
+        return ApiResponse.success(setup.templates());
+    }
+
     /** 创建新的工作空间，并将当前用户登记为所有者。 */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<WorkspaceResponse> create(@Valid @RequestBody CreateWorkspaceRequest request) {
-        return ApiResponse.success(WorkspaceResponse.from(workspaces.create(
+        return ApiResponse.success(WorkspaceResponse.from(setup.create(
                 request.name(),
                 request.timezone(),
                 currentUser.requireId(),
                 RequestMetadataFactory.current(),
                 request.mode(),
-                request.joinAsProducer())));
+                request.joinAsProducer(),
+                request.templateCode(),
+                request.enabledFeatures(),
+                request.templateRoles(),
+                request.includeSamples())));
     }
 
     /** 替换当前空间的预设和可选模块，保留数据和角色。 */

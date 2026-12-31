@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { workspaceMenu } from '../constants/workspaceMenu'
 import BrandMark from './BrandMark.vue'
 import UiIcon from './UiIcon.vue'
@@ -8,7 +8,6 @@ import type { Asset, AssetFile, AdminListState, AuditEvent, Member, MemberAudien
 import AssetsPanel from './AssetsPanel.vue'
 import AuditPanel from './AuditPanel.vue'
 import { modes, preset, sameFeatures } from '../constants/workspaceModes'
-import SettingsPanel from './SettingsPanel.vue'
 import InvitationPanel from './InvitationPanel.vue'
 import MembersPanel from './MembersPanel.vue'
 import OverviewPanel from './OverviewPanel.vue'
@@ -190,6 +189,8 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
   workOrderPrefill.value = prefill
   emit('setPage', 'work-orders')
 }
+/** 将创建后的高级配置独立加载，避免首页为设置面板下载额外代码。 */
+const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
 </script>
 
 <template>
@@ -259,6 +260,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
           :key="props.selectedWorkspaceId"
           :api="props.api"
           :workspace-id="props.selectedWorkspaceId"
+          :template-code="props.selectedWorkspace?.templateCode"
           :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
           :permissions="props.permissions"
           :assets="props.assets"

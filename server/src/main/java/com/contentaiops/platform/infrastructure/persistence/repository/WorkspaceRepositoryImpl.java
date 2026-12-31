@@ -57,14 +57,21 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     /** 创建开通空间并同步写入创建者的 OWNER 成员关系。 */
     @Override
     public Workspace create(
-            String name, String timezone, UUID actorUserId, WorkspaceMode mode, boolean joinAsProducer) {
+            String name,
+            String timezone,
+            UUID actorUserId,
+            WorkspaceMode mode,
+            boolean joinAsProducer,
+            Set<WorkspaceFeature> features,
+            String templateCode) {
         OffsetDateTime now = OffsetDateTime.now(clock);
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(UUID.randomUUID());
         workspace.setName(name);
         workspace.setTimezone(timezone);
         workspace.setWorkspaceMode(mode.name());
-        workspace.setEnabledFeatures(encodeFeatures(mode.defaults()));
+        workspace.setEnabledFeatures(encodeFeatures(features));
+        workspace.setTemplateCode(templateCode);
         workspace.setCreatedAt(now);
         workspace.setUpdatedAt(now);
         workspace.setCreatedBy(actorUserId.toString());
@@ -290,7 +297,8 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 entity.getCreatedAt(),
                 WorkspaceMode.valueOf(entity.getWorkspaceMode()),
                 decodeFeatures(entity.getEnabledFeatures()),
-                entity.getLockVersion());
+                entity.getLockVersion(),
+                entity.getTemplateCode());
     }
 
     /** 解析角色时先核对空间，仅含内置角色的成员无需读取额外目录。 */

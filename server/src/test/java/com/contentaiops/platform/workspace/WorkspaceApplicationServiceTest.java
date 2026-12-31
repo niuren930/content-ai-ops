@@ -63,13 +63,28 @@ class WorkspaceApplicationServiceTest {
     void createsWorkspaceAndAuditsInsideApplicationUseCase() {
         UUID actorId = UUID.randomUUID();
         Workspace workspace = new Workspace(UUID.randomUUID(), "Team", "UTC", OffsetDateTime.now());
-        when(workspaces.create("Team", "UTC", actorId, WorkspaceMode.ENTERPRISE, false))
+        when(workspaces.create(
+                        "Team",
+                        "UTC",
+                        actorId,
+                        WorkspaceMode.ENTERPRISE,
+                        false,
+                        WorkspaceMode.ENTERPRISE.defaults(),
+                        null))
                 .thenReturn(workspace);
 
         Workspace result = service.create(" Team ", " UTC ", actorId, REQUEST);
 
         assertEquals(workspace, result);
-        verify(workspaces).create("Team", "UTC", actorId, WorkspaceMode.ENTERPRISE, false);
+        verify(workspaces)
+                .create(
+                        "Team",
+                        "UTC",
+                        actorId,
+                        WorkspaceMode.ENTERPRISE,
+                        false,
+                        WorkspaceMode.ENTERPRISE.defaults(),
+                        null);
         verify(audit)
                 .recordSuccess(
                         AuditContext.actor(workspace.id(), actorId, REQUEST),
@@ -85,6 +100,8 @@ class WorkspaceApplicationServiceTest {
                 () -> service.create("Team", "Invalid/Timezone", UUID.randomUUID(), REQUEST));
         verify(workspaces, never()).create(any(), any(), any());
         verify(workspaces, never()).create(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
+        verify(workspaces, never())
+                .create(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean(), any(), any());
     }
 
     @Test

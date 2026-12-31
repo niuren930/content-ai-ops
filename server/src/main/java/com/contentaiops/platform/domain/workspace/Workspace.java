@@ -13,6 +13,7 @@ import java.util.UUID;
  * @param createdAt 创建时间
  * @param mode 创建或最近一次选择的模式
  * @param enabledFeatures 空间实际开启的可选模块
+ * @param templateCode 创建时的行业场景，仅用于引导
  * @param lockVersion 空间配置并发版本
  */
 public record Workspace(
@@ -22,7 +23,19 @@ public record Workspace(
         OffsetDateTime createdAt,
         WorkspaceMode mode,
         Set<WorkspaceFeature> enabledFeatures,
-        long lockVersion) {
+        long lockVersion,
+        String templateCode) {
+    /** 通用空间无需关联行业模板。 */
+    public Workspace(
+            UUID id,
+            String name,
+            String timezone,
+            OffsetDateTime createdAt,
+            WorkspaceMode mode,
+            Set<WorkspaceFeature> enabledFeatures,
+            long lockVersion) {
+        this(id, name, timezone, createdAt, mode, enabledFeatures, lockVersion, null);
+    }
     /** 固定读取时的功能快照。 */
     public Workspace {
         enabledFeatures = Set.copyOf(enabledFeatures);

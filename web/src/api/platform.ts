@@ -20,6 +20,7 @@ import type {
   User,
   Workspace,
   WorkspaceOptions,
+  WorkspaceTemplate,
   WorkspaceConfiguration,
   Plan,
   RequirementSnapshot,
@@ -242,6 +243,11 @@ export class PlatformApi {
   /** 查询当前登录用户。 */
   me() {
     return this.client.request<User>('/auth/me')
+  }
+
+  /** 创建前读取可信目录，避免前后端分开维护行业配置。 */
+  listWorkspaceTemplates() {
+    return this.client.request<WorkspaceTemplate[]>('/workspaces/templates')
   }
 
   /** 分页查询当前用户可访问的工作空间。 */

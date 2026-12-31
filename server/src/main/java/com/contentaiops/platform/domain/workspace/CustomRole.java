@@ -58,6 +58,11 @@ public record CustomRole(
         name = name.strip();
         description = description == null ? "" : description.strip();
         permissions = Set.copyOf(permissions);
+        validateDefinition(name, description, scope, permissions);
+    }
+
+    /** 模板和持久化角色共用定义约束，无需为未创建的角色伪造空间标识。 */
+    static void validateDefinition(String name, String description, Scope scope, Set<WorkspacePermission> permissions) {
         if (name.isBlank()
                 || name.length() > 64
                 || description.length() > 240

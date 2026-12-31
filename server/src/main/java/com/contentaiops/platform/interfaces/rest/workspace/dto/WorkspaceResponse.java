@@ -17,7 +17,9 @@ public record WorkspaceResponse(
         /** 实际启用的业务模块。 */
         java.util.List<WorkspaceFeature> enabledFeatures,
         /** 设置的并发版本。 */
-        long lockVersion) {
+        long lockVersion,
+        /** 创建时使用的行业模板，通用空间为空。 */
+        String templateCode) {
     /** 将领域工作空间转换为 REST 响应 DTO。 */
     public static WorkspaceResponse from(Workspace workspace) {
         return new WorkspaceResponse(
@@ -27,6 +29,7 @@ public record WorkspaceResponse(
                 workspace.createdAt(),
                 workspace.mode(),
                 workspace.enabledFeatures().stream().sorted().toList(),
-                workspace.lockVersion());
+                workspace.lockVersion(),
+                workspace.templateCode());
     }
 }

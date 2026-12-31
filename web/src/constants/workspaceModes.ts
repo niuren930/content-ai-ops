@@ -22,6 +22,20 @@ export function preset(mode: WorkspaceMode): WorkspaceFeature[] {
   return features.map(row => row.key).filter(key => mode === 'ENTERPRISE' || key !== 'EXPORT')
 }
 
+/** 制作、分发均依赖计划，创建和设置保持一致。 */
+export function requiresPlanning(enabled: WorkspaceFeature[]) {
+  return enabled.includes('WORK_ORDERS') || enabled.includes('DISTRIBUTION')
+}
+
+/** 开启依赖模块时补齐计划，不级联关闭其他功能。 */
+export function toggleFeature(enabled: WorkspaceFeature[], key: WorkspaceFeature): WorkspaceFeature[] {
+  if (key === 'PLANNING' && requiresPlanning(enabled)) return enabled
+  if (enabled.includes(key)) return enabled.filter(item => item !== key)
+  const next = [...enabled, key]
+  if (requiresPlanning(next) && !next.includes('PLANNING')) next.unshift('PLANNING')
+  return next
+}
+
 /** 忽略模块的存储顺序。 */
 export function sameFeatures(left: WorkspaceFeature[], right: WorkspaceFeature[]) {
   return left.length === right.length && left.every(key => right.includes(key))

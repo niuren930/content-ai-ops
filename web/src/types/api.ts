@@ -60,12 +60,50 @@ export type WorkspaceMode = 'SIMPLE' | 'TEAM' | 'ENTERPRISE'
 /** 按空间启停的业务模块，不替代用户角色。 */
 export type WorkspaceFeature = 'PLANNING' | 'WORK_ORDERS' | 'DISTRIBUTION' | 'FEEDBACK' | 'EXPORT'
 
+/** 行业模板可复制的业务角色，不能通过配置添加管理权限。 */
+export interface TemplateRole {
+  /** 业务角色名称。 */
+  name: string
+  /** 由服务端限定的授权原型。 */
+  preset: 'OPERATOR' | 'PRODUCER' | 'REVIEWER' | 'PUBLISHER' | 'CONSUMER'
+  /** 可访问整个空间或仅本人相关内容。 */
+  scope: 'RELATED' | 'WORKSPACE'
+  /** 主要职责。 */
+  description: string
+}
+
+/** 预览和创建共用的场景目录条目。 */
+export interface WorkspaceTemplate {
+  /** 服务端场景标识。 */
+  code: string
+  /** 展示名称。 */
+  name: string
+  /** 行业流程简述。 */
+  summary: string
+  /** 推荐功能。 */
+  features: WorkspaceFeature[]
+  /** 建议复制的业务角色。 */
+  roles: TemplateRole[]
+  /** 受众分组建议，不自动加入。 */
+  audiences: string[]
+  /** 可选的草稿标题。 */
+  samples: string[]
+}
+
 /** 创建者可主动选择制作人身份，默认只授予所有者。 */
 export interface WorkspaceOptions {
   /** 初始模式。 */
   mode: WorkspaceMode
   /** 是否兼任制作人。 */
   joinAsProducer: boolean
+  /** 当前模板，缺省时按通用模式创建。 */
+  templateCode?: string
+  /** 手动选择的模块。 */
+  enabledFeatures?: WorkspaceFeature[]
+  /** 要复制的角色原型。 */
+  templateRoles?: TemplateRole['preset'][]
+  /** 只有兼任制作人时才允许选用示例。 */
+  includeSamples?: boolean
 }
 
 /** 保存时提交完整组合，依靠空间版本检测并发修改。 */
@@ -80,6 +118,8 @@ export interface WorkspaceConfiguration {
 
 /** 工作空间基础信息。 */
 export interface Workspace extends Partial<WorkspaceConfiguration> {
+  /** 仅用于引导的原始模板来源。 */
+  templateCode?: string | null
   id: string
   name: string
   /** IANA 时区名称。 */

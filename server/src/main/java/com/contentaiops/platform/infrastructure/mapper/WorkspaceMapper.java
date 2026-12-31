@@ -32,7 +32,7 @@ public interface WorkspaceMapper extends BaseMapper<WorkspaceEntity> {
     /** 分页查询用户当前有效参与的工作空间。 */
     @Select(
             """
-            SELECT w.id, w.name, w.timezone, w.workspace_mode, w.enabled_features, w.created_at, w.created_by, w.updated_at, w.updated_by, w.lock_version
+            SELECT w.id, w.name, w.timezone, w.workspace_mode, w.template_code, w.enabled_features, w.created_at, w.created_by, w.updated_at, w.updated_by, w.lock_version
             FROM workspace w
             JOIN membership m ON m.workspace_id = w.id
             WHERE m.user_id = #{userId} AND m.status = 'ACTIVE'

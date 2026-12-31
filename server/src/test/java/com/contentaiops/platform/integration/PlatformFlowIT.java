@@ -4751,6 +4751,96 @@ class PlatformFlowIT {
                 .content(body));
     }
 
+    /** 预览只读，角色按模板子集复制，示例草稿归本人且不会污染其他空间。 */
+    @Test
+    void createsWorkspaceFromTrustedTemplate() throws Exception {
+        String token = registerAndLogin("template-owner");
+        String root = "/api/v1/workspaces";
+        mockMvc.perform(get(root + "/templates")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get(root + "/templates").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(
+                        jsonPath("$.data[?(@.code == 'EDUCATION')].name").value(org.hamcrest.Matchers.hasItem("教育培训")));
+        MvcResult created = mockMvc.perform(
+                        post(root)
+                                .header("satoken", token)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
+                {"name":"春季课程","timezone":"Asia/Shanghai","mode":"TEAM","templateCode":"EDUCATION",
+                "enabledFeatures":["PLANNING","WORK_ORDERS"],"templateRoles":["OPERATOR","PRODUCER"],
+                "joinAsProducer":true,"includeSamples":true}
+                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.enabledFeatures.length()").value(2))
+                .andExpect(jsonPath("$.data.lockVersion").value(0))
+                .andReturn();
+        String id = dataValue(created, "id");
+        mockMvc.perform(get(root).header("satoken", token))
+                .andExpect(jsonPath("$.data.items[0].templateCode").value("EDUCATION"));
+        assertThat(currentMembership(token, id).path("roles").toString())
+                .contains("OWNER", "PRODUCER")
+                .doesNotContain("R_");
+        MvcResult result = mockMvc.perform(get(root + "/" + id + "/roles").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.customRoles.length()").value(2))
+                .andReturn();
+        String roles = objectMapper
+                .readTree(result.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data")
+                .path("customRoles")
+                .toString();
+        assertThat(roles)
+                .contains("教研负责人", "课程制作人", "RELATED", "WORKSPACE", "PLAN_MANAGE")
+                .doesNotContain("WORKSPACE_MANAGE_MEMBERS", "EXPORT_DATA", "审核老师");
+        mockMvc.perform(get(root + "/" + id + "/assets").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(2))
+                .andExpect(jsonPath("$.data.items[0].title").value(org.hamcrest.Matchers.startsWith("[示例] ")))
+                .andExpect(jsonPath("$.data.items[0].status").value("DRAFT"));
+        MvcResult second = mockMvc.perform(
+                        post(root)
+                                .header("satoken", token)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
+                {"name":"另一个团队","timezone":"UTC","templateCode":"RETAIL","mode":"TEAM","joinAsProducer":true}
+                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.enabledFeatures.length()").value(3))
+                .andReturn();
+        String other = dataValue(second, "id");
+        mockMvc.perform(get(root + "/" + other + "/assets").header("satoken", token))
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+        mockMvc.perform(get(root + "/" + other + "/roles").header("satoken", token))
+                .andExpect(jsonPath("$.data.customRoles.length()").value(5));
+    }
+
+    /** 未知场景、越权的角色或示例和缺失前置模块必须整体拒绝。 */
+    @Test
+    void rejectsInvalidTemplateWithoutPartialWorkspace() throws Exception {
+        String token = registerAndLogin("template-invalid");
+        String root = "/api/v1/workspaces";
+        for (var option : List.of(
+                Map.of("templateCode", "UNKNOWN"),
+                Map.of("templateCode", "EDUCATION", "templateRoles", List.of("OWNER")),
+                Map.of("templateCode", "MEDIA", "templateRoles", List.of("CONSUMER")),
+                Map.of("templateCode", "RETAIL", "includeSamples", true),
+                Map.of("enabledFeatures", List.of("DISTRIBUTION")),
+                Map.of("templateRoles", List.of("PRODUCER")))) {
+            var payload = new java.util.HashMap<String, Object>(option);
+            payload.put("name", "无效场景");
+            payload.put("timezone", "UTC");
+            mockMvc.perform(post(root)
+                            .header("satoken", token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(payload)))
+                    .andExpect(status().isBadRequest());
+        }
+        mockMvc.perform(get(root).header("satoken", token))
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+    }
+
     private JsonNode currentMembership(String token, String workspaceId) throws Exception {
         MvcResult result = mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/members/me", workspaceId)
                         .header("satoken", token))

@@ -40,6 +40,19 @@ public class WorkspaceEntity {
         this.enabledFeatures = enabledFeatures;
     }
 
+    /** 创建时所用的模板代码，不随功能调整改变。 */
+    private String templateCode;
+
+    /** 获取初始场景。 */
+    public String getTemplateCode() {
+        return templateCode;
+    }
+
+    /** 仅在创建时记录场景。 */
+    public void setTemplateCode(String templateCode) {
+        this.templateCode = templateCode;
+    }
+
     /** 当前空间模式。 */
     private String workspaceMode;
 
