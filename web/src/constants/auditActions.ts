@@ -14,6 +14,7 @@ export const auditActions: Record<string, string> = {
   UPLOAD_JOB_CREATE: '创建上传任务', UPLOAD_JOB_CONFIRM: '确认上传', UPLOAD_JOB_RETRY: '重试上传', UPLOAD_JOB_CANCEL: '取消上传',
   UPLOAD_JOB_INTERRUPTED: '上传中断', UPLOAD_BATCH_CANCEL: '取消上传批次',
   IMPORT_JOB_CREATE: '创建导入任务', IMPORT_JOB_CONFIRM: '确认导入', IMPORT_ERRORS_DOWNLOAD: '下载导入问题明细',
+  FOLDER_CREATE: '新建个人文件夹', FOLDER_RENAME: '重命名个人文件夹', FOLDER_DELETE: '删除个人文件夹', FOLDER_ORGANIZE: '整理个人目录',
   ASSET_LIST: '查看资产列表', ASSET_CREATE: '创建资产', ASSET_READ: '查看资产', ASSET_UPDATE: '更新资产',
   ASSET_PUBLISH: '发布资产', ASSET_WITHDRAW: '下架资产', VERSION_CREATE: '创建版本', VERSION_SUBMIT: '提交版本',
   VERSION_REVIEW: '审核版本', LICENSE_VERIFY: '核验授权', VERSION_PUBLISH: '发布版本', VERSION_WITHDRAW: '撤回版本',

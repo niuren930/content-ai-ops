@@ -72,7 +72,18 @@ public class AssetApplicationService {
                 null);
         // 受范围限制的角色只能看到自己可见的资产，运营/发布/查看角色可查看全部
         UUID restrictedActor = ContentScope.restrictedActor(context);
-        if (!filter.title().isEmpty() || filter.publication() != null || filter.sort() != AssetListFilter.Sort.NEWEST) {
+        var personal = filter.personal();
+        if (personal != null) {
+            if (!actorId.equals(personal.ownerId()) || (personal.folderId() != null && personal.unfiled()))
+                throw new ApplicationExceptions.BadRequest("个人目录筛选条件无效");
+            if (personal.folderId() != null
+                    && assets.folder(workspaceId, actorId, personal.folderId(), false)
+                            .isEmpty()) throw new ApplicationExceptions.NotFound("文件夹不存在");
+        }
+        if (personal != null
+                || !filter.title().isEmpty()
+                || filter.publication() != null
+                || filter.sort() != AssetListFilter.Sort.NEWEST) {
             return PageResult.fromFetched(
                     assets.search(context.workspaceId(), restrictedActor, filter, page.offset(), page.fetchSize()),
                     page);

@@ -673,6 +673,124 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/asset-folders:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "列出个人文件夹"
+      description: "需要 ASSET_READ 权限。仅返回当前账号在当前空间的文件夹。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: listAssetFolders
+      responses:
+        '200':
+          description: "列出个人文件夹成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseAssetFolders' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: "新建个人文件夹"
+      description: "需要 ASSET_READ 权限。名称在本人当前空间内忽略大小写去重，创建不提交版本。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: createAssetFolder
+      requestBody:
+        required: true
+        description: "新建个人文件夹的请求参数。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssetFolderEdit' }
+      responses:
+        '201':
+          description: "新建个人文件夹成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseAssetFolder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/asset-folders/{folderId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - name: folderId
+        in: path
+        description: "当前账号的个人文件夹标识。"
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      summary: "重命名个人文件夹"
+      description: "需要 ASSET_READ 权限。提交当前文件夹版本，不修改共享资产。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: renameAssetFolder
+      requestBody:
+        required: true
+        description: "重命名个人文件夹的请求参数。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssetFolderEdit' }
+      responses:
+        '200':
+          description: "重命名个人文件夹成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseAssetFolder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      summary: "删除个人文件夹"
+      description: "需要 ASSET_READ 权限。仅清除个人归类，原有内容回到未归类，文件与版本不受影响。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: deleteAssetFolder
+      parameters:
+        - name: lockVersion
+          in: query
+          required: true
+          description: "读取时的文件夹版本，版本过期返回 409。"
+          schema: { type: integer, minimum: 0, format: int64 }
+      responses:
+        '204':
+          description: "删除个人文件夹成功。"
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/asset-folders/items:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    put:
+      summary: "批量移动个人目录中的内容"
+      description: "需要 ASSET_READ 权限。仅调整本人在当前空间内可见且非暂存的资产，单次最多一百份。任一资产不可见则整批失败。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: organizeAssets
+      requestBody:
+        required: true
+        description: "批量移动个人目录中的内容的请求参数。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssetFolderMove' }
+      responses:
+        '204':
+          description: "批量移动个人目录中的内容成功。"
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/assets:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
@@ -683,6 +801,18 @@ paths:
       tags: ["内容资产"]
       operationId: listAssets
       parameters:
+        - name: folderId
+          in: query
+          description: "只查看当前账号在指定个人文件夹的内容，不与未归类同时指定。"
+          schema: { type: string, format: uuid }
+        - name: unfiled
+          in: query
+          description: "仅返回当前账号尚未归类的可见内容，默认不限。"
+          schema: { type: boolean, default: false }
+        - name: mine
+          in: query
+          description: "仅查询本人创建的内容，默认不限创建人。"
+          schema: { type: boolean, default: false }
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/Size'
         - name: title
@@ -707,6 +837,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
       description: "需要 ASSET_WRITE 权限。仅创建标题级草稿对象；文件上传、版本确认、许可核验、审核和入库须分别完成。可选 UUID 幂等键在空间、主体和操作内隔离；带键重复提交相同规范化标题返回原资产当前状态，异参返回 409，每次重新检查当前权限和对象归属。无键请求保留旧创建行为。"
@@ -4457,6 +4588,56 @@ components:
         page: { type: integer, minimum: 0 , description: "当前页码，从 0 开始。"}
         size: { type: integer, minimum: 1, maximum: 100 , description: "请求的每页条数，范围 1 至 100。"}
         hasMore: { type: boolean , description: "是否仍有下一页，可据此继续分页。"}
+    AssetFolderEdit:
+      title: "文件夹名称编辑"
+      description: "个人文件夹按账号和工作空间隔离。"
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64, description: "名称去除首尾空白，禁止控制字符及内置筛选名称。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "新建时不填，重命名时须提供当前版本。" }
+    AssetFolder:
+      title: "个人文件夹"
+      description: "仅供当前成员使用的目录，文件夹不授予内容访问权限。"
+      allOf:
+        - $ref: '#/components/schemas/AssetFolderEdit'
+        - type: object
+          required: [id, lockVersion]
+          properties:
+            id: { type: string, format: uuid, description: "个人文件夹标识，改名后保持不变。" }
+    AssetFolderMove:
+      title: "内容归类请求"
+      description: "指定个人目录或明确移至未归类。每份资产对同一账号只有一个归类。"
+      type: object
+      required: [assetIds, unfiled]
+      properties:
+        folderId: { type: string, format: uuid, description: "目标文件夹标识，unfiled 为 false 时必填，为 true 时省略。" }
+        unfiled: { type: boolean, description: "明确为 true 时将所选内容移至未归类。" }
+        assetIds:
+          type: array
+          description: "当前空间内可见的资产标识集合，不可重复。"
+          uniqueItems: true
+          minItems: 1
+          maxItems: 100
+          items: { type: string, format: uuid }
+    ApiResponseAssetFolder:
+      title: "个人文件夹详情响应"
+      description: "统一响应信封，包含本人的文件夹详情。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/AssetFolder', description: "保存后的个人文件夹。" }
+    ApiResponseAssetFolders:
+      title: "个人文件夹列表响应"
+      description: "统一响应信封，包含本人的文件夹列表。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/AssetFolder' }, description: "当前空间内的个人文件夹列表。" }
     AssetPage:
       title: "资产分页"
       description: "资产分页，字段约束与业务含义见各属性说明。"

@@ -34,6 +34,8 @@ const props = defineProps<{
   permissions: WorkspacePermission[]
   /** 快速入口只展示本次传输，完整队列与 CSV 保留在上传页。 */
   quick?: boolean
+  /** 仅在个人文件夹内快速上传时设置。 */
+  folderId?: string
 }>()
 
 const emit = defineEmits<{
@@ -382,6 +384,16 @@ async function retryJob(job: UploadJob) {
   await processQueue()
 }
 
+/** 登记与归类各自确认，归类失败不得重传文件或重复创建草稿。 */
+async function fileDraft(row: LocalUpload, workspace: string, assetId: string) {
+  if (!props.quick || !props.folderId || !live || props.workspaceId !== workspace) return
+  try {
+    await props.api.moveAssets(workspace, [assetId], props.folderId)
+  } catch (cause) {
+    if (live && props.workspaceId === workspace) row.error = '草稿已保存，归类未确认，请在全部内容中核对。' + messageOf(cause)
+  }
+}
+
 /** 仅为本次通过预检且没有重复候选的文件建草稿。登记失败时保留任务，绝不重新传输。 */
 async function registerDraft(row: LocalUpload, job: UploadJob, workspace: string) {
   if (!quickBatch.value || !canQuick.value || job.status !== 'READY_FOR_CONFIRM'
@@ -407,6 +419,7 @@ async function registerDraft(row: LocalUpload, job: UploadJob, workspace: string
       throw new Error('草稿登记结果待核对')
     }
     replaceJob(updated)
+    await fileDraft(row, workspace, updated.resultAssetId)
   } catch (cause) {
     if (!live || props.workspaceId !== workspace) return
     // 确认回执丢失时只读核对，服务端可能已经创建草稿。
@@ -415,7 +428,7 @@ async function registerDraft(row: LocalUpload, job: UploadJob, workspace: string
       if (!live || props.workspaceId !== workspace) return
       if (verified.id === job.id && verified.batchId === job.batchId) {
         replaceJob(verified)
-        if (verified.status === 'IMPORTED' && verified.resultAssetId) return
+        if (verified.status === 'IMPORTED' && verified.resultAssetId) return await fileDraft(row, workspace, verified.resultAssetId)
         row.state = localOutcome(verified)
       }
     } catch { /* 保留原始失败原因，交由用户在完整队列中确认。 */ }

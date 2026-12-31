@@ -6,18 +6,62 @@ import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.asset.AssetListFilter;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.domain.asset.Asset;
+import com.contentaiops.platform.domain.asset.AssetFolder;
 import com.contentaiops.platform.domain.asset.AssetStatus;
 import com.contentaiops.platform.infrastructure.mapper.AssetMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.AssetEntity;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Repository;
 
 /** 资产持久化适配器。 */
 @Repository
 public class AssetRepositoryImpl implements AssetRepository {
     private final AssetMapper mapper;
+
+    /** 仅列出当前账号自己的目录。 */
+    @Override
+    public List<AssetFolder> folders(UUID ws, UUID owner) {
+        return mapper.folders(ws, owner);
+    }
+
+    /** 读目录和锁定目标共用空间与账号约束。 */
+    @Override
+    public Optional<AssetFolder> folder(UUID ws, UUID owner, UUID id, boolean lock) {
+        return Optional.ofNullable(mapper.folder(ws, owner, id, lock));
+    }
+
+    /** 目录重名和并发编辑均提示用户复核。 */
+    @Override
+    public void saveFolder(UUID ws, UUID owner, AssetFolder folder, boolean create) {
+        try {
+            int changed = create ? mapper.createFolder(ws, owner, folder) : mapper.renameFolder(ws, owner, folder);
+            if (changed != 1) throw new ApplicationExceptions.Conflict("文件夹已变化，请刷新后重试");
+        } catch (DuplicateKeyException e) {
+            throw new ApplicationExceptions.Conflict("已有同名文件夹，请更换名称");
+        }
+    }
+
+    /** 删除期间仍要求版本匹配。 */
+    @Override
+    public void deleteFolder(UUID ws, UUID owner, UUID id, long version) {
+        if (mapper.deleteFolder(ws, owner, id, version) != 1) throw new ApplicationExceptions.Conflict("文件夹已变化，请刷新后重试");
+    }
+
+    /** 一次查询确认整个批次仍在可见目录内。 */
+    @Override
+    public int countVisible(UUID ws, UUID restrictedActor, List<UUID> ids) {
+        return mapper.countVisible(ws, restrictedActor, ids);
+    }
+
+    /** 入夹与移出均不修改资产记录。 */
+    @Override
+    public void fileAssets(UUID ws, UUID owner, UUID folder, List<UUID> ids) {
+        if (folder == null) mapper.unfileAssets(ws, owner, ids);
+        else mapper.fileAssets(ws, owner, folder, ids);
+    }
 
     /** 仅当资产尚未记录创建人时写入创建人标识。 */
     public void recordCreator(UUID workspaceId, UUID assetId, UUID actorId) {
@@ -72,6 +116,7 @@ public class AssetRepositoryImpl implements AssetRepository {
                         filter.title(),
                         publication,
                         filter.sort().name(),
+                        filter.personal(),
                         offset,
                         limit)
                 .stream()

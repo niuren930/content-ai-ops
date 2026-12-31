@@ -59,9 +59,9 @@ export function useWorkspaceNavigation(platform: ReturnType<typeof usePlatform>,
   }
 
   /** 新建成功后直接进入文件登记，迟到的响应不覆盖主动离开的页面。 */
-  async function createAsset(title: string) {
+  async function createAsset(title: string, folderId?: string) {
     const origin = route.value
-    const asset = await platform.createAsset(title)
+    const asset = await platform.createAsset(title, folderId)
     if (asset && origin === route.value && asset.workspaceId === selectedWorkspaceId.value) await openAsset(asset.id)
   }
 

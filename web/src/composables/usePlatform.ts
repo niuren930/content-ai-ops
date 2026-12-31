@@ -396,7 +396,7 @@ export function usePlatform(client = new ApiClient()) {
   }
 
   /** 在当前工作空间创建资产并刷新工作台数据。 */
-  async function createAsset(title: string) {
+  async function createAsset(title: string, folderId?: string) {
     const workspaceId = selectedWorkspaceId.value
     const requestId = workspaceRequestSequence
     if (!workspaceId || !can('ASSET_WRITE') || busy.value) return
@@ -409,7 +409,18 @@ export function usePlatform(client = new ApiClient()) {
       const created = await api.createAsset(workspaceId, title.trim(), commandKey)
       if (pendingAssetCreate?.key === commandKey) pendingAssetCreate = null
       if (selectedWorkspaceId.value !== workspaceId || requestId !== workspaceRequestSequence) return
+      // 个人归类失败不能抹去已成功的创建结果，也不能再次提交创建命令。
+      let filingError = ''
+      if (folderId) {
+        try {
+          await api.moveAssets(workspaceId, [created.id], folderId)
+        } catch (cause) {
+          filingError = '草稿已创建，归类未确认，请在全部内容中核对。' + errorMessageOf(cause)
+        }
+        if (selectedWorkspaceId.value !== workspaceId || requestId !== workspaceRequestSequence) return
+      }
       await loadWorkspace()
+      if (filingError && selectedWorkspaceId.value === workspaceId && !errorMessage.value) errorMessage.value = filingError
       return created
     } catch (error) {
       if (selectedWorkspaceId.value === workspaceId && requestId === workspaceRequestSequence) errorMessage.value = errorMessageOf(error, ERROR_MESSAGES.createAssetFailed)

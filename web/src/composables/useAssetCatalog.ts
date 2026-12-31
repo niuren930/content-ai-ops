@@ -30,6 +30,8 @@ export function useAssetCatalog(props: {
 }) {
   const query = ref(props.initialQuery ?? '')
   const filter = ref('')
+  /** 空值为全部内容，两个固定入口之外的标识来自本人目录。 */
+  const scope = ref('')
   const sort = ref<'NEWEST' | 'OLDEST' | 'TITLE'>('NEWEST')
   const page = ref(0)
   const size = 12
@@ -49,8 +51,8 @@ export function useAssetCatalog(props: {
     return sort.value === 'OLDEST' ? matches.reverse() : matches
   })
 
-  watch([keyword, filter, sort, () => props.workspaceId], () => { page.value = 0 }, { flush: 'sync' })
-  watch([keyword, filter, sort, page, retry, () => props.workspaceId, () => props.assets, () => props.selectedAssetId],
+  watch([keyword, filter, sort, scope, () => props.workspaceId], () => { page.value = 0 }, { flush: 'sync' })
+  watch([keyword, filter, sort, scope, page, retry, () => props.workspaceId, () => props.assets, () => props.selectedAssetId],
     (values, previous, onCleanup) => {
       const { api, workspaceId } = props
       if (!api || !workspaceId || props.selectedAssetId) return
@@ -62,6 +64,8 @@ export function useAssetCatalog(props: {
         if (!api || !workspaceId) return
         try {
           const result = await api.listAssets(workspaceId, page.value, size, {
+            ...(scope.value === 'mine' ? { mine: true } : scope.value === 'unfiled' ? { unfiled: true }
+              : scope.value ? { folderId: scope.value } : {}),
             title: keyword.value, publication: publication.value, sort: sort.value,
           })
           if (!active) return
@@ -91,5 +95,5 @@ export function useAssetCatalog(props: {
     filter.value = ''
   }
 
-  return { query, filter, sort, items, page, size, hasMore, loading, error, retry, clearFilters }
+  return { query, filter, scope, sort, items, page, size, hasMore, loading, error, retry, clearFilters }
 }

@@ -1,6 +1,7 @@
 import type { FileLifecycleStatus, FileLifecycleView, FileRetentionPolicy, WorkspaceUploadPolicy, UploadTransferOptions } from '../types/api'
 import type {
   Asset,
+  AssetFolder,
   AssetFile,
   AuditEvent,
   LoginResponse,
@@ -266,6 +267,12 @@ export class PlatformApi {
 
   /** 目录条件在授权范围内先筛选再分页，工作台省略条件时沿用原始地址。 */
   listAssets(workspaceId: string, page = 0, size = 50, filters: {
+    /** 按本人在当前空间的归类筛选。 */
+    folderId?: string
+    /** 仅未归类的内容。 */
+    unfiled?: boolean
+    /** 仅本人创建的内容。 */
+    mine?: boolean
     /** 标题字面片段，百分号和下划线不作通配符。 */
     title?: string
     /** 根据撤回标记与正式版指针区分发布状态。 */
@@ -277,7 +284,34 @@ export class PlatformApi {
     if (filters.title?.trim()) params.set('title', filters.title.trim())
     if (filters.publication) params.set('publication', filters.publication)
     if (filters.sort) params.set('sort', filters.sort)
+    if (filters.folderId) params.set('folderId', filters.folderId)
+    if (filters.unfiled) params.set('unfiled', 'true')
+    if (filters.mine) params.set('mine', 'true')
     return this.client.request<PageResult<Asset>>(`/workspaces/${workspaceId}/assets?${params}`)
+  }
+
+  /** 仅在展开个人目录时读取当前账号的文件夹。 */
+  assetFolders(workspaceId: string) {
+    return this.client.request<AssetFolder[]>(`/workspaces/${workspaceId}/asset-folders`)
+  }
+
+  /** 新建或基于旧版本重命名文件夹。 */
+  saveAssetFolder(workspaceId: string, name: string, folder?: AssetFolder) {
+    return this.client.request<AssetFolder>(`/workspaces/${workspaceId}/asset-folders${folder ? '/' + folder.id : ''}`, {
+      method: folder ? 'PUT' : 'POST', body: JSON.stringify({ name, lockVersion: folder?.lockVersion }),
+    })
+  }
+
+  /** 移除目录只会解除当前成员的归类。 */
+  deleteAssetFolder(workspaceId: string, folder: AssetFolder) {
+    return this.client.request<void>(`/workspaces/${workspaceId}/asset-folders/${folder.id}?lockVersion=${folder.lockVersion}`, { method: 'DELETE' })
+  }
+
+  /** 同一批次进入指定目录，目标为空字符串时明确移回未归类。 */
+  moveAssets(workspaceId: string, assetIds: string[], folderId: string) {
+    return this.client.request<void>(`/workspaces/${workspaceId}/asset-folders/items`, {
+      method: 'PUT', body: JSON.stringify({ assetIds, folderId: folderId || undefined, unfiled: !folderId }),
+    })
   }
 
   /** 在指定工作空间内创建草稿资产。 */

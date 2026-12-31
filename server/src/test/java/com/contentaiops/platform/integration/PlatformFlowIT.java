@@ -4569,6 +4569,112 @@ class PlatformFlowIT {
         return count == null ? 0 : count;
     }
 
+    /** 即使空间可读，个人目录也不在成员间共享。范围收窄后目录不能恢复内容访问权。 */
+    @Test
+    void personalFoldersRespectVisibilityAndKeepSharedAssets() throws Exception {
+        String owner = registerAndLogin("folder-admin");
+        String reader = registerAndLogin("folder-viewer");
+        String ws = createWorkspace(owner, "个人整理");
+        String other = createWorkspace(owner, "另一目录");
+        String root = "/api/v1/workspaces/" + ws;
+        String folders = root + "/asset-folders";
+        String otherRoot = "/api/v1/workspaces/" + other;
+        String userId =
+                addMember(owner, ws, reader, List.of("VIEWER")).path("userId").asText();
+        String a = createAsset(owner, ws, "文件 B");
+        String b = createAsset(owner, ws, "文件 A");
+        String foreign = createAsset(owner, other, "外部");
+        var created = mockMvc.perform(post(folders)
+                        .header("satoken", reader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"  Team  \"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.name").value("Team"))
+                .andReturn();
+        String id = dataValue(created, "id");
+        mockMvc.perform(post(folders)
+                        .header("satoken", reader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"TEAM\"}"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(folders).header("satoken", owner))
+                .andExpect(jsonPath("$.data").isEmpty());
+        mockMvc.perform(get(root + "/assets").header("satoken", owner).param("folderId", id))
+                .andExpect(status().isNotFound());
+        String payload =
+                objectMapper.writeValueAsString(Map.of("assetIds", List.of(a, b), "folderId", id, "unfiled", false));
+        moveFolderItems(folders, owner, payload).andExpect(status().isNotFound());
+        moveFolderItems(otherRoot + "/asset-folders", owner, payload).andExpect(status().isNotFound());
+        moveFolderItems(folders, reader, payload.replace(b, foreign)).andExpect(status().isNotFound());
+        moveFolderItems(folders, reader, payload.replace(b, a)).andExpect(status().isBadRequest());
+        mockMvc.perform(get(root + "/assets").header("satoken", reader).param("folderId", id))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        moveFolderItems(folders, reader, payload).andExpect(status().isNoContent());
+        moveFolderItems(folders, reader, payload).andExpect(status().isNoContent());
+        mockMvc.perform(get(root + "/assets")
+                        .header("satoken", reader)
+                        .param("folderId", id)
+                        .param("title", "文件")
+                        .param("sort", "TITLE")
+                        .param("publication", "PENDING")
+                        .param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(b))
+                .andExpect(jsonPath("$.data.hasMore").value(true));
+        mockMvc.perform(get(root + "/assets").header("satoken", reader).param("unfiled", "true"))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(get(root + "/assets").header("satoken", reader).param("mine", "true"))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(get(root + "/assets")
+                        .header("satoken", owner)
+                        .param("mine", "true")
+                        .param("unfiled", "true"))
+                .andExpect(jsonPath("$.data.items.length()").value(2));
+        mockMvc.perform(get(root + "/assets")
+                        .header("satoken", reader)
+                        .param("folderId", id)
+                        .param("unfiled", "true"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put(folders + "/" + id)
+                        .header("satoken", reader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"参考手册\",\"lockVersion\":0}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lockVersion").value(1));
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                                folders + "/" + id + "?lockVersion=0")
+                        .header("satoken", reader))
+                .andExpect(status().isConflict());
+        String remove = objectMapper.writeValueAsString(Map.of("assetIds", List.of(a), "unfiled", true));
+        moveFolderItems(folders, reader, remove).andExpect(status().isNoContent());
+        mockMvc.perform(get(root + "/assets").header("satoken", reader).param("unfiled", "true"))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(a));
+        updateMember(owner, ws, userId, List.of("PRODUCER"), "ACTIVE", 0).andExpect(status().isOk());
+        mockMvc.perform(get(root + "/assets").header("satoken", reader).param("folderId", id))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        moveFolderItems(folders, reader, payload).andExpect(status().isNotFound());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                                folders + "/" + id + "?lockVersion=1")
+                        .header("satoken", reader))
+                .andExpect(status().isNoContent());
+        updateMember(owner, ws, userId, List.of("VIEWER"), "ACTIVE", 1).andExpect(status().isOk());
+        mockMvc.perform(get(root + "/assets").header("satoken", reader).param("unfiled", "true"))
+                .andExpect(jsonPath("$.data.items.length()").value(2));
+        updateMember(owner, ws, userId, List.of("CONSUMER"), "ACTIVE", 2).andExpect(status().isOk());
+        mockMvc.perform(get(folders).header("satoken", reader)).andExpect(status().isForbidden());
+        moveFolderItems(folders, reader, remove).andExpect(status().isForbidden());
+    }
+
+    /** 通过真实接口调整目录，保留异常状态码供各场景验证。 */
+    private org.springframework.test.web.servlet.ResultActions moveFolderItems(
+            String folders, String token, String payload) throws Exception {
+        return mockMvc.perform(put(folders + "/items")
+                .header("satoken", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(payload));
+    }
+
     /** 批量受众调整按空间和成员版本校验，拒绝部分成功，计划人员只能获得名称。 */
     @Test
     void batchAudienceMembershipChangesAreAtomicAndScoped() throws Exception {

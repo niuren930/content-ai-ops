@@ -48,18 +48,25 @@ public class AssetController {
             @PathVariable UUID workspaceId,
             @RequestParam(defaultValue = "") @Size(max = 512, message = ErrorMessages.ASSET_TITLE_SIZE) String title,
             @RequestParam(required = false) AssetListFilter.Publication publication,
+            @RequestParam(required = false) UUID folderId,
+            @RequestParam(defaultValue = "false") boolean unfiled,
+            @RequestParam(defaultValue = "false") boolean mine,
             @RequestParam(defaultValue = "NEWEST") AssetListFilter.Sort sort,
             @RequestParam(defaultValue = "0") @Min(value = 0, message = ErrorMessages.PAGE_CANNOT_BE_NEGATIVE) int page,
             @RequestParam(defaultValue = "20")
                     @Min(value = 1, message = ErrorMessages.SIZE_TOO_SMALL)
                     @Max(value = 100, message = ErrorMessages.SIZE_TOO_LARGE)
                     int size) {
+        var actorId = currentUser.requireId();
+        var personal = folderId != null || unfiled || mine
+                ? new AssetListFilter.Personal(actorId, folderId, unfiled, mine)
+                : null;
         var result = assets.list(
                 workspaceId,
                 new PageRequest(page, size),
-                currentUser.requireId(),
+                actorId,
                 RequestMetadataFactory.current(),
-                new AssetListFilter(title, publication, sort));
+                new AssetListFilter(title, publication, sort, personal));
         return ApiResponse.success(PageResponse.from(result, AssetResponse::from));
     }
 

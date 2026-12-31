@@ -70,7 +70,7 @@ const emit = defineEmits<{
   (event: 'setPage', page: PageKey): void
   (event: 'logout'): void
   (event: 'createWorkspace', name: string, options: WorkspaceOptions): void
-  (event: 'createAsset', title: string): void
+  (event: 'createAsset', title: string, folderId?: string): void
   (event: 'addMember', username: string, roles: WorkspaceRole[]): void
   (event: 'updateMember', userId: string, update: MemberUpdate): void
   (event: 'updateMemberAudiences', userId: string, update: MemberAudienceUpdate): void
@@ -300,7 +300,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :file-busy="props.fileBusy"
         :can-create="can('ASSET_WRITE')"
         :can-upload="can('FILE_WRITE')"
-        @create-asset="emit('createAsset', $event)"
+        @create-asset="(title, folderId) => emit('createAsset', title, folderId)"
         @renamed="emit('assetRenamed', $event)"
         @select-asset="emit('selectAsset', $event)"
         @refresh-asset-files="emit('refreshAssetFiles')"
@@ -308,8 +308,8 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         @load-more-asset-files="emit('loadMoreAssetFiles')"
         @download-asset-file="emit('downloadAssetFile', $event)"
       >
-        <template v-if="props.api && can('FILE_WRITE') && can('ASSET_READ') && can('ASSET_WRITE')" #upload>
-          <QuickUpload :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions"
+        <template v-if="props.api && can('FILE_WRITE') && can('ASSET_READ') && can('ASSET_WRITE')" #upload="{ folder }">
+          <QuickUpload :folder="folder" :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions"
               @changed="emit('refreshAssets')" @open-asset="openAsset" @show-queue="emit('setPage', 'uploads')" />
         </template>
         <template #default="{ asset }">

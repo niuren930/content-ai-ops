@@ -52,6 +52,14 @@ public enum AuditAction {
     ROLE_DELETE,
     /** 查询资产列表。 */
     ASSET_LIST,
+    /** 新建个人文件夹。 */
+    FOLDER_CREATE,
+    /** 重命名个人文件夹。 */
+    FOLDER_RENAME,
+    /** 删除个人文件夹并解除归类。 */
+    FOLDER_DELETE,
+    /** 整理个人目录中的资产。 */
+    FOLDER_ORGANIZE,
     /** 创建资产。 */
     ASSET_CREATE,
     /** 读取单个资产。 */

@@ -12,6 +12,8 @@ defineProps<{
   workspaceId: string
   /** 传给上传流程再次核对当前权限。 */
   permissions: WorkspacePermission[]
+  /** 从个人目录发起时，登记成功后再尝试归类。 */
+  folder?: import('../types/api').AssetFolder
 }>()
 const emit = defineEmits<{ changed: []; openAsset: [id: string]; showQueue: [] }>()
 const dialog = ref<HTMLDialogElement>()
@@ -35,7 +37,8 @@ function open() {
       <button type="button" class="secondary" :disabled="working" @click="dialog?.close()">关闭</button>
     </header>
     <p class="muted">每个新文件生成一份草稿。安全扫描通过后可预览和下载，不会自动发布。</p>
-    <UploadsPanel v-if="opened" quick :api="api" :workspace-id="workspaceId" :permissions="permissions" :assets="[]"
+    <p v-if="folder" class="muted">本次新建的草稿将放入我的文件夹「{{ folder.name }}」。</p>
+    <UploadsPanel v-if="opened" :folder-id="folder?.id" quick :api="api" :workspace-id="workspaceId" :permissions="permissions" :assets="[]"
       @working="working = $event" @changed="emit('changed')" @open-asset="dialog?.close(); emit('openAsset', $event)" @show-queue="dialog?.close(); emit('showQueue')" />
   </dialog>
 </template>

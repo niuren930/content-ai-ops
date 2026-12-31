@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref } from 'vue'
 import UiIcon from './UiIcon.vue'
 import UiPager from './UiPager.vue'
 import AssetActions from './AssetActions.vue'
@@ -7,7 +7,10 @@ import AssetDetailPanel from './AssetDetailPanel.vue'
 import AssetPublication from './AssetPublication.vue'
 import { publicationLabels, useAssetCatalog } from '../composables/useAssetCatalog'
 import type { PlatformApi } from '../api/platform'
-import type { Asset, AssetFile } from '../types/api'
+import type { Asset, AssetFile, AssetFolder } from '../types/api'
+
+/** 目录工具只在进入内容库后加载。 */
+const AssetOrganizer = defineAsyncComponent(() => import('./AssetOrganizer.vue'))
 
 const props = withDefaults(defineProps<{
   /** 连接服务端时按空间范围查询整个目录。 */
@@ -37,7 +40,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (event: 'retryDetail'): void
   (event: 'renamed', asset: Asset): void
-  (event: 'createAsset', title: string): void
+  (event: 'createAsset', title: string, folderId?: string): void
   (event: 'selectAsset', assetId: string): void
   (event: 'refreshAssetFiles'): void
   (event: 'uploadAssetFile', assetId: string, file: File): void
@@ -45,8 +48,32 @@ const emit = defineEmits<{
   (event: 'downloadAssetFile', file: AssetFile): void
 }>()
 
-const { query, filter, sort, items, page, size, hasMore, loading, error, retry, clearFilters } = useAssetCatalog(props)
+const { query, filter, scope, sort, items, page, size, hasMore, loading, error, retry, clearFilters } = useAssetCatalog(props)
 const grid = ref(false)
+/** 个人文件夹与详情路由分离，返回列表时保留目录和选择。 */
+const folder = ref<AssetFolder>()
+const selecting = ref(false)
+const selected = ref<Asset[]>([])
+const saving = ref(false)
+const selectedIds = computed(() => new Set(selected.value.map(item => item.id)))
+
+/** 列表和网格采用同一选择规则。 */
+function toggleSelection(asset: Asset) {
+  if (saving.value) return
+  if (selectedIds.value.has(asset.id)) selected.value = selected.value.filter(item => item.id !== asset.id)
+  else if (selected.value.length < 100) selected.value.push(asset)
+}
+
+/** 撤回内容不能进入详情，仍可管理个人归类。 */
+function inactive(asset: Asset) {
+  return selecting.value ? saving.value || (selected.value.length >= 100 && !selectedIds.value.has(asset.id)) : asset.status === 'WITHDRAWN'
+}
+
+/** 整理状态下点击标题只切换勾选，不跳转内容详情。 */
+function activate(asset: Asset) {
+  if (selecting.value) toggleSelection(asset)
+  else emit('selectAsset', asset.id)
+}
 const title = ref('')
 /** 提供快速上传时，空白草稿按需展开。 */
 const creating = ref(false)
@@ -78,7 +105,8 @@ function submitAsset() {
   if (!props.canCreate || props.busy) return
   const value = title.value.trim()
   if (!value) return
-  emit('createAsset', value)
+  if (folder.value) emit('createAsset', value, folder.value.id)
+  else emit('createAsset', value)
 }
 </script>
 
@@ -93,7 +121,7 @@ function submitAsset() {
         <button v-if="$slots.upload" class="secondary" type="button" :aria-expanded="creating" @click="toggleCreate">
           <UiIcon name="plus" />{{ creating ? '收起新建' : '空白草稿' }}
         </button>
-        <slot name="upload" />
+        <slot name="upload" :folder="folder" />
         <div v-show="!$slots.upload || creating" class="inline-form">
           <input ref="titleInput" v-model="title" maxlength="512" placeholder="内容标题" aria-label="内容标题" :disabled="props.busy" @keyup.enter="submitAsset" />
           <button class="primary" type="button" :disabled="props.busy || !title.trim()" @click="submitAsset">创建草稿</button>
@@ -101,6 +129,9 @@ function submitAsset() {
       </div>
     </div>
 
+    <AssetOrganizer v-if="api && workspaceId" :key="workspaceId" :workspace-id="workspaceId" :api="api"
+      :items="items" :pending="loading || !!error" v-model:scope="scope" v-model:folder="folder"
+      v-model:selecting="selecting" v-model:selected="selected" v-model:saving="saving" @refresh="retry++" />
     <div class="asset-filters">
       <div class="search-field">
         <UiIcon name="search" />
@@ -131,15 +162,21 @@ function submitAsset() {
           <strong>没有匹配的内容</strong>
           <button class="quiet" type="button" @click="clearFilters">清除筛选</button>
         </template>
+        <template v-else-if="scope">
+          <strong>{{ folder ? '这个文件夹还是空的' : scope === 'mine' ? '还没有你创建的内容' : '没有未归类的内容' }}</strong>
+          <span v-if="folder">在「全部内容」中选择「批量整理」，即可把内容移到这里。</span>
+        </template>
         <template v-else>
           <strong>暂无内容</strong>
           <span>{{ $slots.upload ? '用快速上传添加文件，或新增一份空白草稿。' : canCreate ? '在上方填写标题，创建第一份草稿。' : '团队登记的内容会显示在这里。' }}</span>
         </template>
       </div>
       <div v-else-if="grid" class="asset-grid">
-        <article v-for="asset in items" :key="asset.id" class="card-wrap">
+        <article v-for="asset in items" :key="asset.id" class="card-wrap" :class="{ picked: selectedIds.has(asset.id) }">
+          <input v-if="selecting" type="checkbox" :checked="selectedIds.has(asset.id)" :aria-label="'选择 ' + asset.title"
+            :disabled="saving || (selected.length >= 100 && !selectedIds.has(asset.id))" @change="toggleSelection(asset)" />
           <button type="button" class="asset-card"
-            :disabled="asset.status === 'WITHDRAWN'" @click="emit('selectAsset', asset.id)">
+            :disabled="inactive(asset)" @click="activate(asset)">
             <span class="cover" :class="coverTone(asset)" aria-hidden="true">
               <svg viewBox="0 0 116 88" fill="none">
                 <path d="M13 20q0-6 6-6h27l10 9h41q6 0 6 6v44H13Z" fill="currentColor" />
@@ -154,25 +191,27 @@ function submitAsset() {
             <strong>{{ asset.title }}</strong>
             <span class="card-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
           </button>
-          <AssetActions compact :asset="asset" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" />
+          <AssetActions v-if="!selecting" compact :asset="asset" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" />
         </article>
       </div>
       <div v-else class="panel table-panel" tabindex="0" role="region" aria-label="资产列表，可横向滚动">
         <table>
-          <thead><tr><th>内容标题</th><th>发布状态</th><th>创建时间</th><th>操作</th></tr></thead>
+          <thead><tr><th>内容标题</th><th>发布状态</th><th>创建时间</th><th v-if="!selecting">操作</th></tr></thead>
           <tbody>
-            <tr v-for="asset in items" :key="asset.id">
-              <td>
-                <button class="asset-name" type="button" :disabled="asset.status === 'WITHDRAWN'" @click="emit('selectAsset', asset.id)">
+            <tr v-for="asset in items" :key="asset.id" :class="{ picked: selectedIds.has(asset.id) }">
+              <td><div class="asset-entry">
+                <input v-if="selecting" type="checkbox" :checked="selectedIds.has(asset.id)" :aria-label="'选择 ' + asset.title"
+                  :disabled="saving || (selected.length >= 100 && !selectedIds.has(asset.id))" @change="toggleSelection(asset)" />
+                <button class="asset-name" type="button" :disabled="inactive(asset)" @click="activate(asset)">
                   <span class="glyph" :class="coverTone(asset)"><UiIcon name="assets" /></span>
                   <span>{{ asset.title }}<time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
                 </button>
-              </td>
+              </div></td>
               <td><AssetPublication :asset="asset" /></td>
               <td class="muted">{{ new Date(asset.createdAt).toLocaleString() }}</td>
-              <td><div class="row-tools">
+              <td v-if="!selecting"><div class="row-tools">
                 <AssetActions compact :asset="asset" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" />
-                <button class="quiet" type="button" :disabled="asset.status === 'WITHDRAWN'" @click="emit('selectAsset', asset.id)">{{ !canReadFiles ? '查看版本' : '管理文件' }}<UiIcon name="arrow" /></button>
+                <button class="quiet" type="button" :disabled="asset.status === 'WITHDRAWN'" @click="activate(asset)">{{ !canReadFiles ? '查看版本' : '管理文件' }}<UiIcon name="arrow" /></button>
               </div></td>
             </tr>
           </tbody>
@@ -199,6 +238,12 @@ function submitAsset() {
 </template>
 
 <style scoped>
+.organizer + .asset-filters { margin-top: 14px; }
+.asset-entry { display: flex; gap: 10px; align-items: center; }
+.asset-list input[type=checkbox] { width: 17px; height: 17px; margin: 0; flex: none; cursor: pointer; }
+.card-wrap > input { position: absolute; top: 12px; left: 12px; z-index: 1; }
+.card-wrap.picked .asset-card { border-color: var(--accent); }
+tr.picked td { background: var(--tint); }
 .asset-create, .row-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .asset-create { justify-content: flex-end; max-width: 100%; }
 .asset-create .inline-form { flex-basis: 100%; }

@@ -75,9 +75,9 @@ function mountPanel(client: PlatformApi, permissions: WorkspacePermission[], ass
 
 describe('快速上传', () => {
   /** 真实选择入口与队列共用文件对象，校验一次提交只处理本批文件。 */
-  async function quick(client: PlatformApi, names: string[]) {
+  async function quick(client: PlatformApi, names: string[], folderId?: string) {
     const wrapper = mount(UploadsPanel, { props: { api: client, workspaceId: 'workspace-1', assets: [],
-      permissions: ['FILE_WRITE', 'ASSET_READ', 'ASSET_WRITE'], quick: true } })
+      permissions: ['FILE_WRITE', 'ASSET_READ', 'ASSET_WRITE'], quick: true, folderId } })
     await flushPromises()
     const input = wrapper.get('input.file-picker')
     Object.defineProperty(input.element, 'files', { value: names.map(name => new File(['text'], name)) })
@@ -86,6 +86,19 @@ describe('快速上传', () => {
     await flushPromises()
     return wrapper
   }
+
+  it('当前目录归类失败也保留已成功登记的草稿，不重新上传或再次登记', async () => {
+    const moveAssets = vi.fn().mockRejectedValue(new Error('文件夹已删除'))
+    const uploadJob = vi.fn().mockResolvedValue(readyJob)
+    const confirmUploadJob = vi.fn().mockResolvedValue({ ...readyJob, status: 'IMPORTED', resultAssetId: 'new-id' })
+    const wrapper = await quick(api({ uploadJob, confirmUploadJob, moveAssets }), ['guide.txt'], 'folder-id')
+    expect(moveAssets).toHaveBeenCalledExactlyOnceWith('workspace-1', ['new-id'], 'folder-id')
+    expect(uploadJob).toHaveBeenCalledTimes(1)
+    expect(confirmUploadJob).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('草稿已保存，归类未确认')
+    expect(wrapper.emitted('changed')).toHaveLength(1)
+    wrapper.unmount()
+  })
 
   it('只为新文件建草稿，重复、隔离及风险项不自动确认，完整队列不提前加载', async () => {
     const uploadJob = vi.fn()

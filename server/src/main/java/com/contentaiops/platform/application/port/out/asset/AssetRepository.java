@@ -1,6 +1,7 @@
 package com.contentaiops.platform.application.port.out.asset;
 
 import com.contentaiops.platform.domain.asset.Asset;
+import com.contentaiops.platform.domain.asset.AssetFolder;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -11,6 +12,24 @@ import java.util.UUID;
  * <p>多租户约束：所有按 ID 的查询必须同时携带 workspaceId，禁止仅凭资源 ID 定位。
  */
 public interface AssetRepository {
+    /** 个人目录始终按空间和当前账号查询。 */
+    List<AssetFolder> folders(UUID workspaceId, UUID ownerId);
+
+    /** 校验文件夹归属，可选行锁防止移动期间被删除。 */
+    Optional<AssetFolder> folder(UUID workspaceId, UUID ownerId, UUID id, boolean lock);
+
+    /** 写入新目录或按旧版号更新个人文件夹名称。 */
+    void saveFolder(UUID workspaceId, UUID ownerId, AssetFolder folder, boolean create);
+
+    /** 仅删除个人归类关联，资产本身不参与级联。 */
+    void deleteFolder(UUID workspaceId, UUID ownerId, UUID id, long version);
+
+    /** 复用目录可见范围核对整个批次。 */
+    int countVisible(UUID workspaceId, UUID restrictedActor, List<UUID> assetIds);
+
+    /** 将所选内容放进指定个人文件夹，目标为空时解除归类。 */
+    void fileAssets(UUID workspaceId, UUID ownerId, UUID folderId, List<UUID> assetIds);
+
     /** 新增资产并返回持久化后的领域对象。 */
     Asset create(Asset asset);
 

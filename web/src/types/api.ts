@@ -87,6 +87,16 @@ export interface Workspace extends Partial<WorkspaceConfiguration> {
   createdAt: string
 }
 
+/** 当前工作空间内只属于本人的文件夹。 */
+export interface AssetFolder {
+  /** 改名后保持不变的目录标识。 */
+  id: string
+  /** 个人目录名称。 */
+  name: string
+  /** 改名和删除操作需要核对的版本。 */
+  lockVersion: number
+}
+
 /** 内容资产基础信息。 */
 export interface Asset {
   /** 修改资产标题使用的乐观锁，旧服务未提供时禁止改名。 */
