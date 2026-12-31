@@ -1,3 +1,4 @@
+import type { InjectionKey, Ref } from 'vue'
 import type { WorkspacePermission, WorkspaceRole } from '../types/api'
 
 /** 直接添加、邀请与配置使用相同的角色和权限影响说明。 */
@@ -40,6 +41,9 @@ export const permissionLabels: Record<WorkspacePermission, string> = {
   CLAIM_READ: '查看领取记录', CLAIM_USE: '领取和使用', FEEDBACK_CREATE: '登记反馈',
   FEEDBACK_READ: '查看反馈', FEEDBACK_MANAGE: '处理反馈', EXPORT_DATA: '导出业务数据',
 }
+
+/** 成员与邀请表单共享本空间已加载的受众名称，不跨账号缓存。 */
+export const audienceNamesKey: InjectionKey<Readonly<Ref<string[]>>> = Symbol('audience-names')
 
 /** 受众组按协议使用英文逗号分隔，不改变组名大小写。 */
 export function audienceGroups(value: string) {

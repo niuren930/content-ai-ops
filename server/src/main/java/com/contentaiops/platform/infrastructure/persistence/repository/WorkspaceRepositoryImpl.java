@@ -246,6 +246,23 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
         for (var permission : permissions) membershipMapper.insertDenial(workspaceId, userId, permission.name());
     }
 
+    /** 仅返回空间内已有受众组名称。 */
+    @Override
+    public List<String> audienceNames(UUID workspaceId, String query, int limit) {
+        return membershipMapper.audienceNames(workspaceId, query, limit);
+    }
+
+    /** 以增量修改代替逐成员重建关联，版本冲突或实际行数异常时回滚整个批次。 */
+    @Override
+    public void changeAudience(UUID workspaceId, UUID userId, String audience, boolean add, long expectedVersion) {
+        if (membershipMapper.touchConfiguration(workspaceId, userId, expectedVersion) != 1)
+            throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
+        int affected = add
+                ? membershipMapper.insertAudience(workspaceId, userId, audience)
+                : membershipMapper.deleteAudience(workspaceId, userId, audience);
+        if (affected != 1) throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
+    }
+
     /** 以乐观锁递增成员配置版本并重建受众组关联，冲突时抛出异常；返回最新成员关系。 */
     @Override
     public WorkspaceMembership updateAudiences(

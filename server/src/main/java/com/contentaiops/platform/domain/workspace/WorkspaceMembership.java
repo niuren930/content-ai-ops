@@ -176,11 +176,14 @@ public record WorkspaceMembership(
         return audience != null && audienceGroups.contains(audience.trim());
     }
 
+    /** 单成员受众组数量上限，单人和批量分配共用。 */
+    static final int MAX_AUDIENCES = 100;
+
     /** 规范化成员受众组：空值返回空集合，最多 100 项，单项去空白后非空、不超过 160 字符且不能含逗号。 */
     static Set<String> normalizeAudiences(Set<String> values) {
         if (values == null) return Set.of();
         // 限制受众组数量
-        if (values.size() > 100) throw new IllegalArgumentException("成员受众组最多 100 项");
+        if (values.size() > MAX_AUDIENCES) throw new IllegalArgumentException("成员受众组最多 100 项");
         return values.stream()
                 .map(value -> value == null ? "" : value.trim())
                 .map(value -> {

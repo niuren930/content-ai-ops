@@ -137,6 +137,7 @@ describe('工作空间角色管理', () => {
     await flushPromises()
     expect(roleCatalog.mock.calls).toEqual([['old'], ['team']])
     await wrapper.get('nav button:nth-child(2)').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('.roles').exists()).toBe(true))
     expect(wrapper.get('.roles').text()).not.toContain('制作短片')
   })
 })

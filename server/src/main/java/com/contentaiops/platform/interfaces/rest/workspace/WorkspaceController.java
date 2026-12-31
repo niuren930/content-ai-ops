@@ -9,6 +9,7 @@ import com.contentaiops.platform.interfaces.rest.common.PageResponse;
 import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.AddMemberRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.AuditEventResponse;
+import com.contentaiops.platform.interfaces.rest.workspace.dto.ChangeAudiencesRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.CreateWorkspaceRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.UpdateAudiencesRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.UpdateFeaturesRequest;
@@ -18,6 +19,8 @@ import com.contentaiops.platform.interfaces.rest.workspace.dto.WorkspaceResponse
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Size;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.validation.annotation.Validated;
@@ -133,6 +136,30 @@ public class WorkspaceController {
                 request.lockVersion(),
                 currentUser.requireId(),
                 RequestMetadataFactory.current())));
+    }
+
+    /** 返回用于填写计划的受众组名建议。 */
+    @GetMapping("/{workspaceId}/audience-groups")
+    public ApiResponse<List<String>> audienceNames(
+            @PathVariable UUID workspaceId, @RequestParam(defaultValue = "") @Size(max = 160) String query) {
+        return ApiResponse.success(workspaces.audienceNames(
+                workspaceId, query, currentUser.requireId(), RequestMetadataFactory.current()));
+    }
+
+    /** 批量调整指定受众组的成员，任何一项失败均不保存。 */
+    @PutMapping("/{workspaceId}/audience-groups/members")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void changeAudiences(@PathVariable UUID workspaceId, @Valid @RequestBody ChangeAudiencesRequest request) {
+        var targets = request.members().stream()
+                .map(item -> new WorkspaceApplicationService.AudienceTarget(item.userId(), item.lockVersion()))
+                .toList();
+        workspaces.changeAudiences(
+                workspaceId,
+                request.audience(),
+                request.action(),
+                targets,
+                currentUser.requireId(),
+                RequestMetadataFactory.current());
     }
 
     /** 使用并发版本号替换指定成员可领取的受众组配置。 */

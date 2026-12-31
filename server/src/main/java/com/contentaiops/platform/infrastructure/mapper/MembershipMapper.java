@@ -14,6 +14,22 @@ import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface MembershipMapper extends BaseMapper<MembershipEntity> {
+    /** 按字面子串匹配名称，通配符没有特殊含义，避免泄露成员关系。 */
+    @Select(
+            """
+            SELECT DISTINCT audience FROM membership_audience
+            WHERE workspace_id=#{workspaceId} AND strpos(lower(audience),lower(#{query})) > 0
+            ORDER BY audience LIMIT #{limit}
+            """)
+    List<String> audienceNames(
+            @Param("workspaceId") UUID workspaceId, @Param("query") String query, @Param("limit") int limit);
+
+    /** 仅解除目标成员的单个受众关系。 */
+    @Delete(
+            "DELETE FROM membership_audience WHERE workspace_id=#{workspaceId} AND user_id=#{userId} AND audience=#{audience}")
+    int deleteAudience(
+            @Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId, @Param("audience") String audience);
+
     /** 直接添加或接受邀请产生成员后，清除该账号的待处理邀请。 */
     @Delete("DELETE FROM workspace_invitation WHERE workspace_id=#{workspaceId} AND recipient_id=#{userId}")
     void clearInvitation(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId);

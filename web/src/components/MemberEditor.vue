@@ -4,6 +4,7 @@ import type { Member, MemberAudienceUpdate, MemberUpdate, WorkspacePermission } 
 import { audienceError, audienceGroups, permissionLabels } from '../constants/memberRoles'
 import { matchesText } from './distribution'
 import { useRoleOptions } from '../composables/useRoleOptions'
+import AudiencePicker from './AudiencePicker.vue'
 import MemberRoles from './MemberRoles.vue'
 
 const props = defineProps<{
@@ -77,7 +78,8 @@ function submit() {
         <label>内容受众组<input v-model="groups" placeholder="例如 consultants-east, university" /></label>
         <p class="muted">用英文逗号分隔，重复组名自动合并。未分配受众组的内容使用者无法领取清单。</p>
         <p v-if="groupError" class="notice" role="alert">{{ groupError }}</p>
-        <div v-else class="labels"><span v-for="name in parsed" :key="name" class="status-tag info">{{ name }}</span><span v-if="!parsed.length">保存后不分配受众组</span></div>
+        <AudiencePicker v-model="groups" :disabled="busy" />
+        <p v-if="!parsed.length" class="muted">保存后不分配受众组</p>
       </template>
       <template v-else>
         <div class="member-heading">

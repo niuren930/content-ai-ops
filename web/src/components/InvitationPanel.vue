@@ -5,6 +5,7 @@ import { errorMessageOf } from '../api/feedback'
 import { audienceError, audienceGroups } from '../constants/memberRoles'
 import UiIcon from './UiIcon.vue'
 import { useRoleOptions } from '../composables/useRoleOptions'
+import AudiencePicker from './AudiencePicker.vue'
 import MemberRoles from './MemberRoles.vue'
 import { distributionTime } from './distribution'
 import type { MemberInvitation, WorkspaceRole } from '../types/api'
@@ -137,6 +138,7 @@ onMounted(() => run(() => read(0)))
           <MemberRoles v-model="roles" :limit="7" />
         </fieldset>
         <label>邀请受众组<input v-model="audiences" :disabled="busy" placeholder="可选，多个组用英文逗号分隔" /></label>
+        <AudiencePicker v-model="audiences" :disabled="busy" />
         <p v-if="groupError" class="notice" role="alert">{{ groupError }}</p>
         <p v-else class="muted" aria-live="polite">加入后角色为 {{ labels(roles) || '未选择' }}，受众组为 {{ groups.join('、') || '未分配' }}。</p>
         <button class="primary" type="submit" :disabled="busy || !!groupError || !roles.length || !username.trim()">发送邀请</button>

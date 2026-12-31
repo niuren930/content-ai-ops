@@ -13,6 +13,7 @@ import com.contentaiops.platform.application.port.out.workspace.WorkspaceReposit
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.audit.AuditEvent;
 import com.contentaiops.platform.domain.identity.UserAccount;
+import com.contentaiops.platform.domain.workspace.AudienceAction;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
 import com.contentaiops.platform.domain.workspace.WorkspaceFeature;
@@ -20,6 +21,9 @@ import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspaceMode;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -260,6 +264,65 @@ public class WorkspaceApplicationService {
                 "Membership",
                 userId);
         return saved;
+    }
+
+    /** 计划表单只可建议受众名称，无需授予成员列表权限。 */
+    @Transactional(readOnly = true)
+    public List<String> audienceNames(UUID workspaceId, String query, UUID actorId, RequestMetadata request) {
+        access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
+        audit.recordReadSuccess(
+                AuditContext.actor(workspaceId, actorId, request),
+                AuditAction.AUDIENCE_SEARCH,
+                "Workspace",
+                workspaceId);
+        return workspaces.audienceNames(workspaceId, query.trim(), 20);
+    }
+
+    /**
+     * 管理员选择成员时的快照，提交后不能自动替换成最新版本。
+     * @param userId 当前空间内的成员账号
+     * @param lockVersion 选择时的成员配置版本
+     */
+    public record AudienceTarget(UUID userId, long lockVersion) {}
+
+    /** 在单一事务内先核对全部成员，再更新差异并逐人记审计。 */
+    @Transactional
+    public void changeAudiences(
+            UUID workspaceId,
+            String rawAudience,
+            AudienceAction action,
+            List<AudienceTarget> targets,
+            UUID actorId,
+            RequestMetadata request) {
+        access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
+        workspaces.lockMembershipChanges(workspaceId);
+        access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
+        var seen = new HashSet<UUID>();
+        var changes = new ArrayList<AudienceTarget>();
+        String audience;
+        try {
+            audience = AudienceAction.normalize(rawAudience);
+            for (var target : targets) {
+                if (!seen.add(target.userId())) throw new ApplicationExceptions.BadRequest("请勿重复选择成员");
+                var member = workspaces
+                        .findMembership(workspaceId, target.userId())
+                        .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
+                if (member.lockVersion() != target.lockVersion())
+                    throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
+                if (action.changes(member, audience)) changes.add(target);
+            }
+        } catch (IllegalArgumentException e) {
+            throw new ApplicationExceptions.BadRequest(e.getMessage());
+        }
+        boolean add = action == AudienceAction.ADD;
+        for (var target : changes) {
+            workspaces.changeAudience(workspaceId, target.userId(), audience, add, target.lockVersion());
+            audit.recordSuccess(
+                    AuditContext.actor(workspaceId, actorId, request),
+                    add ? AuditAction.AUDIENCE_ADD : AuditAction.AUDIENCE_REMOVE,
+                    "Membership",
+                    target.userId());
+        }
     }
 
     /** 显式配置成员可领取的受众组；未配置任何受众组时不能领取受控内容。 */

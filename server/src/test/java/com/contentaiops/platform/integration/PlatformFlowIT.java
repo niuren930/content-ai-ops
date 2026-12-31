@@ -4569,6 +4569,82 @@ class PlatformFlowIT {
         return count == null ? 0 : count;
     }
 
+    /** 批量受众调整按空间和成员版本校验，拒绝部分成功，计划人员只能获得名称。 */
+    @Test
+    void batchAudienceMembershipChangesAreAtomicAndScoped() throws Exception {
+        String owner = registerAndLogin("group-manager");
+        String planner = registerAndLogin("group-planner");
+        String consumer = registerAndLogin("group-reader");
+        String ws = createWorkspace(owner, "团队分组");
+        String other = createWorkspace(owner, "另一空间");
+        String root = "/api/v1/workspaces/" + ws + "/audience-groups";
+        String otherRoot = "/api/v1/workspaces/" + other + "/audience-groups";
+        String first = addMember(owner, ws, consumer, List.of("CONSUMER"))
+                .path("userId")
+                .asText();
+        String second = addMember(owner, ws, planner, List.of("OPERATOR"))
+                .path("userId")
+                .asText();
+        addMember(owner, other, planner, List.of("OPERATOR"));
+        updateMemberAudiences(owner, ws, second, List.of("已有组"), 0).andExpect(status().isOk());
+        String body =
+                """
+          {"audience":" East_1 ","action":"ADD","members":[{"userId":"%s","lockVersion":0},{"userId":"%s","lockVersion":1}]}
+          """
+                        .formatted(first, second);
+        changeGroup(root, planner, body).andExpect(status().isForbidden());
+        changeGroup(otherRoot, owner, body).andExpect(status().isNotFound());
+        changeGroup(root, owner, body.replace(second, first)).andExpect(status().isBadRequest());
+        changeGroup(root, owner, body.replace("East_1", "a,b")).andExpect(status().isBadRequest());
+        changeGroup(root, owner, body.replace(":1}", ":0}")).andExpect(status().isConflict());
+        assertThat(currentMembership(consumer, ws).path("lockVersion").asLong()).isZero();
+        assertThat(currentMembership(consumer, ws).path("audienceGroups").size())
+                .isZero();
+        changeGroup(root, owner, body).andExpect(status().isNoContent());
+        assertThat(currentMembership(consumer, ws).path("audienceGroups").get(0).asText())
+                .isEqualTo("East_1");
+        assertThat(currentMembership(planner, ws).path("audienceGroups").size()).isEqualTo(2);
+        mockMvc.perform(get(root).header("satoken", consumer)).andExpect(status().isForbidden());
+        mockMvc.perform(get(root).param("query", "east_").header("satoken", planner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0]").value("East_1"));
+        mockMvc.perform(get(otherRoot).header("satoken", planner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        String latest = body.replace(":1}", ":2}").replace(":0}", ":1}");
+        changeGroup(root, owner, latest).andExpect(status().isNoContent());
+        assertThat(currentMembership(planner, ws).path("lockVersion").asLong()).isEqualTo(2);
+        changeGroup(root, owner, latest.replace("ADD", "REMOVE")).andExpect(status().isNoContent());
+        assertThat(currentMembership(consumer, ws).path("audienceGroups").size())
+                .isZero();
+        assertThat(currentMembership(planner, ws).path("audienceGroups").get(0).asText())
+                .isEqualTo("已有组");
+        assertThat(currentMembership(planner, ws).path("lockVersion").asLong()).isEqualTo(3);
+        updateMemberAudiences(
+                        owner,
+                        ws,
+                        second,
+                        java.util.stream.IntStream.range(0, 100)
+                                .mapToObj(i -> "第" + i + "组")
+                                .toList(),
+                        3)
+                .andExpect(status().isOk());
+        changeGroup(root, owner, body.replace(":0}", ":2}").replace(":1}", ":4}"))
+                .andExpect(status().isBadRequest());
+        assertThat(currentMembership(consumer, ws).path("audienceGroups").size())
+                .isZero();
+    }
+
+    /** 通过实际 HTTP 入口提交批次，复用会话与异常映射。 */
+    private org.springframework.test.web.servlet.ResultActions changeGroup(String root, String token, String body)
+            throws Exception {
+        return mockMvc.perform(put(root + "/members")
+                .header("satoken", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body));
+    }
+
     private JsonNode currentMembership(String token, String workspaceId) throws Exception {
         MvcResult result = mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/members/me", workspaceId)
                         .header("satoken", token))

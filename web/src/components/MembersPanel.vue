@@ -1,18 +1,26 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, onBeforeUnmount, provide, ref, watch } from 'vue'
 import type { AdminListState, Member, MemberAudienceUpdate, MemberUpdate, WorkspaceRole } from '../types/api'
-import { roleOptions as builtIns } from '../constants/memberRoles'
+import { audienceNamesKey, roleOptions as builtIns } from '../constants/memberRoles'
 import { useRoleOptions, catalogKey } from '../composables/useRoleOptions'
 import type { PlatformApi } from '../api/platform'
 import type { RoleCatalog } from '../types/api'
 import { errorMessageOf } from '../api/feedback'
-import RoleManager from './RoleManager.vue'
 import { matchesText } from './distribution'
 import MemberEditor from './MemberEditor.vue'
 import MemberRoles from './MemberRoles.vue'
 import RequestFeedback from './RequestFeedback.vue'
 import UiPager from './UiPager.vue'
 import UiIcon from './UiIcon.vue'
+
+/** 分包加载失败时保留其他管理入口。 */
+function loadError() {
+  return h('p', { class: 'notice', role: 'alert' }, '管理模块未能加载，请检查网络并刷新页面。')
+}
+
+/** 仅管理员进入对应标签时加载，避免增加普通用户首页脚本体积。 */
+const AudienceGroups = defineAsyncComponent({ loader: () => import('./AudienceGroups.vue'), errorComponent: loadError })
+const RoleManager = defineAsyncComponent({ loader: () => import('./RoleManager.vue'), errorComponent: loadError })
 
 const props = defineProps<{
   /** 当前空间完整可见名单。 */
@@ -44,9 +52,11 @@ const emit = defineEmits<{
 /** 角色定义按当前空间注入，表单和成员筛选共享同一快照。 */
 const catalog = ref<RoleCatalog>()
 provide(catalogKey, catalog)
+provide(audienceNamesKey, computed(() => props.denied ? [] :
+  [...new Set(props.members.flatMap(member => member.audienceGroups))].sort((a, b) => a.localeCompare(b, 'zh-CN'))))
 const { roleOptions, roleLabel } = useRoleOptions(catalog)
 const roleError = ref('')
-const roleBusy = ref(false)
+const directoryBusy = ref(false)
 const readingRoles = ref(false)
 let sequence = 0
 onBeforeUnmount(() => { sequence++ })
@@ -83,6 +93,12 @@ function roleChanged(code: WorkspaceRole) {
   emit('refresh')
 }
 
+/** 批量修改本人受众时刷新当前身份，其他情况只重读成员列表。 */
+function groupsChanged(ids: string[]) {
+  if (props.userId && ids.includes(props.userId)) emit('refreshSelf')
+  else emit('refresh')
+}
+
 /** 从角色列表查看并编辑关联成员。 */
 function showAssignments(code: WorkspaceRole) {
   clear()
@@ -91,7 +107,7 @@ function showAssignments(code: WorkspaceRole) {
 }
 
 /** 成员和角色视图共用当前空间管理上下文。 */
-const tab = ref<'list' | 'invite' | 'add' | 'roles'>(props.initialInvite ? 'invite' : 'list')
+const tab = ref<'list' | 'invite' | 'add' | 'roles' | 'groups'>(props.initialInvite ? 'invite' : 'list')
 const username = ref('')
 const newRoles = ref<WorkspaceRole[]>(['CONSUMER'])
 const editing = ref(props.initialMember)
@@ -105,7 +121,7 @@ const admins = computed(() => props.members.filter(member => member.status === '
 const filtered = computed(() => props.members.filter(member => {
   if (role.value && !member.roles.includes(role.value)) return false
   if (status.value === 'restricted' && !member.deniedPermissions?.length) return false
-  if (status.value === 'unassigned' && (!member.roles.includes('CONSUMER') || member.audienceGroups.length)) return false
+  if (status.value === 'unassigned' && ((!member.roles.includes('CONSUMER') && !member.permissions.includes('CLAIM_USE')) || member.audienceGroups.length)) return false
   if ((status.value === 'DISABLED' || status.value === 'ACTIVE') && member.status !== status.value) return false
   return matchesText(query.value, member.displayName, member.username, member.userId, ...member.audienceGroups)
 }))
@@ -156,16 +172,20 @@ function refresh() {
     <template v-else>
       <RequestFeedback v-if="roleError" :error="roleError" reload-label="重新读取角色" @reload="loadRoles" />
       <nav v-if="!editing" class="subnav-tabs" aria-label="团队管理">
-        <button :class="{ active: tab === 'list' }" :aria-pressed="tab === 'list'" :disabled="busy || roleBusy" @click="tab = 'list'">成员列表</button>
-        <button v-if="$slots.default" :class="{ active: tab === 'invite' }" :aria-pressed="tab === 'invite'" :disabled="busy || roleBusy" @click="tab = 'invite'">邀请管理</button>
-        <button :class="{ active: tab === 'roles' }" :aria-pressed="tab === 'roles'" :disabled="busy || roleBusy" @click="tab = 'roles'">角色管理</button>
+        <button :class="{ active: tab === 'list' }" :aria-pressed="tab === 'list'" :disabled="busy || directoryBusy" @click="tab = 'list'">成员列表</button>
+        <button v-if="$slots.default" :class="{ active: tab === 'invite' }" :aria-pressed="tab === 'invite'" :disabled="busy || directoryBusy" @click="tab = 'invite'">邀请管理</button>
+        <button :class="{ active: tab === 'roles' }" :aria-pressed="tab === 'roles'" :disabled="busy || directoryBusy" @click="tab = 'roles'">角色管理</button>
+        <button v-if="api && workspaceId" :class="{ active: tab === 'groups' }" :aria-pressed="tab === 'groups'" :disabled="busy || directoryBusy" @click="tab = 'groups'">受众组</button>
         <button v-if="tab === 'add'" class="active" aria-pressed="true">直接添加</button>
       </nav>
       <slot v-if="tab === 'invite'" />
+      <AudienceGroups v-else-if="tab === 'groups' && api && workspaceId" :key="workspaceId" :workspace-id="workspaceId"
+        :members="members" :api="api" :pending="!!loading" :failure="state?.error" @busy="directoryBusy = $event"
+        @refresh="refresh" @changed="groupsChanged" />
       <section v-else-if="tab === 'roles'" class="role-guide">
         <p v-if="readingRoles" role="status">正在读取角色…</p>
         <RoleManager v-if="catalog && workspaceId && api" :catalog="catalog" :members="members" :workspace-id="workspaceId" :api="api"
-          :pending="!!loading || readingRoles || !!state?.error || !!roleError" @refresh="refresh" @busy="roleBusy = $event" @members="showAssignments" @changed="roleChanged" />
+          :pending="!!loading || readingRoles || !!state?.error || !!roleError" @refresh="refresh" @busy="directoryBusy = $event" @members="showAssignments" @changed="roleChanged" />
         <h2>内置角色</h2>
         <p class="muted">可为同一成员选择多个角色。空间关闭的功能和个人禁止项仍然生效。</p>
         <dl>
@@ -185,7 +205,7 @@ function refresh() {
           <fieldset :disabled="busy"><legend>分配角色</legend><MemberRoles v-model="newRoles" /></fieldset>
           <div class="inline-form">
             <button class="primary" type="submit" :disabled="busy || !username.trim() || !newRoles.length">添加成员</button>
-            <button type="button" class="secondary" :disabled="busy || roleBusy" @click="tab = 'list'">取消</button>
+            <button type="button" class="secondary" :disabled="busy || directoryBusy" @click="tab = 'list'">取消</button>
           </div>
         </form>
         <div v-else-if="!state?.error || members.length" class="form-stack">
@@ -265,4 +285,8 @@ function refresh() {
 .role-guide dl > div { display: grid; grid-template-columns: minmax(90px, 20%) 1fr; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line); }
 .role-guide dt { font-weight: 600; }
 .role-guide dd { margin: 0; color: var(--muted); }
+@media (max-width: 560px) {
+  .members > .subnav-tabs { gap: 0; }
+  .members > .subnav-tabs button { flex: auto; padding: 10px 3px; font-size: 13px; }
+}
 </style>

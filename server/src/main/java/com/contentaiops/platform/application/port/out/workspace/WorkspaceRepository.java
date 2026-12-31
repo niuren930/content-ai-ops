@@ -85,6 +85,12 @@ public interface WorkspaceRepository {
             UUID userId,
             Set<com.contentaiops.platform.domain.workspace.WorkspacePermission> permissions);
 
+    /** 供计划表单查询空间中使用过且仍有成员的组名，不返回人员或人数。 */
+    List<String> audienceNames(UUID workspaceId, String query, int limit);
+
+    /** 只修改指定受众关系并校验版本，调用方持有空间成员变更锁。 */
+    void changeAudience(UUID workspaceId, UUID userId, String audience, boolean add, long expectedVersion);
+
     /** 原子替换成员显式受众组并递增成员配置版本。 */
     WorkspaceMembership updateAudiences(UUID workspaceId, UUID userId, Set<String> audiences, long expectedVersion);
 

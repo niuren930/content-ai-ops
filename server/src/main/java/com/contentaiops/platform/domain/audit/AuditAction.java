@@ -38,6 +38,12 @@ public enum AuditAction {
     MEMBERSHIP_ADD,
     /** 修改成员角色或有效状态。 */
     MEMBERSHIP_UPDATE,
+    /** 计划管理者查询可复用的受众组名称。 */
+    AUDIENCE_SEARCH,
+    /** 批量分配中实际新增的成员关联。 */
+    AUDIENCE_ADD,
+    /** 批量分配中实际移除的成员关联。 */
+    AUDIENCE_REMOVE,
     /** 创建自定义角色。 */
     ROLE_CREATE,
     /** 修改权限、范围或启用状态。 */

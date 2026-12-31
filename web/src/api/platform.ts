@@ -6,6 +6,7 @@ import type {
   LoginResponse,
   Member,
   MemberUpdate,
+  AudienceBatch,
   MemberInvitation,
   WorkspaceMetrics,
   WorkspaceRole,
@@ -420,6 +421,19 @@ export class PlatformApi {
     })
   }
 
+  /** 按输入搜索本空间受众名称，计划表单不读取成员名单。 */
+  audienceNames(workspaceId: string, query: string) {
+    return this.client.request<string[]>(`/workspaces/${workspaceId}/audience-groups?query=${encodeURIComponent(query)}`)
+  }
+
+  /** 一次只调整一个受众组，使用选中时的成员版本。 */
+  changeAudienceMembers(workspaceId: string, batch: AudienceBatch) {
+    return this.client.request<void>(`/workspaces/${workspaceId}/audience-groups/members`, {
+      method: 'PUT', body: JSON.stringify(batch),
+    })
+  }
+
+  /** 单成员编辑仍提交完整受众组。 */
   updateMemberAudiences(workspaceId: string, userId: string, audienceGroups: string[], lockVersion: number) {
     return this.client.request<Member>(`/workspaces/${workspaceId}/members/${userId}/audiences`, {
       method: 'PUT',

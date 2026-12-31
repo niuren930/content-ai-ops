@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiIcon from './UiIcon.vue'
+import PlanAudience from './PlanAudience.vue'
 import PlanCoverage from './PlanCoverage.vue'
 import { planningItems, withPlanGaps } from '../api/planning'
 import RequestFeedback from './RequestFeedback.vue'
@@ -551,7 +552,7 @@ onMounted(() => { void loadPlans() })
             <option value="EXTERNAL">对外发放</option><option value="INTERNAL">仅内部</option><option value="RESTRICTED">受限使用</option>
           </select>
         </label>
-        <label>目标受众<input v-model="planForm.audience" placeholder="例如 consultants" /></label>
+        <PlanAudience v-model="planForm.audience" :workspace-id="workspaceId" :api="api" />
         <label>渠道<input v-model="planForm.channel" placeholder="例如 LOCAL" /></label>
         <label>地域<input v-model="planForm.region" placeholder="例如 CN" /></label>
       </fieldset>

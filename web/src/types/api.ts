@@ -506,6 +506,16 @@ export interface Member {
   status: 'ACTIVE' | 'DISABLED'
 }
 
+/** 批量调整单一受众组的成员关系。 */
+export interface AudienceBatch {
+  /** 区分大小写的目标组名。 */
+  audience: string
+  /** 加入或移出该组，其他组保持不变。 */
+  action: 'ADD' | 'REMOVE'
+  /** 勾选时保存版本，阻止并发覆盖。 */
+  members: Pick<Member, 'userId' | 'lockVersion'>[]
+}
+
 /** 使用成员配置锁版本显式替换受众组。 */
 export interface MemberAudienceUpdate {
   audienceGroups: string[]
