@@ -1,5 +1,7 @@
 """备份恢复边界回归，全部使用临时合成文件，不连接真实数据库。"""
 
+import hashlib
+import io
 import os
 from pathlib import Path
 import sys
@@ -142,6 +144,45 @@ class BackupRestoreTest(unittest.TestCase):
         with self.assertRaisesRegex(BackupError, "存储目录之外"):
             backup(database, source, source / "nested")
         self.assertEqual(database.mock_calls, [])
+
+    def test_pending_purge_blocks_backup_and_restore_before_database_access(self):
+        """遗留清理副本与数据库状态尚未对账，不能被当作普通孤立字节带到新实例。"""
+        storage = self.bundle / "objects"
+        journal = storage / ".pending-purge"
+        journal.mkdir()
+        self.assertEqual(inventory(storage), self.manifest["objects"])
+        (journal / "copy.pending").write_bytes(b"pending")
+        database = Mock()
+        with self.assertRaisesRegex(BackupError, "清理"):
+            backup(database, storage, self.root / "blocked")
+        self.assertEqual(database.mock_calls, [])
+        self.manifest["objects"][".pending-purge/copy.pending"] = {
+            "sizeBytes": 7, "sha256": digest(journal / "copy.pending")}
+        self.save()
+        with self.assertRaisesRegex(BackupError, "清理"):
+            restore(database, self.root / "restored", self.bundle)
+        self.assertEqual(database.mock_calls, [])
+        self.assertFalse((self.root / "restored").exists())
+        self.assertEqual((journal / "copy.pending").read_bytes(), b"pending")
+
+    def test_copy_digest_preserves_line_counts_across_blocks(self):
+        """多字节字符跨块、超长单行、转义换行和空表都须与原清单的逐字节摘要一致。"""
+        from backup_restore import copy_summary
+        for content in (b"", b"one\\nline\n", b"x" * (1024 * 1024 - 1) + "中文\n第二行\n".encode()):
+            stream = Mock(wraps=io.BytesIO(content))
+            self.assertEqual(copy_summary(stream), {"rows": content.count(b"\n"),
+                                                     "sha256": hashlib.sha256(content).hexdigest()})
+            for call in stream.read.call_args_list:
+                self.assertTrue(0 < call.args[0] <= 1024 * 1024)
+
+    def test_copy_failure_rejects_partial_output_without_logging_records(self):
+        """客户端写出部分行后非零退出时，不接受残缺摘要，也不带回 SQL 错误正文。"""
+        database = Database("synthetic", "test", "test")
+        database.command = Mock(return_value=[sys.executable, "-c",
+                                "import sys; print('partial'); print('private-marker',file=sys.stderr); sys.exit(1)"])
+        with self.assertRaises(BackupError) as failure:
+            database.table_summary("workspace")
+        self.assertNotIn("private-marker", str(failure.exception))
 
     def test_container_option_injection_is_rejected(self):
         """容器目标必须是明确名称，不能以参数形式改变 Docker 行为。"""

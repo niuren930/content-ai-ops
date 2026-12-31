@@ -352,10 +352,10 @@ class Scenario:
         self.fixtures["invitationId"] = invitation["id"]
         return self.fixtures
 
-    def after_restore(self, base_url):
+    def after_restore(self, base_url, stage="新环境恢复后的 HTTP 权限与业务复查"):
         """在全新应用会话中复核固定业务身份、字节、撤回、成员停用和空间权限。"""
         self.base_url = base_url
-        self.begin("新环境恢复后的 HTTP 权限与业务复查")
+        self.begin(stage)
         self.request("GET", "/auth/me", "a_operator", expected=401)
         for actor in self.accounts:
             self.login(actor)

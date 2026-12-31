@@ -53,7 +53,10 @@ def postgres(label):
     try:
         deadline = time.monotonic() + DATABASE_START_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
-            ready = subprocess.run(["docker", "exec", name, "pg_isready", "-U", DB_USER, "-d", DB_NAME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # 初始化阶段的临时 PostgreSQL 只监听本地套接字，须等最终服务接受 TCP 后才能立即恢复。
+            ready = subprocess.run(["docker", "exec", name, "pg_isready", "-h", "127.0.0.1",
+                                    "-U", DB_USER, "-d", DB_NAME],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if ready.returncode == 0:
                 break
             time.sleep(READINESS_POLL_SECONDS)
@@ -66,15 +69,20 @@ def postgres(label):
 
 
 @contextlib.contextmanager
-def api(jar, port, storage, logfile):
-    """运行真实打包 API 和真实后台扫描，退出时仅停止本轮 JVM。"""
+def api(jar, port, storage, logfile, *, migration_only=False):
+    """只启动本轮 JVM。合成库首次迁移核对时暂停业务调度，正常验收始终启动真实后台任务。"""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         api_port = listener.getsockname()[1]
-    environment = os.environ.copy()
+    # 只继承 JVM 运行所需环境，避免宿主机的外部配置、Flyway 地址或存储覆盖指向业务实例。
+    environment = {name: os.environ[name] for name in (
+        "PATH", "JAVA_HOME", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SystemRoot"
+    ) if name in os.environ}
+    environment["SPRING_CONFIG_LOCATION"] = "classpath:/"
     environment.update(SPRING_DATASOURCE_URL=f"jdbc:postgresql://127.0.0.1:{port}/{DB_NAME}",
                        SPRING_DATASOURCE_USERNAME=DB_USER, SPRING_DATASOURCE_PASSWORD=DB_PASSWORD,
-                       CONTENT_AI_OPS_STORAGE_ROOT=str(storage), CONTENT_AI_OPS_PROCESSING_ENABLED="true",
+                       CONTENT_AI_OPS_STORAGE_ROOT=str(storage),
+                       CONTENT_AI_OPS_PROCESSING_ENABLED="false" if migration_only else "true",
                        CONTENT_AI_OPS_PROCESSING_POLL_INTERVAL_MS="100", CONTENT_AI_OPS_MALWARE_SCANNER="signature")
     base = f"http://127.0.0.1:{api_port}/api/v1"
     with logfile.open("wb") as stream:

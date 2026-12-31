@@ -57,6 +57,24 @@ jobs:
         working-directory: .
         run: python3 scripts/run_acceptance.py --artifacts "$RUNNER_TEMP/content-ai-ops-acceptance"
 
+      - name: 取出固定的 V28 基线
+        # 从同一仓库读取旧版服务端，固定提交避免分支变动，不将令牌留给旧版构建。
+        uses: actions/checkout@v4
+        with:
+          ref: e53e11d0049b589c2f3ffcdf0d7195c8cbc90a3f
+          path: .upgrade-v28
+          sparse-checkout: server
+          persist-credentials: false
+      - name: 验证 V28 升级与隔离回切
+        working-directory: .
+        # 最长 8 分钟，追加 16 MiB 合成文本。两份包分别构建，严禁使用业务库、外部生产凭据或复用原件卷。
+        timeout-minutes: 8
+        run: |
+          mvn -B -f .upgrade-v28/server/pom.xml package
+          python3 scripts/run_upgrade_drill.py \
+            --previous-jar .upgrade-v28/server/target/content-ai-ops-server-0.1.0-SNAPSHOT.jar \
+            --sample-mib 16 --artifacts "$RUNNER_TEMP/content-ai-ops-upgrade"
+
       - name: 验证资产列表和详情的并发性能基线
         # 固定 1000 个资产、100 名成员和 50 个并发账号，每类 500 个正式样本，P95 上限 2000 毫秒。
         # 仅在新容器及本机临时 API 上运行，样本量与时延门槛不接受环境变量覆盖。
@@ -91,6 +109,7 @@ jobs:
             ${{ runner.temp }}/content-ai-ops-browser
             ${{ runner.temp }}/content-ai-ops-acceptance
             ${{ runner.temp }}/content-ai-ops-performance/report.json
+            ${{ runner.temp }}/content-ai-ops-upgrade/report.json
           # 单位为天，取值三天；报告不得指向真实业务环境或包含真实资料。
           retention-days: 3
           # 构建在验收前失败时允许没有报告，前面的失败状态仍使任务失败。

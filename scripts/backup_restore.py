@@ -57,11 +57,20 @@ def reject_symlinks(path):
             raise BackupError("备份与恢复路径不允许符号链接")
 
 
+def require_reconciled(root):
+    """拒绝尚未完成启动对账的清理目录，保留原件和待核对副本。"""
+    journal = root / ".pending-purge"
+    reject_symlinks(journal)
+    if journal.exists() and (not journal.is_dir() or any(journal.iterdir())):
+        raise BackupError("存在未对账的清理目录，请先在隔离实例完成启动对账")
+
+
 def inventory(root):
     """盘点全部普通文件，包括归档和孤立字节；拒绝链接、套接字及其他特殊文件。"""
     reject_symlinks(root)
     if not root.is_dir():
         raise BackupError("文件存储根目录不存在或不是目录")
+    require_reconciled(root)
     result = {}
     for path in sorted(root.rglob("*")):
         reject_symlinks(path)
@@ -71,6 +80,16 @@ def inventory(root):
             raise BackupError("文件存储包含非普通文件")
         result[path.relative_to(root).as_posix()] = {"sizeBytes": path.stat().st_size, "sha256": digest(path)}
     return result
+
+
+def copy_summary(stream):
+    """逐块处理 PostgreSQL COPY 原始字节，行内换行由 COPY 转义，保留既有清单的摘要和行数。"""
+    checksum = hashlib.sha256()
+    rows = 0
+    while block := stream.read(1024 * 1024):
+        checksum.update(block)
+        rows += block.count(b"\n")
+    return {"rows": rows, "sha256": checksum.hexdigest()}
 
 
 def quote_identifier(value):
@@ -120,18 +139,24 @@ class Database:
         if objects != "0":
             raise BackupError("目标数据库必须为空；本工具不会覆盖已有对象")
 
+    def table_summary(self, table):
+        """只流式读取排序后的行，客户端异常退出时整份摘要作废，不输出底层行数据。"""
+        name = "public." + quote_identifier(table)
+        query = f'COPY (SELECT to_jsonb(t)::text FROM {name} t ORDER BY to_jsonb(t)::text COLLATE "C") TO STDOUT;'
+        command = self.command("psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query)
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as process:
+            result = copy_summary(process.stdout)
+            if process.wait() != 0:
+                raise BackupError("数据表摘要读取失败，拒绝不完整的核对结果")
+        return result
+
     def snapshot(self):
         """核对全部表的行数和稳定行摘要，同时记录迁移及按空间的业务数量。"""
         tables = self.tables()
         if "flyway_schema_history" not in tables or "file_object" not in tables:
             raise BackupError("源库缺少平台迁移或文件表，不能认定为完整业务库")
-        result = {}
-        for table in tables:
-            name = "public." + quote_identifier(table)
-            rows = self.run("psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", data=(
-                f'COPY (SELECT to_jsonb(t)::text FROM {name} t ORDER BY to_jsonb(t)::text COLLATE "C") TO STDOUT;'
-            ).encode())
-            result[table] = {"rows": rows.count(b"\n"), "sha256": hashlib.sha256(rows).hexdigest()}
+        result = {table: self.table_summary(table) for table in tables}
         workspaces = {}
         columns = json.loads(self.sql("SELECT COALESCE(json_agg(table_name),'[]') FROM information_schema.columns WHERE table_schema='public' AND column_name='workspace_id'"))
         for table in sorted(columns):
@@ -224,6 +249,7 @@ def backup(database, storage, destination):
     reject_symlinks(storage)
     if destination.exists() or storage == destination or storage in destination.parents:
         raise BackupError("备份目标必须不存在且位于文件存储目录之外")
+    require_reconciled(storage)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".content-ai-ops-backup-", dir=destination.parent) as temporary:
         staging = Path(temporary) / "bundle"
