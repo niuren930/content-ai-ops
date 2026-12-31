@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { PlatformApi } from '../api/platform'
 import type { Asset, AssetFile, AssetVersion, WorkspacePermission } from '../types/api'
 import AssetVersionsPanel from './AssetVersionsPanel.vue'
+import AssetDetailPanel from './AssetDetailPanel.vue'
+import { h } from 'vue'
 
 const asset: Asset = { id: 'asset', workspaceId: 'workspace', title: 'Guide', status: 'DRAFT', createdAt: '2026-01-01T00:00:00Z' }
 const file: AssetFile = { assetId: 'asset', workspaceId: 'workspace', fileId: 'file', originalName: 'guide.txt', sizeBytes: 5,
@@ -21,6 +23,90 @@ function setup(versions: AssetVersion[], permissions: WorkspacePermission[], use
 }
 
 describe('AssetVersionsPanel', () => {
+  it('附件失败时不能用旧勾选提交新版本，恢复后仍保留填写内容', async () => {
+    const { wrapper, api } = setup([], ['ASSET_READ', 'ASSET_WRITE'])
+    await flushPromises()
+    await wrapper.get('.new-version input').setValue('准备中的版本')
+    await wrapper.get('.new-version input[type="checkbox"]').setValue(true)
+    await wrapper.setProps({ files: [], filesError: '暂不可用' })
+    expect(wrapper.get('.new-version').text()).toContain('返回文件区刷新状态')
+    expect(wrapper.get('.new-version button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('.new-version form').trigger('submit')
+    expect(api.createVersion).not.toHaveBeenCalled()
+    await wrapper.setProps({ files: [file], filesError: '' })
+    expect((wrapper.get('.new-version input').element as HTMLInputElement).value).toBe('准备中的版本')
+    expect(wrapper.get('.new-version button[type="submit"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('只看文件时不查版本或审核人，首次打开版本后切回文件再进入保留未提交输入', async () => {
+    const api = { listVersions: vi.fn().mockResolvedValue(page([])), listReviewers: vi.fn().mockResolvedValue(page([])) }
+    const wrapper = mount(AssetDetailPanel, {
+      props: { asset, assetFiles: [], assetFilesHasMore: false, canReadFiles: true, fileBusy: false },
+      slots: { default: () => h(AssetVersionsPanel, { api: api as unknown as PlatformApi, workspaceId: 'workspace', asset,
+        files: [], userId: 'author', permissions: ['ASSET_READ', 'ASSET_WRITE'], operator: false }) },
+    })
+    await flushPromises()
+    expect(api.listVersions).not.toHaveBeenCalled()
+    expect(api.listReviewers).not.toHaveBeenCalled()
+    const [files, versions] = wrapper.findAll('.detail-switch button')
+    await versions!.trigger('click')
+    await flushPromises()
+    await wrapper.get('.new-version input').setValue('未提交的新稿')
+    await files!.trigger('click')
+    await versions!.trigger('click')
+    await flushPromises()
+    expect((wrapper.get('.new-version input').element as HTMLInputElement).value).toBe('未提交的新稿')
+    expect(api.listVersions).toHaveBeenCalledTimes(1)
+    expect(api.listReviewers).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('审核人列表按需加载下一页，失败可重试并保留选择，撤权后丢弃旧响应', async () => {
+    const { wrapper, api } = setup([version], ['ASSET_READ'])
+    expect(api.listReviewers).not.toHaveBeenCalled()
+    api.listReviewers.mockResolvedValue({ ...page([{ id: 'reviewer', displayName: '审核甲' }]), hasMore: true })
+    await wrapper.setProps({ permissions: ['ASSET_READ', 'ASSET_WRITE'] })
+    await flushPromises()
+    const more = () => wrapper.findAll('button').find(button => button.text() === '加载更多审核人')
+    expect(more()).toBeDefined()
+    expect(api.listReviewers).toHaveBeenCalledExactlyOnceWith('workspace', 'asset', 0)
+    await wrapper.get('.version-action-form select').setValue('reviewer')
+    api.listReviewers.mockRejectedValueOnce(new Error('审核列表暂不可用'))
+    await more()!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('审核列表暂不可用')
+    api.listReviewers.mockResolvedValueOnce({ ...page([{ id: 'b', displayName: '审核乙' }]), hasMore: true })
+    await wrapper.findAll('button').find(button => button.text() === '重试加载审核人')!.trigger('click')
+    await flushPromises()
+    expect(api.listReviewers).toHaveBeenLastCalledWith('workspace', 'asset', 1)
+    expect(wrapper.get('.version-action-form select').text()).toContain('审核乙')
+    expect((wrapper.get('.version-action-form select').element as HTMLSelectElement).value).toBe('reviewer')
+    let finish!: () => void
+    api.listReviewers.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(page([{ id: 'c', displayName: '不可见审核人' }]))
+    }))
+    await more()!.trigger('click')
+    await wrapper.setProps({ permissions: ['ASSET_READ'] })
+    finish()
+    await flushPromises()
+    expect(wrapper.find('.version-action-form').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('不可见审核人')
+    wrapper.unmount()
+  })
+
+  it('按正式版指针分组，历史许可时间按空间显示且结束时刻不包含在内', async () => {
+    const formal = { ...version, id: 'formal', status: 'PUBLISHED' as const }
+    const { wrapper, api } = setup([{ ...version, number: 3 }, { ...formal, number: 2 }, { ...formal, id: 'past' }], ['ASSET_READ'])
+    await wrapper.setProps({ asset: { ...asset, currentVersionId: 'formal' }, timezone: 'Asia/Shanghai' })
+    await flushPromises()
+    expect(wrapper.findAll('optgroup').map(group => group.attributes('label'))).toEqual(['当前正式版', '待处理稿件', '历史版本'])
+    expect(wrapper.get('optgroup[label="当前正式版"] option').attributes('value')).toBe('formal')
+    expect(wrapper.get('.version-facts').text()).toContain('2026-01-01 08:00:00 至 2027-01-01 08:00:00（结束时间不含）')
+    expect(api.listReviewers).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('refreshes an empty version list without treating the lack of a version as an error', async () => {
     const { wrapper } = setup([], ['ASSET_READ'])
     await flushPromises()

@@ -33,7 +33,9 @@ public record WorkspaceMetrics(
             /** 最近二十四小时成功审计数。 */
             long auditSuccess,
             /** 最近二十四小时拒绝审计数。 */
-            long auditDenied) {}
+            long auditDenied,
+            /** 最近一次获得明确扫描结论的时间，含检测出风险，历史未知时为空。 */
+            OffsetDateTime lastScanAt) {}
 
     /** 队列状态互斥，重试等待和租约过期分别是待执行和执行中的子集。 */
     public record Queue(

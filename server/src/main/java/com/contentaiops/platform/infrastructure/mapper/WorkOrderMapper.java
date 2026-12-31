@@ -70,7 +70,18 @@ public interface WorkOrderMapper {
             """
                     + READ_SCOPE
                     + """
-            ORDER BY created_at DESC, id DESC
+            <choose>
+              <when test="priority != null">
+                AND status NOT IN ('CANCELLED','PUBLISHED')
+                ORDER BY CASE WHEN
+                  (#{priority.manage} AND status='UNASSIGNED')
+                  OR (#{priority.review} AND status='IN_REVIEW' AND reviewer_id=#{actorId})
+                  OR (#{priority.publish} AND status='APPROVED')
+                  OR (#{priority.execute} AND status IN ('ASSIGNED','IN_PROGRESS','CHANGES_REQUESTED') AND assignee_id=#{actorId})
+                THEN 0 ELSE 1 END, due_at, created_at DESC, id DESC
+              </when>
+              <otherwise>ORDER BY created_at DESC, id DESC</otherwise>
+            </choose>
             LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
@@ -79,6 +90,8 @@ public interface WorkOrderMapper {
             @Param("actorId") UUID actorId,
             @Param("readScope") String readScope,
             @Param("status") String status,
+            @Param("priority")
+                    com.contentaiops.platform.application.port.out.workorder.WorkOrderRepository.Priority priority,
             @Param("offset") long offset,
             @Param("limit") int limit);
 

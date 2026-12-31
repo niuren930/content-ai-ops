@@ -38,7 +38,7 @@ public class ProcessingCompletionService {
         SecurityStatus target =
                 result.verdict() == MalwareVerdict.CLEAN ? SecurityStatus.CLEAN : SecurityStatus.INFECTED;
         work.file().completeSecurityScan(target, now);
-        files.updateSecurityStatus(work.file());
+        files.updateSecurityStatus(work.file(), result.engine());
         tasks.markCompleted(work.task().id(), now);
         RequestMetadata metadata =
                 new RequestMetadata(work.task().requestId(), work.task().traceId());
@@ -51,10 +51,10 @@ public class ProcessingCompletionService {
 
     /** 将扫描失败置为可重试或永久失败，并同步文件安全状态。 */
     @Transactional
-    public void fail(ScanWork work, String error) {
+    public void fail(ScanWork work, String error, String engine) {
         OffsetDateTime now = OffsetDateTime.now(clock);
         work.file().failSecurityScan(now);
-        files.updateSecurityStatus(work.file());
+        files.updateSecurityStatus(work.file(), engine);
         if (work.task().canRetry()) {
             tasks.markRetry(work.task().id(), now.plusSeconds(5L * work.task().attempts()), error);
         } else {

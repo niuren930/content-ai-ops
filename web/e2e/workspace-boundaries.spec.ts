@@ -80,7 +80,7 @@ test('浏览器验证双空间六角色隔离、同文去重边界、显式拒�
     await expect(operatorA.getByRole('table').first()).not.toContainText('只属于空间 B 的私有标题')
 
     // 角色仍为运营，通过管理表单显式拒绝导出，旧页面按钮必须重新经过服务端权限判断。
-    await navigate(operatorA, '数据分析')
+    await navigate(operatorA, '反馈与统计')
     await operatorA.getByRole('button', { name: '业务导出' }).click()
     await navigate(page, '成员与权限')
     await row(page, first.accounts.operator.displayName).getByRole('button', { name: '配置角色与状态', exact: true }).click()
@@ -92,7 +92,7 @@ test('浏览器验证双空间六角色隔离、同文去重边界、显式拒�
     await act(operatorA, 'GET', rootA + '/exports/business', () => operatorA.getByRole('button', { name: '生成导出摘要' }).click(), 403)
     await expect(operatorA.getByRole('alert')).toBeVisible()
     await navigate(operatorA, '首页')
-    await navigate(operatorA, '数据分析')
+    await navigate(operatorA, '反馈与统计')
     await expect(operatorA.getByRole('button', { name: '业务导出' })).toHaveCount(0)
     await expect(operatorA.getByRole('button', { name: '生成导出摘要' })).toHaveCount(0)
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workspaceTime } from '../api/time'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { errorMessageOf } from '../api/feedback'
 import type { PlatformApi } from '../api/platform'
@@ -161,7 +162,7 @@ function resolve(copy: ExternalCopyDisposition) {
         <span class="status-tag" :class="{ pending: release.status === 'DRAFT', danger: release.status === 'INVALIDATED', info: release.status === 'LOCKED' || release.status === 'CLOSED' }">{{ status }}</span>
       </div>
       <dl class="version-facts">
-        <dt>开放窗口</dt><dd>{{ distributionTime(revision.openFrom, revision.timezone) }} 至 {{ distributionTime(revision.openUntil, revision.timezone) }} · {{ revision.timezone }}</dd>
+        <dt>开放窗口</dt><dd>{{ workspaceTime(revision.openFrom, revision.timezone) }} 至 {{ workspaceTime(revision.openUntil, revision.timezone) }}（不含结束时刻） · {{ revision.timezone }}</dd>
         <dt>使用窗口</dt><dd>{{ distributionTime(revision.useFrom, revision.timezone) }} 至 {{ distributionTime(revision.useUntil, revision.timezone) }}</dd>
         <dt>清单修订</dt><dd>第 {{ release.currentRevisionNo }} 版 · 锁版本 {{ release.lockVersion }} {{ revision.note }}</dd>
       </dl>

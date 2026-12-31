@@ -252,6 +252,8 @@ class PlatformFlowIT {
 
         mockMvc.perform(get("/api/v1/health"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.scanner").value("signature"))
+                .andExpect(jsonPath("$.data.processingEnabled").value(false))
                 .andExpect(jsonPath("$.data.status").value("UP"));
     }
 
@@ -2006,6 +2008,143 @@ class PlatformFlowIT {
     @Autowired
     private com.contentaiops.platform.application.port.out.file.FileStorage lifecycleStorage;
 
+    /** 复用启动时的同卷日志，模拟事务回调缺失。 */
+    @Autowired
+    private com.contentaiops.platform.application.file.PurgeJournal purgeJournal;
+
+    /** 引擎升级在真实 PostgreSQL 上重置不可信的旧检查。 */
+    @Autowired
+    private com.contentaiops.platform.infrastructure.mapper.ContentFileMapper scanFiles;
+
+    /** 回滚隔离全实例复扫，避免影响其他用例积累的合成任务。 */
+    @Test
+    void realScannerUpgradePreservesEvidenceAndBlocksOldCleanResults() throws Exception {
+        var token = registerAndLogin("scan-upgrade");
+        var ws = createWorkspace(token, "扫描升级");
+        var file = createLifecycleOrphan(ws, "legacy", OffsetDateTime.now(clock));
+        var trusted = createLifecycleOrphan(ws, "verified", OffsetDateTime.now(clock));
+        var tx = new org.springframework.transaction.support.TransactionTemplate(lifecycleTransactions);
+        tx.executeWithoutResult(status -> {
+            status.setRollbackOnly();
+            jdbcTemplate.update("UPDATE file_object SET security_status='CLEAN' WHERE id=?", file.id());
+            jdbcTemplate.update(
+                    "UPDATE file_object SET security_status='CLEAN',scan_engine='clamav',scanned_at=now() WHERE id=?",
+                    trusted.id());
+            assertThat(scanFiles.queueUnverifiedFiles(3)).isPositive();
+            assertThat(scanFiles.queueUnverifiedFiles(3)).isZero();
+            assertThat(jdbcTemplate.queryForObject(
+                            "SELECT security_status FROM file_object WHERE id=?", String.class, file.id()))
+                    .isEqualTo("NOT_SCANNED");
+            assertThat(jdbcTemplate.queryForObject(
+                            "SELECT security_status FROM file_object WHERE id=?", String.class, trusted.id()))
+                    .isEqualTo("CLEAN");
+            assertThat(jdbcTemplate.queryForObject(
+                            "SELECT count(*) FROM file_processing_task WHERE workspace_id=? AND status='PENDING' AND file_object_id=?",
+                            Integer.class,
+                            file.workspaceId(),
+                            file.id()))
+                    .isOne();
+            jdbcTemplate.update(
+                    "UPDATE file_processing_task SET status='COMPLETED', attempts=2 WHERE file_object_id=?", file.id());
+            jdbcTemplate.update(
+                    "UPDATE file_object SET security_status='CLEAN',scan_engine='signature-eicar',scanned_at=now() WHERE id=?",
+                    file.id());
+            assertThat(scanFiles.queueUnverifiedFiles(3)).isOne();
+            assertThat(jdbcTemplate.queryForObject(
+                            "SELECT attempts FROM file_processing_task WHERE file_object_id=?",
+                            Integer.class,
+                            file.id()))
+                    .isZero();
+        });
+    }
+
+    /** 在独立 JVM 强制退出。用新的启动对账实例验证重启后字节、墓碑和配额一致。 */
+    @Test
+    void reconcilesHardStopsAtEveryPurgeBoundary() throws Exception {
+        String owner = registerAndLogin("crash-boundaries");
+        var config = new com.contentaiops.platform.infrastructure.config.FileStorageConfiguration();
+        var tx = new org.springframework.transaction.support.TransactionTemplate(lifecycleTransactions);
+        for (var phase : PurgeCrashProcess.Phase.values()) {
+            String ws = createWorkspace(owner, "强制中断" + phase);
+            var file = createLifecycleOrphan(ws, "isolated crash test", OffsetDateTime.now(clock));
+            var builder = new ProcessBuilder(
+                    Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                    "-Xmx64m",
+                    "-cp",
+                    System.getProperty("java.class.path"),
+                    PurgeCrashProcess.class.getName(),
+                    phase.name(),
+                    STORAGE_ROOT.toString(),
+                    ws,
+                    file.id().toString());
+            builder.environment().put("TEST_JDBC_URL", POSTGRES.getJdbcUrl());
+            builder.environment().put("TEST_DB_USER", POSTGRES.getUsername());
+            builder.environment().put("TEST_DB_PASSWORD", POSTGRES.getPassword());
+            var child = builder.redirectErrorStream(true).start();
+            try {
+                assertThat(child.waitFor(30, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                assertThat(child.exitValue())
+                        .as(new String(child.getInputStream().readAllBytes(), StandardCharsets.UTF_8))
+                        .isEqualTo(PurgeCrashProcess.INTERRUPTED);
+            } finally {
+                if (child.isAlive()) child.destroyForcibly().waitFor();
+            }
+            Path pending = STORAGE_ROOT.resolve(".pending-purge");
+            assertThat(pending).isNotEmptyDirectory();
+            assertThat(lifecycleStorage.exists(file.objectKey())).isEqualTo(phase == PurgeCrashProcess.Phase.STAGED);
+            boolean committed = phase == PurgeCrashProcess.Phase.AFTER_COMMIT;
+            for (int run = 0; run < 2; run++) {
+                config.recoverPurges(config.purgeJournal(STORAGE_ROOT.toString()), lifecycleStorage, lifecycleFiles, tx)
+                        .afterSingletonsInstantiated();
+                assertThat(pending).isEmptyDirectory();
+                assertThat(lifecycleFiles.sumStoredBytes(file.workspaceId()))
+                        .isEqualTo(committed ? 0 : file.sizeBytes());
+                assertThat(lifecycleFiles
+                                .findById(file.workspaceId(), file.id())
+                                .orElseThrow()
+                                .lifecycleStatus()
+                                .name())
+                        .isEqualTo(committed ? "DELETED" : "ACTIVE");
+                assertThat(lifecycleStorage.exists(file.objectKey())).isEqualTo(!committed);
+                if (!committed)
+                    assertThat(Files.readString(STORAGE_ROOT.resolve(file.objectKey())))
+                            .isEqualTo("isolated crash test");
+            }
+        }
+    }
+
+    /** 模拟暂存完成及原件删除后进程中断，重启对账不能重复扣费或覆盖损坏证据。 */
+    @Test
+    void recoversInterruptedPurgesWithoutReplayingCommands() throws Exception {
+        var owner = registerAndLogin("purge-recovery");
+        var ws = createWorkspace(owner, "清理恢复");
+        var file = createLifecycleOrphan(ws, "retained", OffsetDateTime.now(clock));
+        var tx = new org.springframework.transaction.support.TransactionTemplate(lifecycleTransactions);
+        Path copy = purgeJournal.stage(file, lifecycleStorage);
+        purgeJournal.recover(lifecycleStorage, lifecycleFiles, tx);
+        assertThat(copy).doesNotExist();
+        copy = purgeJournal.stage(file, lifecycleStorage);
+        lifecycleStorage.delete(file.objectKey());
+        var original = Files.readAllBytes(copy);
+        Files.writeString(copy, "bad");
+        try {
+            assertThatThrownBy(() -> purgeJournal.recover(lifecycleStorage, lifecycleFiles, tx))
+                    .isInstanceOf(com.contentaiops.platform.application.error.ApplicationExceptions.BadRequest.class);
+            assertThat(copy).exists();
+            assertThat(lifecycleStorage.exists(file.objectKey())).isFalse();
+        } finally {
+            Files.write(copy, original);
+        }
+        purgeJournal.recover(lifecycleStorage, lifecycleFiles, tx);
+        purgeJournal.recover(lifecycleStorage, lifecycleFiles, tx);
+        assertThat(copy).doesNotExist();
+        try (var input = lifecycleStorage.open(file.objectKey())) {
+            assertThat(input.readAllBytes()).isEqualTo(original);
+        }
+        assertThat(lifecycleFiles.sumStoredBytes(file.workspaceId())).isEqualTo(original.length);
+    }
+
     @Autowired
     private com.contentaiops.platform.application.file.FileLifecycleService fileLifecycle;
 
@@ -2402,6 +2541,8 @@ class PlatformFlowIT {
                                 "reason",
                                 "错误确认"))))
                 .andExpect(status().isBadRequest());
+        // 模拟提交后未执行清理回调的副本。
+        Path interrupted = purgeJournal.stage(orphan, lifecycleStorage);
         mockMvc.perform(post(root + "/files/" + orphan.id() + "/purge")
                         .header("satoken", owner)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -2416,6 +2557,10 @@ class PlatformFlowIT {
                                 "核对后清理"))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.lifecycleStatus").value("DELETED"));
+        assertThat(interrupted).exists();
+        purgeJournal.recover(lifecycleStorage, lifecycleFiles, tx);
+        purgeJournal.recover(lifecycleStorage, lifecycleFiles, tx);
+        assertThat(interrupted).doesNotExist();
         assertThat(lifecycleStorage.exists(orphan.objectKey())).isFalse();
         assertThat(lifecycleFiles.sumStoredBytes(UUID.fromString(ws))).isZero();
         var tombstone = fileLifecycleForTest(owner, root, orphan.id().toString());
@@ -2667,6 +2812,78 @@ class PlatformFlowIT {
                         .header("satoken", owner))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items").isEmpty());
+    }
+
+    /** 用真实制作单作为模板扩充历史，校验授权范围、末页待办、终态过滤及同截止时间的稳定回退。 */
+    @Test
+    void overviewPrioritizesOneActionableOrderAcrossTenThousandRows() throws Exception {
+        String owner = registerAndLogin("overview-owner");
+        String producer = registerAndLogin("overview-producer");
+        String other = registerAndLogin("overview-other");
+        String reviewer = registerAndLogin("overview-reviewer");
+        String workspace = createWorkspace(owner, "首页排序");
+        String root = "/api/v1/workspaces/" + workspace;
+        String me = addMember(owner, workspace, producer, List.of("PRODUCER", "VIEWER"))
+                .path("userId")
+                .asText();
+        String colleague = addMember(owner, workspace, other, List.of("PRODUCER"))
+                .path("userId")
+                .asText();
+        String audit = addMember(owner, workspace, reviewer, List.of("REVIEWER"))
+                .path("userId")
+                .asText();
+        String mine =
+                createLifecycleOrderForTest(owner, root, me, audit).path("id").asText();
+        // 仅在隔离集成库造量，同事的任务创建更晚且截止更早。
+        jdbcTemplate.update(
+                """
+            INSERT INTO work_order
+            SELECT (jsonb_populate_record(NULL::work_order,to_jsonb(w) || jsonb_build_object(
+                'id',gen_random_uuid(),'request_key',gen_random_uuid(),'assignee_id',CAST(? AS uuid),
+                'created_at',w.created_at+interval '1 second','due_at',w.due_at-interval '1 hour',
+                'status',CASE WHEN n=1 THEN 'CANCELLED' WHEN n=2 THEN 'PUBLISHED' ELSE 'ASSIGNED' END
+            ))).* FROM work_order w CROSS JOIN generate_series(1,10000) n WHERE w.id=?
+        """,
+                UUID.fromString(colleague),
+                UUID.fromString(mine));
+        mockMvc.perform(get(root + "/work-orders")
+                        .header("satoken", producer)
+                        .param("page", "100")
+                        .param("size", "100"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(mine));
+        mockMvc.perform(get(root + "/work-orders")
+                        .header("satoken", producer)
+                        .param("overview", "true")
+                        .param("size", "4"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(4))
+                .andExpect(jsonPath("$.data.hasMore").value(true))
+                .andExpect(jsonPath("$.data.items[0].id").value(mine));
+        var first = jdbcTemplate.queryForObject(
+                "SELECT id::text FROM work_order WHERE workspace_id=? AND status='ASSIGNED' ORDER BY due_at, created_at DESC, id DESC LIMIT 1",
+                String.class,
+                UUID.fromString(workspace));
+        mockMvc.perform(get(root + "/work-orders")
+                        .header("satoken", owner)
+                        .param("overview", "true")
+                        .param("size", "4"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(first));
+        mockMvc.perform(get(root + "/work-orders")
+                        .header("satoken", other)
+                        .param("overview", "true")
+                        .param("size", "4"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].assigneeId").value(colleague));
+        for (String terminal : List.of("CANCELLED", "PUBLISHED")) {
+            mockMvc.perform(get(root + "/work-orders")
+                            .header("satoken", producer)
+                            .param("overview", "true")
+                            .param("status", terminal))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.items").isEmpty());
+        }
     }
 
     /** 通过计划、缺口和制作单真实用例建立暂存归属，避免直接修改安全范围表。 */
@@ -3131,7 +3348,14 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.data.tasks[0].traceId").value("trace-origin"))
                 .andExpect(jsonPath("$.data.queues[0].completed").value(1))
                 .andExpect(jsonPath("$.data.queues[1].completed").value(1))
+                .andExpect(jsonPath("$.data.activity.lastScanAt").isNotEmpty())
                 .andExpect(jsonPath("$.data.usedBytes").value("traceable original bytes".length()));
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_scan_record s JOIN file_object f ON f.workspace_id=s.workspace_id AND f.id=s.file_object_id WHERE s.workspace_id=? AND f.id=? AND s.engine='integration-test' AND s.outcome='CLEAN' AND s.recorded_at=f.scanned_at",
+                        Integer.class,
+                        UUID.fromString(ws),
+                        UUID.fromString(id)))
+                .isOne();
         var task = jdbcTemplate.queryForMap(
                 "SELECT request_id,trace_id,status FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
                 UUID.fromString(ws),
@@ -3179,6 +3403,12 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.data.queues[1].retries").value(1))
                 .andExpect(jsonPath("$.data.tasks[0].attempts").value(2))
                 .andExpect(jsonPath("$.data.tasks[0].availableAt").exists());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_scan_record s JOIN file_object f ON f.workspace_id=s.workspace_id AND f.id=s.file_object_id WHERE s.workspace_id=? AND f.id=? AND s.outcome='SCAN_FAILED' AND f.scanned_at IS NULL",
+                        Integer.class,
+                        UUID.fromString(ws),
+                        UUID.fromString(id)))
+                .isEqualTo(2);
         assertThat(jdbcTemplate.queryForObject(
                         "SELECT count(*) FROM audit_event WHERE workspace_id=? AND object_id=? AND action='FILE_SECURITY_SCAN_FAILED' AND trace_id='retry-trace'",
                         Integer.class,

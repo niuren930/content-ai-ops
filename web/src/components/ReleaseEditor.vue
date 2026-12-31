@@ -209,7 +209,7 @@ async function submitRelease() {
       </label>
       <label>清单标题<input v-model="releaseForm.title" required maxlength="512" :disabled="busy" /></label>
       <label>开放开始（{{ zone }}）<input v-model="releaseForm.openFrom" type="datetime-local" required :disabled="busy" /></label>
-      <label>开放结束（{{ zone }}）<input v-model="releaseForm.openUntil" type="datetime-local" required :disabled="busy" /></label>
+      <label>开放结束（{{ zone }}，不含此刻）<input v-model="releaseForm.openUntil" type="datetime-local" required :disabled="busy" /></label>
       <label class="wide-label">修订说明<input v-model="releaseForm.note" maxlength="2000" :disabled="busy" /></label>
     </div>
     <p v-if="planError" role="alert">{{ planError }} <button class="quiet" type="button" @click="loadPlans">重试</button></p>

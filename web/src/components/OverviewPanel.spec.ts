@@ -13,6 +13,21 @@ function mountOverview(permissions: WorkspacePermission[], listWorkOrders = vi.f
 }
 
 describe('工作台按实际权限引导', () => {
+  it('个人入口与团队入口可分别确认空间时区，不沿用其他表单的选择', async () => {
+    const wrapper = mountOverview([], vi.fn(), '')
+    await wrapper.get('.first-use select[aria-label="工作空间时区"]').setValue('America/New_York')
+    await wrapper.get('.personal').trigger('click')
+    await wrapper.get('.space-create summary').trigger('click')
+    await wrapper.get('.creation-fields select[aria-label="工作空间时区"]').setValue('Asia/Shanghai')
+    await wrapper.get('input[aria-label="工作空间名称"]').setValue('课程')
+    await wrapper.get('.creation-fields button.primary').trigger('click')
+    expect(wrapper.emitted('createWorkspace')).toEqual([
+      ['我的空间', { mode: 'SIMPLE', joinAsProducer: true, timezone: 'America/New_York' }],
+      ['课程', { mode: 'TEAM', joinAsProducer: false, timezone: 'Asia/Shanghai' }],
+    ])
+    wrapper.unmount()
+  })
+
   it('无空间时直接创建，不显示未授权指标，不发出制作单查询', async () => {
     const list = vi.fn()
     const wrapper = mountOverview([], list, '')
@@ -23,7 +38,7 @@ describe('工作台按实际权限引导', () => {
     expect(wrapper.text()).not.toContain('未授权')
     await wrapper.get('input').setValue('  品牌组  ')
     await wrapper.get('input').trigger('keyup', { key: 'Enter' })
-    expect(wrapper.emitted('createWorkspace')).toEqual([['品牌组', { mode: 'SIMPLE', joinAsProducer: false }]])
+    expect(wrapper.emitted('createWorkspace')).toEqual([['品牌组', { mode: 'SIMPLE', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, joinAsProducer: false }]])
     expect(list).not.toHaveBeenCalled()
   })
 
@@ -32,7 +47,7 @@ describe('工作台按实际权限引导', () => {
     expect(wrapper.get('.space-create').attributes('open')).toBeUndefined()
     expect(wrapper.emitted('createWorkspace')).toBeUndefined()
     await wrapper.get('.personal').trigger('click')
-    expect(wrapper.emitted('createWorkspace')).toEqual([['我的空间', { mode: 'SIMPLE', joinAsProducer: true }]])
+    expect(wrapper.emitted('createWorkspace')).toEqual([['我的空间', { mode: 'SIMPLE', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, joinAsProducer: true }]])
     await wrapper.setProps({ busy: true })
     expect(wrapper.get('.personal').attributes('disabled')).toBeDefined()
     await wrapper.get('.personal').trigger('click')
@@ -44,20 +59,19 @@ describe('工作台按实际权限引导', () => {
     await wrapper.get('summary').trigger('click')
     await wrapper.get('input[aria-label="工作空间名称"]').setValue('编辑部')
     await wrapper.get('.creation-fields button.primary').trigger('click')
-    expect(wrapper.emitted('createWorkspace')).toEqual([['编辑部', { mode: 'TEAM', joinAsProducer: false }]])
+    expect(wrapper.emitted('createWorkspace')).toEqual([['编辑部', { mode: 'TEAM', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, joinAsProducer: false }]])
   })
 
-  it('跨页查找本人待办，排除更早截止但分给同事的任务', async () => {
+  it('本人待办由服务端提前到首屏，即使仍有后续页也只请求一次并排除同事任务', async () => {
     const task = { status: 'IN_REVIEW', dueAt: '2026-12-03T02:00:00Z' }
     const list = vi.fn().mockResolvedValueOnce({ hasMore: true, items: [
-      { ...task, title: '同事的任务', id: 'other', reviewerId: 'other' },
-    ] }).mockResolvedValue({ hasMore: false, items: [
       { ...task, title: '等待我审核', id: 'mine', reviewerId: 'me', dueAt: '2026-12-04T02:00:00Z' },
+      { ...task, title: '同事的任务', id: 'other', reviewerId: 'other' },
     ] })
     const wrapper = mountOverview(['WORK_ORDER_READ','WORK_ORDER_REVIEW'], list)
     await wrapper.setProps({ userId: 'me' })
     await flushPromises()
-    expect(list).toHaveBeenLastCalledWith('a', '', 1, 100)
+    expect(list).toHaveBeenCalledExactlyOnceWith('a', '', 0, 4, true)
     expect(wrapper.text()).toContain('我的待办')
     expect(wrapper.text()).not.toContain('同事的任务')
     expect(wrapper.get('.desk-item').text()).toContain('等待我审核')
@@ -82,7 +96,7 @@ describe('工作台按实际权限引导', () => {
     ] })
     const wrapper = mountOverview(['WORK_ORDER_READ'], list)
     await flushPromises()
-    expect(list).toHaveBeenCalledWith('a', '', 0, 100)
+    expect(list).toHaveBeenCalledExactlyOnceWith('a', '', 0, 4, true)
     expect(wrapper.findAll('.desk-item')).toHaveLength(2)
     expect(wrapper.get('.desk-item').text()).toContain('第一份')
     expect(wrapper.get('.desk-item').text()).toContain('2026-12-02 10:00')
@@ -98,7 +112,7 @@ describe('工作台按实际权限引导', () => {
     await wrapper.setProps({ workspaceId: 'b' })
     finish({ items: [{ id: 'old', title: '旧空间任务', status: 'ASSIGNED' }] })
     await flushPromises()
-    expect(list).toHaveBeenLastCalledWith('b', '', 0, 100)
+    expect(list).toHaveBeenLastCalledWith('b', '', 0, 4, true)
     expect(wrapper.text()).not.toContain('旧空间任务')
     expect(wrapper.text()).toContain('暂无进行中的任务')
   })

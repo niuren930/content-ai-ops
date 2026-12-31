@@ -91,6 +91,12 @@ async function readTeam(next?: string) {
 }
 if (props.member) void readTeam()
 
+/** 子目录沿用顶层浏览受众，归类本身不改变原件读取权限。 */
+const destinationAudience = computed(() => {
+  const target = team.value.find(row => row.id === destination.value)
+  return target?.parentId ? team.value.find(row => row.id === target.parentId)?.audience : target?.audience
+})
+
 /** 移动目标按层级排列，避免同级项目被打散。 */
 const orderedTeam = computed(() => team.value.filter(item => !item.parentId)
   .flatMap(parent => [parent, ...team.value.filter(child => child.parentId === parent.id)]))
@@ -287,6 +293,9 @@ async function submit() {
       <button v-if="selecting" class="quiet" :disabled="locked" @click="reset">取消整理</button>
       <button v-else class="secondary batch-start" :disabled="locked" @click="startBatch"><UiIcon name="list" />批量整理</button>
     </div>
+    <p v-if="selecting && action === 'team' && destinationAudience" class="notice" role="status">
+      目标目录限制浏览受众为「{{ destinationAudience }}」。移动只改变团队归类，原有内容权限和分享范围不变。
+    </p>
     <div v-if="expanded" class="drawer">
       <div class="tools">
         <span class="muted">个人目录仅自己可见</span>

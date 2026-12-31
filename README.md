@@ -147,7 +147,7 @@ docker compose up --build
 - `CONTENT_AI_OPS_PROCESSING_ENABLED`：是否启用后台异步处理调度，默认 `true`；
 - `CONTENT_AI_OPS_PROCESSING_POLL_INTERVAL_MS`：Worker 轮询间隔，默认 `1000`；
 - `CONTENT_AI_OPS_TASK_LEASE_SECONDS`：任务租约时间，用于回收僵死任务，默认 `300`；
-- `CONTENT_AI_OPS_MALWARE_SCANNER`：扫描器实现，默认 `signature`（仅识别 EICAR 测试签名）；生产可设为 `clamav`；
+- `CONTENT_AI_OPS_MALWARE_SCANNER` 默认 `signature`，仅识别 EICAR 测试签名。`prod` 和 `production` 必须使用 `clamav` 且启用后台调度。
 - `CONTENT_AI_OPS_CLAMAV_HOST` / `CONTENT_AI_OPS_CLAMAV_PORT` / `CONTENT_AI_OPS_CLAMAV_TIMEOUT_MS`：`clamav` 模式下的 clamd 连接参数。
 - `CONTENT_AI_OPS_MULTIPART_MAX_FILE_SIZE`：HTTP multipart 单文件解析上限，默认 `26MB`，须不小于 `CONTENT_AI_OPS_MAX_FILE_SIZE`；业务上限与解析上限之间的文件会由服务端生成 FAILED 上传任务并返回限制值，超过解析上限由容器层返回 413 并提示限制值；
 - `CONTENT_AI_OPS_UPLOAD_ALLOWED_EXTENSIONS`：上传扩展名白名单，逗号分隔且不含点号，默认 `pdf,docx,xlsx,pptx,txt,md,csv,png,jpg,jpeg,mp4,mp3`；仅预检器内置支持的扩展名可被接受；
@@ -197,6 +197,7 @@ mvn spring-boot:run
 
 ### 成员与内容权限
 
+- 创建个人或团队空间时请确认“工作空间时区”，默认采用本机时区。内容库和上传筛选使用空间时区，详情在跨时区时额外显示本机时间。上传筛选包含结束时刻，许可及领取窗口不含结束时刻，清单开放时间以清单显示的时区为准。
 - 未选择兼任制作人时，创建空间后初始角色只有 OWNER，允许管理成员和审计元数据。需要操作内容时，在“成员与权限”中明确为自己或其他成员分配 OPERATOR、PRODUCER、REVIEWER、PUBLISHER 或 VIEWER 等业务角色。
 - OWNER/ADMIN 不默认拥有正文权限；PRODUCER/OPERATOR 不拥有发布和撤回权限。CONSUMER 不拥有后台原文件读取权，后续通过受控领取访问。
 - `GET /api/v1/workspaces/{workspaceId}/members/me` 返回自己的角色、当前操作权和 `lockVersion`。
@@ -220,7 +221,9 @@ mvn spring-boot:run
 
 - 文件上传事务同时写入 `outbox_event`，由后台 Worker 原子领取并幂等创建 `SECURITY_SCAN` 任务；
 - 文件安全状态按 `NOT_SCANNED → SCANNING → CLEAN/INFECTED` 流转，扫描异常进入 `SCAN_FAILED` 并按退避策略重试，最多 3 次；
-- 默认 `signature` 扫描器只用于开发和测试，识别 EICAR 标准测试签名；设置 `CONTENT_AI_OPS_MALWARE_SCANNER=clamav` 后通过 clamd `INSTREAM` 协议扫描；
+- 默认 `signature` 只用于开发和测试。生产请复制[生产环境示例](deploy/production.env.example)到仓库外的私有文件，替换数据库口令和外部 clamd 地址。确认宿主机变量没有覆盖预期值，使用 `docker compose --env-file <私有文件> config -q` 校验配置。示例仅映射回环地址。运维需配置 TLS、注册入口策略、病毒库更新及 `api-data` 和 `postgres-data` 的持久化与备份。Compose 不提供 clamd。
+- 先停旧实例和备份，升级至 V28 后再启动 API 和 Web。启用 `clamav` 会把非墓碑、缺少可信引擎或时间的 `CLEAN` 文件重置为待扫描。复扫完成前禁止读取正文。不能混跑新旧引擎。为首次批量更新和复扫预留停机窗口与队列容量。
+- `/api/v1/health` 只显示配置，不探测病毒库。通过任务监控查看空间最近扫描时间、积压和失败。发现终态失败时先恢复扫描服务，再由有权限的成员重新上传同一文件触发重试，确认状态与审计。上线前按[优化任务清单](docs/optimization-plan.md)验收。
 - 扫描结果写入系统审计 `FILE_SECURITY_SCAN`；仅 `CLEAN` 文件允许下载，扫描中返回 `409`，`INFECTED`/`SCAN_FAILED` 返回 `403`；
 - 因扫描器故障进入终态失败的任务，在新上传事件到达时会重置并以新配置重新入队扫描；
 - 前端文件表展示安全状态，并提供“刷新状态”按钮获取 Worker 处理后的最新结果。
@@ -269,6 +272,7 @@ CSV 批量导入位于同一页面“CSV 批量导入”区域：
 - POST /files/{fileId}/archive 和默认 DELETE /files/{fileId} 只业务归档；归档保留字节和配额。被冻结版本、稿件、清单或反馈引用的文件拒绝全局归档。归档文件不能下载、重传复用或新建业务引用。
 - POST /files/{fileId}/restore 先回读核对字节大小和摘要；失败保留归档状态。恢复不改变安全、许可、版本或上传任务。
 - GET/PUT /file-retention-policy 管理保留策略，默认三十天并关闭物理清理，范围 1–36500 天；从创建和最近归档较晚时刻起算，不自动删除。
+- 开放物理清理前须在目标卷复演恢复，预留并发清理副本空间。存储根目录的 `.pending-purge` 随原件持久化，禁止手工清空或对外提供访问。异常退出后先让单个实例完成启动对账，再按[冷备份说明](docs/backup-and-acceptance.md)处理。
 - POST /files/{fileId}/purge 要求管理员兼具内容写权限、对象范围和二次确认，保留期届满且没有任何业务、审计、处理任务或事件引用才可能清理。正常上传对象已有引用，不能通过取消任务或归档规避保护。成功保留不可恢复的元数据墓碑，之后相同摘要重新上传使用新身份与存储修订。
 
 ### 版本、许可和审核

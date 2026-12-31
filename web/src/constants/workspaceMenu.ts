@@ -20,7 +20,7 @@ const pages: PageEntry[] = [
   { key: 'work-orders', label: '协作任务', any: ['WORK_ORDER_READ'], group: 'team' },
   { key: 'planning', label: '内容计划', any: ['PLAN_READ'], group: 'team' },
   { key: 'distribution', label: '内容分发', any: ['RELEASE_READ', 'CLAIM_READ'], group: 'team' },
-  { key: 'feedback', label: '数据分析', any: ['FEEDBACK_READ', 'EXPORT_DATA'], group: 'team' },
+  { key: 'feedback', label: '反馈与统计', any: ['FEEDBACK_READ', 'EXPORT_DATA'], group: 'team' },
   { key: 'settings', label: '系统设置', any: ['WORKSPACE_MANAGE_MEMBERS'], group: 'settings' },
   { key: 'members', label: '成员与权限', any: ['WORKSPACE_MANAGE_MEMBERS'], group: 'settings' },
   { key: 'audit', label: '审计记录', any: ['WORKSPACE_VIEW_AUDIT'], group: 'settings' },

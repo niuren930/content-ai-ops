@@ -15,18 +15,40 @@ const props = {
 }
 
 describe('WorkspaceShell context', () => {
+  it('有反馈读取权限时显示反馈与统计，只有导出权限时只显示业务导出', async () => {
+    const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'overview', permissions: ['FEEDBACK_READ', 'EXPORT_DATA'] } })
+    expect(wrapper.get('nav').text()).toContain('反馈与统计')
+    await wrapper.setProps({ permissions: ['EXPORT_DATA'] })
+    expect(wrapper.get('nav').text()).not.toContain('反馈与统计')
+    expect(wrapper.get('nav').text()).toContain('业务导出')
+    wrapper.unmount()
+  })
+
+  it('按空间名搜索时保留当前选择，用户确认后才切换到第 101 个空间', async () => {
+    const workspaces = Array.from({ length: 101 }, (_, i) => ({
+      id: i ? String(i + 1) : 'a', name: '部门' + (i + 1), timezone: 'UTC', createdAt: asset.createdAt,
+    }))
+    const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'overview', workspaces } })
+    await wrapper.get('input[aria-label="按名称查找工作空间"]').setValue('部门101')
+    expect(wrapper.findAll('.workspace-picker option').map(item => item.text())).toEqual(['请选择工作空间', '部门1', '部门101'])
+    expect(wrapper.emitted('switchWorkspace')).toBeUndefined()
+    await wrapper.get('.workspace-picker select').setValue('101')
+    expect(wrapper.emitted('switchWorkspace')).toEqual([['101']])
+    wrapper.unmount()
+  })
+
   it('创建时明确选择模式和制作人身份，系统设置只由管理员进入', async () => {
     const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'overview', permissions: ['ASSET_READ', 'EXPORT_DATA'] } })
     expect(wrapper.get('nav').text()).not.toContain('系统设置')
     expect(wrapper.get('nav').text()).toContain('业务导出')
-    expect(wrapper.get('nav').text()).not.toContain('数据分析')
+    expect(wrapper.get('nav').text()).not.toContain('反馈与统计')
     expect(wrapper.get('details.space-create').attributes('open')).toBeUndefined()
     await wrapper.get('.space-create summary').trigger('click')
     await wrapper.get('input[aria-label="工作空间名称"]').setValue('  内容组  ')
     await wrapper.get('button[aria-label="团队协作"]').trigger('click')
     await wrapper.get('input[type=checkbox]').setValue(true)
     await wrapper.get('.creation-fields .primary').trigger('click')
-    expect(wrapper.emitted('createWorkspace')).toEqual([['内容组', { mode: 'TEAM', joinAsProducer: true }]])
+    expect(wrapper.emitted('createWorkspace')).toEqual([['内容组', { mode: 'TEAM', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, joinAsProducer: true }]])
     wrapper.unmount()
   })
 

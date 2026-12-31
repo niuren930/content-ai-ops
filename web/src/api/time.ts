@@ -6,10 +6,24 @@ function partsAt(date: Date, timeZone: string) {
   return `${value('year').padStart(4, '0')}-${value('month')}-${value('day')}T${value('hour')}:${value('minute')}:${value('second')}`
 }
 
+/** 设备时区只作为创建默认值和本地对照，已有空间以服务端配置为准。 */
+export function browserTimezone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+}
+
+/** 将带偏移的绝对时间转为工作空间墙上时间，供日期字段和展示复用。 */
 export function localInWorkspace(value: string | null | undefined, timeZone: string) {
   return value ? partsAt(new Date(value), timeZone) : ''
 }
 
+/** 按空间时区显示日期或完整时间，避免设备时区改变业务日期。 */
+export function workspaceTime(value: string | null | undefined, zone = 'UTC', dateOnly = false) {
+  if (!value) return '未知'
+  const local = localInWorkspace(value, zone)
+  return dateOnly ? local.slice(0, 10) : local.replace('T', ' ')
+}
+
+/** 仅在本地输入能唯一映射到真实时刻时向服务器提交。 */
 export function utcFromWorkspace(value: string, timeZone: string): string | null {
   if (!value) return null
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) throw new Error('请输入完整的工作空间本地日期和时间')

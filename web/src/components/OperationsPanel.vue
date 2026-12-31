@@ -2,6 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import { distributionTime } from './distribution'
+import { useScanner } from '../composables/useScanner'
 import { formatBytes } from './uploadFiles'
 import { errorMessageOf } from '../api/feedback'
 import type { WorkspaceMetrics, TaskObservation } from '../types/api'
@@ -20,6 +21,7 @@ const props = defineProps<{
 onMounted(() => { if (props.initialTrace) void load(props.initialTrace) })
 /** 快照只在主动查询后展示，避免打开审计页就全量聚合。 */
 const metrics = ref<WorkspaceMetrics | null>(null)
+const { description } = useScanner()
 /** 可选的精确请求标识或链路标识。 */
 const query = ref('')
 /** 已生效的标识独立于草稿输入。 */
@@ -85,6 +87,7 @@ async function load(filter: string) {
     <p v-if="busy" role="status">正在读取工作空间指标…</p>
     <p v-if="error" role="alert" class="notice">{{ error }}</p>
     <template v-if="metrics">
+      <p>{{ description }} 本空间最近扫描结论（含风险）{{ metrics.activity.lastScanAt ? distributionTime(metrics.activity.lastScanAt, timezone || 'UTC') : '暂无记录' }}</p>
       <p class="muted">统计截至 {{ distributionTime(metrics.observedAt, timezone || 'UTC') }}，点击刷新获取最新数据。</p>
       <p>配额已用 {{ (ratio * 100).toFixed(1) }}% · {{ formatBytes(metrics.usedBytes) }} / {{ formatBytes(metrics.quotaBytes) }}（含归档）</p>
       <meter aria-label="工作空间配额使用率" :value="Math.min(1, ratio)" min="0" max="1" :high="warningThreshold" optimum="0" />
@@ -97,6 +100,10 @@ async function load(filter: string) {
         <p>待领取 {{ queue.pending }}（含等待重试 {{ queue.retrying }}） · 执行中 {{ queue.processing }} · 完成 {{ queue.completed }} · 失败 {{ queue.failed }}</p>
         <p class="muted">已重试 {{ queue.retries }} 次 · 租约过期 {{ queue.expired }} · 最久就绪等待 {{ queue.oldestReadySeconds }} 秒</p>
         <p v-if="queue.expired || queue.failed || queue.oldestReadySeconds >= backlogSeconds" class="notice" role="status">发现失败、租约过期或积压，请核对任务链路和后台调度。</p>
+        <details v-if="queue.kind === 'SCAN' && queue.failed">
+          <summary>如何处理扫描失败</summary>
+          <p>请先核对下方任务明细并恢复扫描服务。对于已停止重试的失败任务，由有上传权限的成员重新上传同一份原件，随后刷新监控核对结果。发现风险的文件需单独处置。</p>
+        </details>
       </div>
       </div>
       <form class="inline-form" @submit.prevent="load(query.trim())">

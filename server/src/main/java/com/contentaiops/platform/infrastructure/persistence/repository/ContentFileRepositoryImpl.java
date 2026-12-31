@@ -84,14 +84,21 @@ public class ContentFileRepositoryImpl implements ContentFileRepository {
 
     /** 使用乐观锁更新文件安全状态，并返回版本号递增后的领域对象。 */
     @Override
-    public ContentFile updateSecurityStatus(ContentFile file) {
+    public ContentFile updateSecurityStatus(ContentFile file, String engine) {
         workspaces.lockQualification(file.workspaceId());
         int updated = mapper.updateSecurityStatus(
-                file.workspaceId(), file.id(), file.securityStatus().name(), file.updatedAt(), file.lockVersion());
+                file.workspaceId(),
+                file.id(),
+                file.securityStatus().name(),
+                file.updatedAt(),
+                file.lockVersion(),
+                file.securityStatus() == SecurityStatus.SCAN_FAILED ? null : engine);
         // 乐观锁版本不匹配或记录不存在时抛出并发冲突
         if (updated != 1) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_UPDATE_CONFLICT);
         }
+        if (engine != null && mapper.recordScan(file.workspaceId(), file.id(), file.lockVersion() + 1, engine) != 1)
+            throw new ApplicationExceptions.Conflict(ErrorMessages.FILE_UPDATE_CONFLICT);
         return ContentFile.reconstitute(
                 file.id(),
                 file.workspaceId(),

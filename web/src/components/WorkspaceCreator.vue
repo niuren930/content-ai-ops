@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { features, preset, requiresPlanning, toggleFeature } from '../constants/workspaceModes'
 import type { TemplateRole, WorkspaceFeature, WorkspaceMode, WorkspaceOptions, WorkspaceTemplate } from '../types/api'
 import WorkspaceModePicker from './WorkspaceModePicker.vue'
+import WorkspaceTimezone from './WorkspaceTimezone.vue'
+import { browserTimezone } from '../api/time'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{
@@ -31,6 +33,8 @@ interface Recipe {
 
 /** 空间名称在切换方案时保留。 */
 const name = ref('')
+/** 时区不随行业模板复制，切换账号时重新取本机默认值。 */
+const timezone = ref(browserTimezone())
 /** 未选行业时默认沿用原有协作模式选择器。 */
 const scene = ref('')
 /** 从空白组合开始时无需先选模式。 */
@@ -89,6 +93,7 @@ watch(storageKey, () => {
   records.value = []
   choose()
   name.value = ''
+  timezone.value = browserTimezone()
   if (!props.userId) return
   try {
     const value = JSON.parse(localStorage.getItem(storageKey.value) ?? '[]')
@@ -130,7 +135,7 @@ function reuse(item: Recipe) {
 /** 通用模式保持原有请求格式，显式定制时提交完整功能和角色集合。 */
 function submit() {
   if (props.busy || !name.value.trim() || (scene.value && !template.value)) return
-  const options: WorkspaceOptions = { mode: mode.value, joinAsProducer: producer.value }
+  const options: WorkspaceOptions = { mode: mode.value, joinAsProducer: producer.value, timezone: timezone.value }
   if (template.value || blank.value) options.enabledFeatures = [...enabled.value]
   if (template.value) {
     options.templateCode = template.value.code
@@ -158,6 +163,7 @@ function submit() {
     <label class="title">工作空间名称
       <input v-model="name" :disabled="busy" :placeholder="template ? '例如，' + template.name + '内容组' : '工作空间名称，例如品牌内容组'" aria-label="工作空间名称" maxlength="160" @keyup.enter="submit" />
     </label>
+    <WorkspaceTimezone v-model="timezone" />
     <WorkspaceModePicker v-if="!template && !blank" v-model="mode" :disabled="busy" />
     <section v-else class="preview">
       <h2>{{ template?.summary ?? '从基础内容库开始，自由组合团队需要的功能。' }}</h2>
@@ -224,7 +230,7 @@ dt, small, p, .copies { color: var(--muted); font-size: 13px; font-weight: 400; 
 small { display: block; margin-top: 4px; line-height: 1.6; }
 summary { cursor: pointer; color: var(--accent); font-size: 14px; }
 .choices { gap: 12px 22px; padding: 16px 0 6px; }
-label:not(.title) { display: flex; align-items: flex-start; gap: 9px; line-height: 1.55; }
+label:not(.title, .workspace-zone) { display: flex; align-items: flex-start; gap: 9px; line-height: 1.55; }
 input[type=checkbox] { margin-top: 3px; flex: none; }
 .role { margin: 12px 0 0; }
 .preview p { border-top: 1px solid var(--line); padding-top: 14px; margin: 16px 0 0; }

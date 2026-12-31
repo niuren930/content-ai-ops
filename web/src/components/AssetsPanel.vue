@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workspaceTime } from '../api/time'
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import AssetViewer from './AssetViewer.vue'
 import { useAssetPreviews } from '../composables/useAssetPreviews'
@@ -18,6 +19,8 @@ const AssetOrganizer = defineAsyncComponent(() => import('./AssetOrganizer.vue')
 const props = withDefaults(defineProps<{
   /** 连接服务端时按空间范围查询整个目录。 */
   api?: PlatformApi
+  /** 空间日期与概览、详情保持一致。 */
+  timezone?: string
   /** 当前目录所属空间，切换时由外壳重建面板。 */
   workspaceId?: string
   /** 从首页或其他业务页带入当前空间的标题搜索。 */
@@ -36,6 +39,8 @@ const props = withDefaults(defineProps<{
   simple?: boolean
   assets: Asset[]
   selectedAssetId: string
+  /** 文件列表故障不阻断详情与版本。 */
+  assetFilesError?: string
   assetFiles: AssetFile[]
   assetFilesHasMore: boolean
   busy: boolean
@@ -154,6 +159,7 @@ function submitAsset() {
     <div class="page-heading">
       <div>
         <h1>内容库</h1>
+        <small class="muted">日期按 {{ timezone ?? 'UTC' }} 显示</small>
         <p class="muted">{{ $slots.upload ? '上传文件，或先创建空白草稿。' : canCreate ? '填写标题即可创建草稿。' : '在这里查找和打开团队共享的内容。' }}</p>
       </div>
       <div v-if="props.canCreate" class="asset-create">
@@ -251,7 +257,7 @@ function submitAsset() {
               </svg>
             </span>
             <strong>{{ asset.title }}</strong>
-            <span class="card-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
+            <span class="card-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">{{ workspaceTime(asset.createdAt, timezone, true) }}</time></span>
           </button>
           <button v-if="!selecting && covers.has(asset.id)" type="button" class="peek"
             :aria-label="'预览 ' + asset.title" @click="openPreview(asset.id)">
@@ -281,7 +287,7 @@ function submitAsset() {
                 </button>
                 <button class="asset-name" type="button" :disabled="inactive(asset)" @click="activate(asset)">
                   <span v-if="selecting || !covers.has(asset.id)" class="glyph" :class="coverTone(asset)"><UiIcon name="assets" /></span>
-                  <span>{{ asset.title }}<time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
+                  <span>{{ asset.title }}<time :datetime="asset.createdAt">{{ workspaceTime(asset.createdAt, timezone, true) }}</time></span>
                 </button>
                 <button v-if="!selecting && marks.has(asset.id)" type="button" class="favorite" :aria-pressed="marks.get(asset.id)?.favorite"
                   :aria-label="(marks.get(asset.id)?.favorite ? '取消收藏 ' : '收藏 ') + asset.title" :disabled="!!changing" @click="favorite(asset.id)"><UiIcon name="star" /></button>
@@ -290,7 +296,7 @@ function submitAsset() {
                 <button v-for="value in marks.get(asset.id)?.labels" :key="value" type="button" :aria-pressed="label === value" @click="label = label === value ? '' : value">{{ value }}</button>
               </div></td>
               <td><AssetPublication :asset="asset" /></td>
-              <td class="muted">{{ new Date(asset.createdAt).toLocaleString() }}</td>
+              <td class="muted">{{ workspaceTime(asset.createdAt, timezone) }}</td>
               <td v-if="!selecting"><div class="row-tools">
                 <AssetActions compact :asset="asset" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" />
                 <button class="quiet" type="button" :disabled="asset.status === 'WITHDRAWN'" @click="activate(asset)">{{ !canReadFiles ? '查看版本' : '管理文件' }}<UiIcon name="arrow" /></button>
@@ -311,7 +317,7 @@ function submitAsset() {
       {{ detailError }}<button class="secondary" type="button" @click="emit('retryDetail')">重试</button>
     </div>
     <AssetDetailPanel v-else-if="selectedAsset && selectedAsset.id === selectedAssetId" :key="selectedAssetId"
-      :asset="selectedAsset" :simple="simple" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" :asset-files="assetFiles" :asset-files-has-more="assetFilesHasMore"
+      :asset="selectedAsset" :timezone="timezone" :simple="simple" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" :asset-files-error="assetFilesError" :asset-files="assetFiles" :asset-files-has-more="assetFilesHasMore"
       :can-read-files="canReadFiles" :can-upload="canUpload" :file-busy="fileBusy"
       @refresh-asset-files="emit('refreshAssetFiles')" @upload-asset-file="upload"
       @load-more-asset-files="emit('loadMoreAssetFiles')" @download-asset-file="emit('downloadAssetFile', $event)">

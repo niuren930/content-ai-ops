@@ -94,6 +94,8 @@ export interface WorkspaceTemplate {
 
 /** 创建者可主动选择制作人身份，默认只授予所有者。 */
 export interface WorkspaceOptions {
+  /** 创建人确认的 IANA 时区，缺省使用当前设备时区。 */
+  timezone?: string
   /** 初始模式。 */
   mode: WorkspaceMode
   /** 是否兼任制作人。 */
@@ -809,7 +811,7 @@ export interface UploadBatchDetail extends UploadBatch {
   inFlightCount?: number
 }
 
-/** 批次取消结果：本次取消、保留已入库和原本已取消的任务数量。 */
+/** 批次取消结果：本次取消、保留已登记和原本已取消的任务数量。 */
 export interface UploadBatchCancelResult {
   batchId: string
   totalJobs: number
@@ -1080,6 +1082,8 @@ export interface WorkspaceActivity {
   quarantined: number
   /** 关联原上传任务的重试记录数。 */
   uploadRetries: number
+  /** 最近一次明确的扫描结论时间，包含风险文件，未知时省略。 */
+  lastScanAt?: string
   /** 观测时刻前二十四小时成功审计数，左闭右开。 */
   auditSuccess: number
   /** 同一时间窗内的拒绝审计数。 */

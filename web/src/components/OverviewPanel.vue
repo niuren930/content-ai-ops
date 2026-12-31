@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
-import { collectPages } from '../api/pagination'
 import { errorMessageOf } from '../api/feedback'
-import { localInWorkspace } from '../api/time'
+import WorkspaceTimezone from './WorkspaceTimezone.vue'
+import { browserTimezone, localInWorkspace } from '../api/time'
 import { actionable, workOrderLabels } from '../constants/workOrderLabels'
 import type { Asset, PageKey, WorkOrder, WorkspaceOptions, WorkspaceTemplate, WorkspacePermission } from '../types/api'
 import WorkspaceCreator from './WorkspaceCreator.vue'
@@ -113,13 +113,15 @@ const needsRole = computed(() => can('WORKSPACE_MANAGE_MEMBERS') && !can('FILE_W
   && !can('CLAIM_READ') && !can('WORK_ORDER_READ') && !can('RELEASE_READ'))
 /** 与看板相同的可见范围，优先展示临近交付的进行中制作单。 */
 const orders = ref<WorkOrder[]>([])
+/** 首页使用服务端待办优先排序，仅请求实际展示的数量。 */
+const overviewLimit = 4
 /** 首次读取及重试期间不展示空结果。 */
 const loading = ref(false)
 /** 与工作空间加载错误分开，避免制作单异常阻塞其他入口。 */
 const error = ref('')
 /** 只重试制作单读取，不重置创建表单。 */
 const retry = ref(0)
-watch(() => [props.workspaceId, can('WORK_ORDER_READ'), props.api, retry.value], async (_, __, invalidate) => {
+watch(() => [props.workspaceId, props.permissions.join(','), props.api, retry.value], async (_, __, invalidate) => {
   let active = true
   invalidate(() => { active = false })
   orders.value = []
@@ -129,8 +131,8 @@ watch(() => [props.workspaceId, can('WORK_ORDER_READ'), props.api, retry.value],
   loading.value = true
   try {
     const { api, workspaceId } = props
-    const tasks = await collectPages((page, size) => api.listWorkOrders(workspaceId, '', page, size), order => order.id, () => active)
-    if (active) orders.value = tasks.filter(order => order.status !== 'CANCELLED' && order.status !== 'PUBLISHED')
+    const tasks = await api.listWorkOrders(workspaceId, '', 0, overviewLimit, true)
+    if (active) orders.value = tasks.items.filter(order => order.status !== 'CANCELLED' && order.status !== 'PUBLISHED')
       .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt))
   } catch (cause) {
     if (active) error.value = errorMessageOf(cause)
@@ -141,13 +143,16 @@ watch(() => [props.workspaceId, can('WORK_ORDER_READ'), props.api, retry.value],
 
 /** 首页优先展示可推进的任务，管理者仍可在看板查看全部任务。 */
 const mine = computed(() => orders.value.filter(order => actionable(order, props.userId ?? '', props.permissions)))
-const upcoming = computed(() => (mine.value.length ? mine.value : orders.value).slice(0, 4))
+const upcoming = computed(() => (mine.value.length ? mine.value : orders.value).slice(0, overviewLimit))
 /** 无上传权限的成员不会收到上传引导。 */
 const firstUpload = computed(() => can('FILE_WRITE') && can('ASSET_READ') && can('ASSET_WRITE') && !recent.value.length)
 
+/** 个人空间无需展开团队配置也能确认时区。 */
+const personalTimezone = ref(browserTimezone())
+
 /** 仅在本人明确选择后创建简洁空间并同时取得制作人身份。 */
 function personal() {
-  if (!props.busy && !props.workspaceId) emit('createWorkspace', '我的空间', { mode: 'SIMPLE', joinAsProducer: true })
+  if (!props.busy && !props.workspaceId) emit('createWorkspace', '我的空间', { mode: 'SIMPLE', joinAsProducer: true, timezone: personalTimezone.value })
 }
 
 </script>
@@ -159,6 +164,7 @@ function personal() {
         <p class="kicker">欢迎使用 Content AI Ops</p>
         <h1>你想怎么开始？</h1>
         <p class="muted">创建「我的空间」后，你将拥有空间管理和制作权限，可以直接上传文件、整理内容。</p>
+        <WorkspaceTimezone v-model="personalTimezone" :disabled="busy" />
         <button type="button" class="primary personal" :disabled="busy" @click="personal">创建个人空间 <UiIcon name="arrow" /></button>
       </div>
       <img src="../editions.svg" alt="" />

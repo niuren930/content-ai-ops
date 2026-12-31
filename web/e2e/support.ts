@@ -89,6 +89,7 @@ export async function createWorkspace(page: Page, name: string) {
   const expand = page.locator('.space-create:not([open]) > summary')
   if (await expand.isVisible()) await expand.click()
   await page.getByLabel('工作空间名称').fill(name)
+  await page.locator('.creation-fields').getByLabel('工作空间时区').selectOption('Asia/Shanghai')
   await page.getByRole('button', { name: '企业治理', exact: true }).click()
   const workspace = await act<Workspace>(page, 'POST', '/api/v1/workspaces', () => page.getByRole('button', { name: '创建', exact: true }).click(), 201)
   await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false')

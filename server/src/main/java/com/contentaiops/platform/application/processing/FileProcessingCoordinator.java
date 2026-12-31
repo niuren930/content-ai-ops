@@ -93,7 +93,7 @@ public class FileProcessingCoordinator {
                     work.task().traceId(),
                     error);
             try {
-                completions.fail(work, error);
+                completions.fail(work, error, scanner.engine());
             } catch (RuntimeException completionFailure) {
                 log.error(
                         "记录文件扫描失败状态时发生异常 task_id={} request_id={} trace_id={} error_type={}",

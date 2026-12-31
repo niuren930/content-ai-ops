@@ -1,10 +1,14 @@
 <script setup lang="ts">
+import { workspaceTime } from '../api/time'
 import RequestFeedback from './RequestFeedback.vue'
 import { errorMessageOf } from '../api/feedback'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import type { FileLifecycleStatus, FileLifecycleView, WorkspacePermission } from '../types/api'
-const props = defineProps<{ api: PlatformApi; workspaceId: string; permissions: WorkspacePermission[] }>()
+const props = defineProps<{
+  /** 保留期使用空间时区，避免误判物理清理时间。 */
+  timezone?: string
+  api: PlatformApi; workspaceId: string; permissions: WorkspacePermission[] }>()
 const emit = defineEmits<{ (event: 'changed'): void }>()
 const rows = ref<FileLifecycleView[]>([])
 const selected = ref<FileLifecycleView | null>(null)
@@ -115,7 +119,7 @@ function blockers(values: string[]) { return values.map(value => references[valu
     <RequestFeedback :error="message" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="load()" />
     <p v-if="loading" role="status">正在加载文件状态…</p>
     <table><thead><tr><th>文件名</th><th>生命周期</th><th>安全状态</th><th>最早可清理时间</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="file in rows" :key="file.fileId"><td>{{ file.originalName }}</td><td>{{ labels[file.lifecycleStatus] }}</td><td>{{ file.securityStatus }}</td><td>{{ new Date(file.retainedUntil).toLocaleString() }}</td><td><button type="button" class="secondary" :disabled="busy || loading" @click="inspect(file)">检查文件</button></td></tr>
+      <tbody><tr v-for="file in rows" :key="file.fileId"><td>{{ file.originalName }}</td><td>{{ labels[file.lifecycleStatus] }}</td><td>{{ file.securityStatus }}</td><td>{{ workspaceTime(file.retainedUntil, timezone) }} · {{ timezone ?? 'UTC' }}</td><td><button type="button" class="secondary" :disabled="busy || loading" @click="inspect(file)">检查文件</button></td></tr>
         <tr v-if="!loading && !message && !rows.length"><td colspan="5">当前范围没有文件</td></tr></tbody></table>
     <div class="inline-form"><button class="secondary" type="button" :disabled="busy || loading || page === 0" @click="movePage(-1)">上一页</button><span>第 {{ page + 1 }} 页</span><button class="secondary" type="button" :disabled="busy || loading || !hasMore" @click="movePage(1)">下一页</button></div>
     <form v-if="selected" class="form-stack" @submit.prevent>

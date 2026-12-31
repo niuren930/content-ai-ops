@@ -13,6 +13,19 @@ const snapshot = {
 }
 
 describe('任务监控', () => {
+  it('只有扫描终态失败时展示处理步骤，明确区分失败与风险', async () => {
+    const metrics = { ...snapshot, queues: snapshot.queues.map(queue => ({ ...queue, failed: 1 })) }
+    const workspaceMetrics = vi.fn().mockResolvedValueOnce(metrics).mockResolvedValueOnce(snapshot)
+    const wrapper = mount(OperationsPanel, { props: { workspaceId: 'a', api: { workspaceMetrics } as unknown as PlatformApi } })
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('details').text()).toContain('发现风险的文件需单独处置')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('details').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('按需读取、显示容量和积压告警、精确查询，撤权后清除快照', async () => {
     const workspaceMetrics = vi.fn().mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...snapshot, tasks: [] })
       .mockRejectedValue(new Error('已撤权'))

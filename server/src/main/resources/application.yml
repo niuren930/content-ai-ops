@@ -65,7 +65,7 @@ content-ai-ops:
     # 文件处理任务最大尝试次数（含首次），默认 3。
     task-max-attempts: ${CONTENT_AI_OPS_TASK_MAX_ATTEMPTS:3}
   security:
-    # 扫描器实现：signature 为内置签名检查，clamav 连接 ClamAV；内置实现不等同于完整杀毒引擎。
+    # CONTENT_AI_OPS_MALWARE_SCANNER 默认 signature 仅供开发。prod/production 必须使用 clamav 并开启调度，首次切换将复扫缺少可信记录的文件。
     scanner: ${CONTENT_AI_OPS_MALWARE_SCANNER:signature}
     # 选择 clamav 扫描器时使用以下 TCP 连接参数。
     clamav:

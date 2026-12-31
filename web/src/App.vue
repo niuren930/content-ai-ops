@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, provide, ref } from 'vue'
+import { scanConfigKey, type ScanConfig } from './composables/useScanner'
 import NetworkStatus from './components/NetworkStatus.vue'
 import AuthPanel from './components/AuthPanel.vue'
 import { RouterView, useRouter } from 'vue-router'
@@ -7,6 +8,9 @@ import { useWorkspaceNavigation } from './composables/useWorkspaceNavigation'
 import { usePlatform } from './composables/usePlatform'
 
 const platform = usePlatform()
+/** 读取失败时保留未知提示，不能阻断会话恢复。 */
+const scanConfig = ref<ScanConfig | null>(null)
+provide(scanConfigKey, scanConfig)
 const {
   api,
   currentMembership,
@@ -19,6 +23,7 @@ const {
   detailError,
   openDetail,
   assetFiles,
+  assetFilesError,
   assetFilesHasMore,
   members,
   auditEvents,
@@ -61,6 +66,7 @@ const { navigate, enterJoinedWorkspace, openAsset, detailId, openOrder, orderId,
 // 首次挂载时尝试用本地令牌恢复会话，成功后再加载工作空间数据。
 onMounted(() => {
   void restoreSession()
+  void api.scanConfig().then(value => { scanConfig.value = value }).catch(() => { scanConfig.value = null })
 })
 </script>
 
@@ -95,6 +101,7 @@ onMounted(() => {
     :detail-error="detailError"
     @retry-detail="openDetail(detailId)"
     :asset-files="assetFiles"
+    :asset-files-error="assetFilesError"
     :asset-files-has-more="assetFilesHasMore"
     :members="members"
     :audit-events="auditEvents"

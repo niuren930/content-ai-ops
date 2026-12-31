@@ -76,7 +76,12 @@ public class WorkOrderApplicationService {
     /** 分页查询制作单列表，按当前成员权限范围过滤并补充受派成员展示名。 */
     @Transactional(readOnly = true)
     public PageResult<WorkOrderView> list(
-            UUID workspaceId, WorkOrderStatus status, PageRequest page, UUID actorId, RequestMetadata request) {
+            UUID workspaceId,
+            WorkOrderStatus status,
+            boolean overview,
+            PageRequest page,
+            UUID actorId,
+            RequestMetadata request) {
         // 校验制作单查看权限，并按角色推导列表可见范围
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_READ, request);
         List<WorkOrder> fetched = orders.list(
@@ -84,6 +89,7 @@ public class WorkOrderApplicationService {
                 actorId,
                 ContentScope.workOrderScope(context.membership()),
                 status,
+                overview ? WorkOrderRepository.Priority.forMember(context.membership()) : null,
                 page.offset(),
                 page.fetchSize());
         PageResult<WorkOrder> pageResult = PageResult.fromFetched(fetched, page);

@@ -79,6 +79,8 @@ public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
             """
             UPDATE file_object
             SET security_status = #{securityStatus},
+                scan_engine = COALESCE(#{engine}, scan_engine),
+                scanned_at = CASE WHEN CAST(#{engine} AS text) IS NULL THEN scanned_at ELSE #{updatedAt} END,
                 updated_at = #{updatedAt},
                 lock_version = lock_version + 1
             WHERE workspace_id = #{workspaceId}
@@ -90,5 +92,38 @@ public interface ContentFileMapper extends BaseMapper<ContentFileEntity> {
             @Param("id") UUID id,
             @Param("securityStatus") String securityStatus,
             @Param("updatedAt") java.time.OffsetDateTime updatedAt,
-            @Param("lockVersion") long lockVersion);
+            @Param("lockVersion") long lockVersion,
+            @Param("engine") String engine);
+
+    /** 以刚刚成功更新的文件版本记录尝试，失败不能覆盖之前的扫描结论。 */
+    @Insert(
+            """
+        INSERT INTO file_scan_record(workspace_id,file_object_id,file_revision,engine,outcome,recorded_at)
+        SELECT workspace_id,id,lock_version,#{engine},security_status,updated_at
+        FROM file_object WHERE workspace_id=#{workspaceId} AND id=#{id} AND lock_version=#{revision}
+        """)
+    int recordScan(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("id") UUID id,
+            @Param("revision") long revision,
+            @Param("engine") String engine);
+
+    /** 仅在启用真实引擎前执行。按空间和文件复用幂等任务，先阻断旧结论，保留感染、失败、墓碑及已有真实检查。 */
+    @Update(
+            """
+        WITH candidates AS (
+            UPDATE file_object SET security_status='NOT_SCANNED', updated_at=now(), lock_version=lock_version+1
+            WHERE security_status='CLEAN' AND lifecycle_status <> 'DELETED'
+              AND (scan_engine IS DISTINCT FROM 'clamav' OR scanned_at IS NULL)
+            RETURNING workspace_id, id
+        )
+        INSERT INTO file_processing_task(id,workspace_id,file_object_id,task_type,status,attempts,max_attempts,
+            available_at,created_at,updated_at)
+        SELECT gen_random_uuid(), workspace_id, id, 'SECURITY_SCAN','PENDING',0,#{attempts},now(),now(),now()
+        FROM candidates
+        ON CONFLICT(workspace_id,file_object_id,task_type) DO UPDATE SET
+            status='PENDING', attempts=0, max_attempts=excluded.max_attempts, available_at=now(), updated_at=now(),
+            started_at=NULL,finished_at=NULL,last_error=NULL,request_id=NULL,trace_id=NULL
+        """)
+    int queueUnverifiedFiles(@Param("attempts") int attempts);
 }

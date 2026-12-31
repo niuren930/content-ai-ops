@@ -47,9 +47,15 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
     /** 按状态与读取范围分页查询制作单，并还原为领域对象。 */
     @Override
     public List<WorkOrder> list(
-            UUID workspaceId, UUID actorId, String readScope, WorkOrderStatus status, long offset, int limit) {
+            UUID workspaceId,
+            UUID actorId,
+            String readScope,
+            WorkOrderStatus status,
+            Priority priority,
+            long offset,
+            int limit) {
         return mapper
-                .list(workspaceId, actorId, readScope, status == null ? null : status.name(), offset, limit)
+                .list(workspaceId, actorId, readScope, status == null ? null : status.name(), priority, offset, limit)
                 .stream()
                 .map(this::workOrder)
                 .toList();

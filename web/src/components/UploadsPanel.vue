@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import { utcFromWorkspace, workspaceTime } from '../api/time'
+import { useScanner } from '../composables/useScanner'
 import UploadIntake from './UploadIntake.vue'
+import RevisionAssetPicker from './RevisionAssetPicker.vue'
 import UploadProgress from './UploadProgress.vue'
 import LocalFilePreview from './LocalFilePreview.vue'
 import { formatBytes, queuedUpload, type LocalUpload } from './uploadFiles'
@@ -28,6 +31,8 @@ import type {
 } from '../types/api'
 
 const props = defineProps<{
+  /** 来自当前工作空间的 IANA 时区。 */
+  timezone?: string
   api: PlatformApi
   workspaceId: string
   assets: Asset[]
@@ -58,6 +63,11 @@ const busy = computed({
 /** 快速入口处理期间不允许意外关闭对话框。 */
 watch(busy, value => emit('working', value), { flush: 'sync' })
 const hasMore = ref(false)
+/** 队列独立翻页，批次按需续取，不能替换用户正在对账的 CSV 批次。 */
+const queuePageSize = 50
+const jobPage = ref(0)
+const nextBatchPage = ref(0)
+const loadingBatches = ref(false)
 const error = ref('')
 const notice = ref('')
 /** 导入预览与确认分别显示等待状态，不误报文件传输百分比。 */
@@ -73,6 +83,7 @@ const batchDetail = ref<UploadBatchDetail | null>(null)
 const retryFiles = reactive<Record<string, File | null>>({})
 const selectedFiles = ref<File[]>([])
 const uploadPolicy = ref<WorkspaceUploadPolicy | null>(null)
+const { description: scanDescription, cleanLabel } = useScanner()
 const queuePaused = ref(false)
 const queueBatchId = ref('')
 const localQueue = ref<LocalUpload[]>([])
@@ -84,6 +95,31 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 const versionTypes = reactive<Record<string, string>>({})
 const titleDrafts = reactive<Record<string, string>>({})
 const linkAssetDrafts = reactive<Record<string, string>>({})
+/** 仅在主动搜索时装载选择器，避免每个待确认任务都请求内容库。 */
+const searchingJob = ref('')
+const pickedDrafts = reactive<Record<string, Asset | undefined>>({})
+
+/** 合并同一任务可见的重复候选与本空间最近草稿，候选按身份去重。 */
+function linkOptions(job: UploadJob) {
+  const options = new Map<string, string>()
+  for (const item of job.duplicateAssets) {
+    if (item.status === 'DRAFT') options.set(item.assetId, item.title + '（重复候选）')
+  }
+  for (const asset of draftAssets.value) {
+    if (asset.workspaceId === props.workspaceId && !options.has(asset.id)) options.set(asset.id, asset.title)
+  }
+  const picked = pickedDrafts[job.id]
+  if (picked && picked.workspaceId === props.workspaceId) options.set(picked.id, picked.title)
+  return Array.from(options, ([id, title]) => ({ id, title }))
+}
+
+/** 搜索与快捷选项共用同一确认目标，选择后关闭搜索，防止两个目标同时显示。 */
+function pickDraft(job: UploadJob, asset?: Asset) {
+  if (!asset || asset.workspaceId !== props.workspaceId || asset.status !== 'DRAFT') return
+  pickedDrafts[job.id] = asset
+  linkAssetDrafts[job.id] = asset.id
+  searchingJob.value = ''
+}
 
 const csvFile = ref<File | null>(null)
 const csvBatchId = ref('')
@@ -143,6 +179,12 @@ onBeforeUnmount(() => {
 
 const canWrite = computed(() => props.permissions.includes('FILE_WRITE'))
 const canCreateAsset = computed(() => props.permissions.includes('ASSET_WRITE'))
+/** 目标补读期间撤权，即使之后恢复权限也必须重新选择并确认。 */
+watch([canWrite, canCreateAsset, () => props.permissions.includes('ASSET_READ'), () => props.workspaceId], () => {
+  searchingJob.value = ''
+  for (const id of Object.keys(linkAssetDrafts)) delete linkAssetDrafts[id]
+  for (const id of Object.keys(pickedDrafts)) delete pickedDrafts[id]
+}, { flush: 'sync' })
 /** 只在明确点击“上传并新建草稿”后启用，不影响普通预检与历史任务。 */
 const quickBatch = ref(false)
 const canQuick = computed(() => canWrite.value && canCreateAsset.value && props.permissions.includes('ASSET_READ'))
@@ -266,33 +308,32 @@ function localOutcome(job: UploadJob): LocalUpload['state'] {
   return ['READY_FOR_CONFIRM', 'IMPORTED'].includes(job.status) ? 'COMPLETED' : 'FAILED'
 }
 
-/** 将浏览器本地日期时间输入转换为 UTC ISO 字符串，空值或非法值返回 undefined。 */
-function toIsoDateTime(value: string) {
-  if (!value) return undefined
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
-}
-
 /** 加载当前工作空间的上传任务列表；支持组合筛选并忽略过期响应。 */
-async function loadJobs() {
+async function loadJobs(page = jobPage.value) {
   const requestId = ++jobsRequestSequence
   const workspaceId = props.workspaceId
   loading.value = true
   error.value = ''
   try {
+    const zone = props.timezone ?? 'UTC'
+    const createdFrom = utcFromWorkspace(createdFromFilter.value, zone) ?? undefined
+    const createdTo = utcFromWorkspace(createdToFilter.value, zone) ?? undefined
+    if (createdFrom && createdTo && createdFrom > createdTo) throw new Error('结束时间不能早于开始时间。')
     const result = await props.api.listUploadJobs(workspaceId, {
       status: statusFilter.value,
       batchId: batchFilter.value || undefined,
       createdBy: uploaderFilter.value || undefined,
       extension: extensionFilter.value || undefined,
       failureCode: failureCodeFilter.value || undefined,
-      createdFrom: toIsoDateTime(createdFromFilter.value),
-      createdTo: toIsoDateTime(createdToFilter.value),
-      page: 0,
-      size: 50,
+      createdFrom,
+      createdTo,
+      page,
+      size: queuePageSize,
     })
     if (!live || requestId !== jobsRequestSequence || props.workspaceId !== workspaceId) return
     jobs.value = result.items.map(item => { const current = jobs.value.find(job => job.id === item.id); return current ? preferJob(current, item) : item })
+    jobPage.value = page
+    searchingJob.value = ''
     hasMore.value = result.hasMore
     jobs.value.forEach(ensureDrafts)
   } catch (cause) {
@@ -323,10 +364,10 @@ async function loadBatchDetail(batchId = batchFilter.value) {
 
 /** 应用当前筛选条件并同步刷新选中批次的详情汇总。 */
 async function applyFilters() {
-  await Promise.all([loadJobs(), loadBatchDetail()])
+  await Promise.all([loadJobs(0), loadBatchDetail()])
 }
 
-/** 取消当前选中批次中尚未入库的任务，保留已确认登记的资产与任务。 */
+/** 取消当前选中批次中尚未登记的任务，保留已确认登记的资产与任务。 */
 async function cancelCurrentBatch() {
   const detail = batchDetail.value
   if (!detail || (busy.value && queueBatchId.value !== detail.id)) return
@@ -344,7 +385,7 @@ async function cancelCurrentBatch() {
   try {
     const result = await props.api.cancelUploadBatch(workspaceId, batchId)
     if (!live || props.workspaceId !== workspaceId) return
-    notice.value = `批次 ${batchId.slice(0, 8)} 已取消 ${result.cancelledCount} 个任务，保留 ${result.importedKeptCount} 个已入库任务${result.alreadyCancelledCount ? `，${result.alreadyCancelledCount} 个原本已取消` : ''}`
+    notice.value = `批次 ${batchId.slice(0, 8)} 已取消 ${result.cancelledCount} 个任务，保留 ${result.importedKeptCount} 个已登记任务${result.alreadyCancelledCount ? `，${result.alreadyCancelledCount} 个原本已取消` : ''}`
     await Promise.all([loadJobs(), loadBatchDetail(batchId)])
   } catch (cause) {
     if (!live || props.workspaceId !== workspaceId) return
@@ -483,19 +524,24 @@ async function recoverTransfer(row: LocalUpload) {
 }
 
 /** 加载当前工作空间的上传批次，用于 CSV 导入选择目标批次；忽略过期响应。 */
-async function loadBatches() {
+async function loadBatches(page = 0) {
   const requestId = ++batchesRequestSequence
   const workspaceId = props.workspaceId
+  loadingBatches.value = true
   try {
-    const result = await props.api.listUploadBatches(workspaceId, 0, 50)
+    const result = await props.api.listUploadBatches(workspaceId, page, queuePageSize)
     if (!live || requestId !== batchesRequestSequence || props.workspaceId !== workspaceId) return
-    batches.value = result.items
-    if (!csvBatchId.value || !result.items.some((batch) => batch.id === csvBatchId.value)) {
+    const rows = page ? [...batches.value, ...result.items] : result.items
+    batches.value = Array.from(new Map(rows.map(batch => [batch.id, batch])).values())
+    nextBatchPage.value = result.hasMore && result.items.length ? page + 1 : 0
+    if (!csvBatchId.value || !batches.value.some((batch) => batch.id === csvBatchId.value)) {
       csvBatchId.value = result.items[0]?.id ?? ''
     }
   } catch (cause) {
     if (!live || requestId !== batchesRequestSequence || props.workspaceId !== workspaceId) return
     importError.value = messageOf(cause)
+  } finally {
+    if (requestId === batchesRequestSequence) loadingBatches.value = false
   }
 }
 
@@ -528,9 +574,15 @@ function confirmCreate(job: UploadJob) {
   return confirmAction(job, { action: 'CREATE_ASSET', title }, '已新建草稿资产')
 }
 
+/** 刷新任务或撤权后，不允许提交已从选项中消失的目标。 */
+function selectedDraft(job: UploadJob) {
+  const assetId = linkAssetDrafts[job.id]
+  return assetId && linkOptions(job).some(asset => asset.id === assetId) ? assetId : ''
+}
+
 /** 将文件关联到选中的草稿资产。 */
 function confirmLink(job: UploadJob) {
-  const assetId = linkAssetDrafts[job.id]
+  const assetId = selectedDraft(job)
   if (!assetId) {
     error.value = '请先选择要关联的草稿资产'
     return
@@ -539,12 +591,31 @@ function confirmLink(job: UploadJob) {
 }
 
 /** 使用当前上传文件创建独立草稿版本，未知许可保留待补并继续阻断发布。 */
-function confirmAppend(job: UploadJob) {
-  const assetId = linkAssetDrafts[job.id]
+async function confirmAppend(job: UploadJob) {
+  const assetId = selectedDraft(job)
   if (!assetId || !job.fileId || !versionTypes[job.id]?.trim()) { error.value = '请选择资产并填写资料类型'; return }
+  const workspace = props.workspaceId
+  let target = pickedDrafts[job.id]?.id === assetId ? pickedDrafts[job.id] : props.assets.find(asset => asset.id === assetId)
+  // 重复候选只含摘要。追加之前补读当前正式版本，拒绝迟到的跨任务结果。
+  if (!target) {
+    busy.value = true
+    try {
+      target = await props.api.getAsset(workspace, assetId)
+    } catch (cause) {
+      if (live && props.workspaceId === workspace) error.value = messageOf(cause)
+      return
+    } finally {
+      if (live) busy.value = false
+    }
+  }
+  if (!live || workspace !== props.workspaceId || selectedDraft(job) !== assetId || !canWrite.value || !canCreateAsset.value) return
+  if (target.workspaceId !== workspace || target.id !== assetId || target.status !== 'DRAFT') {
+    error.value = '该草稿已不可用，请重新选择'
+    return
+  }
   return confirmAction(job, {
     action: 'APPEND_VERSION', assetId,
-    previousVersionId: props.assets.find(asset => asset.id === assetId)?.currentVersionId ?? undefined,
+    previousVersionId: target.currentVersionId ?? undefined,
     content: {
       title: titleDrafts[job.id]?.trim() || job.originalName, typeCode: versionTypes[job.id]!.trim(), tags: [], fileIds: [job.fileId],
       sourceLicense: { sourceType: '', sourceName: '', author: '', acquisitionMethod: '', acquiredAt: null, reference: '', evidence: '', purposes: [], audiences: [], channels: [], regions: [], validFrom: null, validUntil: null },
@@ -935,6 +1006,7 @@ onMounted(() => { void reloadState() })
     <RequestFeedback :error="error" :notice="notice" :pending="busy || loading" reload-label="重新读取当前状态" @reload="reloadState()" />
 
     <section v-if="canWrite" class="upload-start" aria-label="添加文件">
+      <p class="muted">{{ scanDescription }}</p>
       <UploadIntake :disabled="busy || hasQueuedFiles" :files="selectedFiles" :policy="uploadPolicy" @change="selectedFiles = $event" />
       <p v-if="!uploadPolicy" class="notice">上传限制尚未加载。<button class="secondary" type="button" :disabled="busy || loading" @click="loadUploadPolicy()">重新读取上传限制</button></p>
       <div v-if="selectedFiles.length || transferBusy || hasQueuedFiles" class="start-actions">
@@ -959,7 +1031,7 @@ onMounted(() => { void reloadState() })
     <div v-else class="panel table-panel job-panel" tabindex="0" role="region" aria-label="上传队列">
       <div class="queue-heading">
         <h2>上传队列</h2><small v-if="jobs.length" class="muted">当前 {{ jobs.length }} 项</small>
-        <button class="quiet" type="button" :disabled="loading" @click="loadJobs"><UiIcon name="refresh" />刷新队列</button>
+        <button class="quiet" type="button" :disabled="loading" @click="loadJobs()"><UiIcon name="refresh" />刷新队列</button>
       </div>
       <details class="queue-filters">
         <summary><UiIcon name="filter" />筛选任务{{ statusFilter || batchFilter || uploaderFilter || extensionFilter || failureCodeFilter || createdFromFilter || createdToFilter ? '（已设置条件）' : '' }}</summary>
@@ -970,22 +1042,23 @@ onMounted(() => { void reloadState() })
           <select v-model="batchFilter" aria-label="按批次筛选上传任务" @change="applyFilters">
             <option value="">全部批次</option>
             <option v-for="batch in batches" :key="batch.id" :value="batch.id">
-              批次 {{ batch.id.slice(0, 8) }}
+              批次 {{ batch.id.slice(0, 8) }} · {{ workspaceTime(batch.createdAt, timezone) }} · {{ timezone ?? 'UTC' }}
             </option>
           </select>
           <input v-model="uploaderFilter" placeholder="上传人用户 ID" aria-label="按上传人筛选任务" />
           <input v-model="extensionFilter" placeholder="扩展名 如 pdf" aria-label="按文件类型筛选上传任务" />
           <input v-model="failureCodeFilter" placeholder="失败代码 如 EMPTY_FILE" aria-label="按失败原因筛选上传任务" />
           <label>
-            开始时间
+            开始时间（{{ timezone ?? 'UTC' }}）
             <input v-model="createdFromFilter" type="datetime-local" aria-label="按创建时间开始筛选" />
           </label>
           <label>
-            结束时间
+            结束时间（含此刻，{{ timezone ?? 'UTC' }}）
             <input v-model="createdToFilter" type="datetime-local" aria-label="按创建时间结束筛选" />
           </label>
           <button class="secondary" type="button" :disabled="loading" @click="applyFilters">应用筛选</button>
-          <button class="secondary" type="button" :disabled="loading" @click="loadBatches">刷新批次</button>
+          <button class="secondary" type="button" :disabled="loading || loadingBatches" @click="loadBatches()">刷新批次</button>
+          <button v-if="nextBatchPage" class="secondary" type="button" :disabled="loadingBatches" @click="loadBatches(nextBatchPage)">加载更早批次</button>
         </div>
       </details>
       <div v-if="batchDetail" class="inline-form">
@@ -1018,7 +1091,7 @@ onMounted(() => { void reloadState() })
             <td class="job-state">
               <span class="status-tag" :class="statusClass(job)">{{ statusLabels[job.status] }}</span>
               <small v-if="job.fileSecurityStatus" :class="{ risk: ['INFECTED', 'SCAN_FAILED'].includes(job.fileSecurityStatus) }">
-                {{ securityLabels[job.fileSecurityStatus] }} · {{ job.fileSecurityStatus }}
+                {{ job.fileSecurityStatus === 'CLEAN' ? cleanLabel : securityLabels[job.fileSecurityStatus] }} · {{ job.fileSecurityStatus }}
               </small>
               <small v-if="job.failureReason" class="risk">{{ job.failureReason }}</small>
               <small v-else-if="job.duplicateAssets.length">
@@ -1034,15 +1107,19 @@ onMounted(() => { void reloadState() })
                   <input v-model="titleDrafts[job.id]" placeholder="资产标题" aria-label="新建资产标题" />
                   <button class="primary" type="button" :disabled="busy" @click="confirmCreate(job)">新建资产</button>
                 </div>
-                <details v-if="draftAssets.length" class="existing-asset" :open="!canCreateAsset">
+                <details v-if="canWrite && (props.permissions.includes('ASSET_READ') || linkOptions(job).length)" class="existing-asset" :open="!canCreateAsset">
                   <summary>{{ canCreateAsset ? '关联资产或追加版本' : '关联已有资产' }}</summary>
                   <div class="action-group">
-                    <select v-model="linkAssetDrafts[job.id]" aria-label="选择要关联的草稿资产">
+                    <select v-model="linkAssetDrafts[job.id]" :disabled="busy" aria-label="选择要关联的草稿资产">
                       <option value="" disabled>选择草稿资产</option>
-                      <option v-for="asset in draftAssets" :key="asset.id" :value="asset.id">{{ asset.title }}</option>
+                      <option v-for="asset in linkOptions(job)" :key="asset.id" :value="asset.id">{{ asset.title }} · {{ asset.id.slice(0, 8) }}</option>
                     </select>
+                    <button v-if="props.permissions.includes('ASSET_READ')" class="quiet" type="button" :disabled="busy"
+                      @click="searchingJob = searchingJob === job.id ? '' : job.id">{{ searchingJob === job.id ? '收起搜索' : '搜索全部草稿' }}</button>
                     <button class="secondary" type="button" :disabled="busy || !linkAssetDrafts[job.id]" @click="confirmLink(job)">关联资产</button>
                   </div>
+                  <RevisionAssetPicker v-if="searchingJob === job.id && props.permissions.includes('ASSET_READ')" drafts-only
+                    :api="api" :workspace-id="workspaceId" :disabled="busy" :model-value="linkAssetDrafts[job.id] ?? ''" @picked="pickDraft(job, $event)" />
                   <div v-if="canCreateAsset" class="action-group">
                     <input v-model="versionTypes[job.id]" placeholder="资料类型编码" aria-label="追加版本资料类型" />
                     <button class="secondary" type="button" :disabled="busy || !linkAssetDrafts[job.id] || !versionTypes[job.id]?.trim()" @click="confirmAppend(job)">追加新版本</button>
@@ -1097,8 +1174,10 @@ onMounted(() => { void reloadState() })
           </tr>
         </tbody>
       </table>
-      <div v-if="hasMore" class="file-more">
-        <span class="muted">仅显示最近 50 条，可使用状态筛选缩小范围。</span>
+      <div v-if="jobPage || hasMore" class="file-more">
+        <button class="secondary" type="button" :disabled="loading || busy || !jobPage" @click="loadJobs(jobPage - 1)">上一页任务</button>
+        <span>第 {{ jobPage + 1 }} 页</span>
+        <button class="secondary" type="button" :disabled="loading || busy || !hasMore" @click="loadJobs(jobPage + 1)">下一页任务</button>
       </div>
     </div>
 
@@ -1112,10 +1191,11 @@ onMounted(() => { void reloadState() })
             <select v-model="csvBatchId" aria-label="选择目标上传批次" :disabled="importBusy">
               <option value="" disabled>选择上传批次</option>
               <option v-for="batch in batches" :key="batch.id" :value="batch.id">
-                批次 {{ batch.id.slice(0, 8) }} · {{ new Date(batch.createdAt).toLocaleString() }}
+                批次 {{ batch.id.slice(0, 8) }} · {{ workspaceTime(batch.createdAt, timezone) }} · {{ timezone ?? 'UTC' }}
               </option>
             </select>
           </label>
+          <button v-if="nextBatchPage" type="button" class="secondary" :disabled="importBusy || loadingBatches" @click="loadBatches(nextBatchPage)">加载更早批次</button>
           <button class="primary" type="button" :disabled="importBusy || !csvFile || !csvBatchId || downloadingErrors" @click="previewImport">
             {{ importPhase === 'preview' ? '解析中…' : '解析 CSV 预览' }}
           </button>
@@ -1148,7 +1228,7 @@ onMounted(() => { void reloadState() })
           <tbody>
             <tr v-for="job in importHistory.items" :key="job.id">
               <td>{{ job.originalName }} · {{ job.id.slice(0, 8) }}</td>
-              <td>{{ new Date(job.createdAt).toLocaleString() }}</td>
+              <td>{{ workspaceTime(job.createdAt, timezone) }} · {{ timezone ?? 'UTC' }}</td>
               <td>{{ job.status === 'PREVIEW' ? '待确认' : '已确认' }}</td>
               <td><button class="secondary" type="button" :disabled="importBusy || downloadingErrors" @click="downloadErrors(job)">下载该任务错误 CSV</button></td>
             </tr>

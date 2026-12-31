@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { PlatformApi } from '../api/platform'
 import type { Asset, ImportJobDetail, ImportRow, UploadJob, WorkspacePermission } from '../types/api'
 import UploadsPanel from './UploadsPanel.vue'
+import { scanConfigKey } from '../composables/useScanner'
+import { ref } from 'vue'
 
 const page = <T>(items: T[]) => ({ items, page: 0, size: 50, hasMore: false })
 
@@ -72,6 +74,156 @@ function mountPanel(client: PlatformApi, permissions: WorkspacePermission[], ass
     },
   })
 }
+
+describe('上传队列分页及历史草稿', () => {
+  it('批次与创建时间筛选按空间时区跨日，夏令时歧义与反向区间不发送请求', async () => {
+    const client = api({ listUploadBatches: vi.fn(async () => page([{ id: 'batch-1', createdAt: '2026-12-30T16:30:00Z' }])) })
+    const wrapper = mountPanel(client, ['FILE_WRITE'])
+    await wrapper.setProps({ timezone: 'Asia/Shanghai' })
+    await flushPromises()
+    expect(wrapper.text()).toContain('2026-12-31 00:30:00 · Asia/Shanghai')
+    const from = wrapper.get('[aria-label="按创建时间开始筛选"]')
+    const to = wrapper.get('[aria-label="按创建时间结束筛选"]')
+    const apply = wrapper.findAll('button').find(button => button.text() === '应用筛选')!
+    await from.setValue('2026-12-31T00:30')
+    await to.setValue('2026-12-31T00:30')
+    await apply.trigger('click')
+    await flushPromises()
+    expect(client.listUploadJobs).toHaveBeenLastCalledWith('workspace-1', expect.objectContaining({
+      createdFrom: '2026-12-30T16:30:00.000Z', createdTo: '2026-12-30T16:30:00.000Z',
+    }))
+    await to.setValue('2026-12-31T00:29')
+    await apply.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('结束时间不能早于开始时间')
+    await wrapper.setProps({ timezone: 'America/New_York' })
+    await from.setValue('2026-11-01T01:30')
+    await apply.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('夏令时歧义')
+    expect(client.listUploadJobs).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  /** 相同文件候选来自单独的服务端查询，可能完全不在最近资产中。 */
+  const old = { ...draftAsset, id: 'old', title: '旧草稿', currentVersionId: 'previous' }
+  const duplicate = { ...readyJob, fileSecurityStatus: 'CLEAN' as const, duplicateAssets: [
+    { assetId: old.id, title: old.title, status: old.status },
+    { assetId: 'withdrawn', title: '撤回内容', status: 'WITHDRAWN' as const },
+  ] }
+  const permissions: WorkspacePermission[] = ['ASSET_READ','ASSET_WRITE','FILE_WRITE']
+
+  it('明确区分开发签名、关闭调度以及真实扫描', async () => {
+    const config = ref({ scanner: 'signature', processingEnabled: false })
+    const wrapper = mount(UploadsPanel, { props: { workspaceId: 'workspace-1', permissions, assets: [],
+      api: api({ listUploadJobs: vi.fn(async () => page([duplicate])) }) }, global: { provide: { [scanConfigKey as symbol]: config } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('仅完成开发测试检查')
+    expect(wrapper.text()).toContain('后台扫描调度已关闭')
+    expect(wrapper.text()).not.toContain('ClamAV 扫描通过')
+    config.value = { scanner: 'clamav', processingEnabled: true }
+    await flushPromises()
+    expect(wrapper.text()).toContain('ClamAV 扫描通过')
+    expect(wrapper.text()).not.toContain('开发测试检查')
+    wrapper.unmount()
+  })
+
+  it('首批没有草稿也可选中旧重复候选，撤回项不可选且追加核对正式版', async () => {
+    const confirmUploadJob = vi.fn().mockResolvedValue({ ...duplicate, status: 'IMPORTED', resultAssetId: old.id })
+    const client = api({ listUploadJobs: vi.fn(async () => page([duplicate])), confirmUploadJob, getAsset: vi.fn(async () => old) })
+    const wrapper = mountPanel(client, permissions, Array.from({ length: 50 }, (_, i) => ({ ...draftAsset, id: String(i), status: 'PUBLISHED' })))
+    await flushPromises()
+    const select = wrapper.get('select[aria-label="选择要关联的草稿资产"]')
+    expect(select.text()).toContain(old.title)
+    expect(select.text()).not.toContain('撤回内容')
+    await select.setValue(old.id)
+    await wrapper.get('input[aria-label="追加版本资料类型"]').setValue('guide')
+    await wrapper.findAll('button').find(button => button.text() === '追加新版本')!.trigger('click')
+    await flushPromises()
+    expect(client.getAsset).toHaveBeenCalledExactlyOnceWith('workspace-1', old.id)
+    expect(confirmUploadJob).toHaveBeenCalledExactlyOnceWith('workspace-1',readyJob.id,
+      expect.objectContaining({ action: 'APPEND_VERSION', assetId: old.id, previousVersionId: 'previous' }))
+    wrapper.unmount()
+  })
+
+  it('120 份资产的首屏无草稿，同名候选按标识仅关联第 101 份一次', async () => {
+    const assets = Array.from({ length: 120 }, (_, i): Asset => ({
+      ...draftAsset, id: 'asset-' + (i + 1), status: i < 50 ? 'PUBLISHED' : 'DRAFT',
+    }))
+    const job = { ...readyJob, duplicateAssets: assets.slice(99, 101).map(({ id, title, status }) => ({ assetId: id, title, status })) }
+    const confirmUploadJob = vi.fn().mockResolvedValue({ ...job, status: 'IMPORTED', resultAssetId: 'asset-101' })
+    const wrapper = mountPanel(api({ listUploadJobs: vi.fn(async () => page([job])), confirmUploadJob }), permissions, assets.slice(0, 50))
+    await flushPromises()
+    await wrapper.get('select[aria-label="选择要关联的草稿资产"]').setValue('asset-101')
+    await wrapper.findAll('button').find(button => button.text() === '关联资产')!.trigger('click')
+    await flushPromises()
+    expect(confirmUploadJob).toHaveBeenCalledExactlyOnceWith('workspace-1', job.id, { action: 'LINK_EXISTING', assetId: 'asset-101' })
+    expect(wrapper.emitted('changed')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('追加前补读版本期间撤权再恢复，不能沿用之前的确认', async () => {
+    let finish!: (value: Asset) => void
+    const getAsset = vi.fn(() => new Promise<Asset>(resolve => { finish = resolve }))
+    const client = api({ listUploadJobs: vi.fn(async () => page([duplicate])), getAsset })
+    const wrapper = mountPanel(client, permissions, [])
+    await flushPromises()
+    await wrapper.get('select[aria-label="选择要关联的草稿资产"]').setValue(old.id)
+    await wrapper.get('input[aria-label="追加版本资料类型"]').setValue('guide')
+    await wrapper.findAll('button').find(button => button.text() === '追加新版本')!.trigger('click')
+    expect(getAsset).toHaveBeenCalledOnce()
+    await wrapper.setProps({ permissions: ['ASSET_READ'] })
+    await wrapper.setProps({ permissions })
+    finish(old)
+    await flushPromises()
+    expect(client.confirmUploadJob).not.toHaveBeenCalled()
+    expect(wrapper.emitted('changed')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('按需翻页搜索旧稿并关联，写入被拒绝时保留草稿且不自动重试', async () => {
+    const listAssets = vi.fn().mockResolvedValueOnce({ ...page([draftAsset]), hasMore: true }).mockResolvedValue(page([old]))
+    const confirmUploadJob = vi.fn().mockRejectedValue(new Error('草稿已不可写'))
+    const wrapper = mountPanel(api({ listUploadJobs: vi.fn(async () => page([readyJob])), listAssets, confirmUploadJob }), permissions, [])
+    await flushPromises()
+    expect(listAssets).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(button => button.text() === '搜索全部草稿')!.trigger('click')
+    await flushPromises()
+    await wrapper.get('.asset-picker button[aria-label="下一页"]').trigger('click')
+    await flushPromises()
+    expect(listAssets).toHaveBeenLastCalledWith('workspace-1', 1, 6, { title: '' })
+    await wrapper.get('.asset-picker .target').trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '关联资产')!.trigger('click')
+    await flushPromises()
+    expect(confirmUploadJob).toHaveBeenCalledExactlyOnceWith('workspace-1', readyJob.id, { action: 'LINK_EXISTING', assetId: 'old' })
+    expect(wrapper.text()).toContain('草稿已不可写')
+    expect(wrapper.emitted('changed')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('任务翻页后筛选回到首页，加载更早批次保留原 CSV 目标', async () => {
+    const listUploadJobs = vi.fn().mockResolvedValueOnce({ ...page([readyJob]), hasMore: true })
+      .mockResolvedValue(page([{ ...readyJob, id: 'page2', originalName: '较早.txt' }]))
+    const first = { id: 'batch-1', createdAt: '2026-01-01T00:00:00Z', createdBy: 'user' }
+    const listUploadBatches = vi.fn().mockResolvedValueOnce({ ...page([first]), hasMore: true })
+      .mockResolvedValue(page([{ ...first, id: 'older' }]))
+    const wrapper = mountPanel(api({ listUploadJobs, listUploadBatches }), permissions)
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '下一页任务')!.trigger('click')
+    await flushPromises()
+    expect(listUploadJobs).toHaveBeenLastCalledWith('workspace-1',expect.objectContaining({ page: 1, size: 50 }))
+    expect(wrapper.text()).toContain('较早.txt')
+    await wrapper.get('select[aria-label="按状态筛选上传任务"]').setValue('READY_FOR_CONFIRM')
+    await flushPromises()
+    expect(listUploadJobs).toHaveBeenLastCalledWith('workspace-1',expect.objectContaining({ page: 0, status: 'READY_FOR_CONFIRM' }))
+    await wrapper.findAll('button').find(button => button.text() === '加载更早批次')!.trigger('click')
+    await flushPromises()
+    expect(listUploadBatches).toHaveBeenLastCalledWith('workspace-1', 1, 50)
+    expect(wrapper.get('select[aria-label="按批次筛选上传任务"]').text()).toContain('older')
+    expect((wrapper.get('select[aria-label="选择目标上传批次"]').element as HTMLSelectElement).value).toBe('batch-1')
+    wrapper.unmount()
+  })
+})
 
 describe('快速上传', () => {
   /** 真实选择入口与队列共用文件对象，校验一次提交只处理本批文件。 */
@@ -405,6 +557,8 @@ describe('UploadsPanel', () => {
 
     expect(cancelUploadBatch).toHaveBeenCalledWith('workspace-1', 'batch-1')
     expect(wrapper.text()).toContain('已取消 2 个任务')
+    expect(wrapper.text()).toContain('保留 0 个已登记任务')
+    expect(wrapper.text()).not.toContain('已入库')
   })
 
   it('retries a failed job with a replacement file and shows retry linkage', async () => {

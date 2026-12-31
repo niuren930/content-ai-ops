@@ -24,7 +24,7 @@ public interface OperationsMapper extends OperationsRepository {
     @Override
     @Select(
             """
-        SELECT u.*,a.* FROM (
+        SELECT u.*,a.*, (SELECT max(scanned_at) FROM file_object WHERE workspace_id=#{workspaceId}) AS last_scan_at FROM (
           SELECT count(*) FILTER (WHERE status IN ('QUEUED','RETRYING','UPLOADING','UPLOADED','CHECKING')) AS uploading,
             count(*) FILTER (WHERE status='FAILED') AS upload_failed,
             count(*) FILTER (WHERE status='QUARANTINED') AS quarantined,

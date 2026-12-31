@@ -290,6 +290,13 @@ public class FileIntakeService {
     /** 回读对象校验服务端摘要，避免损坏对象被复用。 */
     public void verifyStored(ContentFile file) throws IOException {
         try (InputStream input = storage.open(file.objectKey())) {
+            verifyBytes(file, input);
+        }
+    }
+
+    /** 清理副本与正式对象使用相同的长度和摘要判定，流由调用方关闭。 */
+    static void verifyBytes(ContentFile file, InputStream input) throws IOException {
+        try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[BUFFER_SIZE];
             int read;

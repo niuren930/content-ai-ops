@@ -5,7 +5,7 @@ export const features = [
   { key: 'PLANNING', name: '计划与缺口', hint: '安排内容需求，查看覆盖情况和待补内容。', icon: 'planning' },
   { key: 'WORK_ORDERS', name: '制作与审核', hint: '从缺口派单、交稿并逐项审核。', icon: 'work-orders' },
   { key: 'DISTRIBUTION', name: '发布与领取', hint: '按计划发布清单，管理渠道回执与领取。', icon: 'distribution' },
-  { key: 'FEEDBACK', name: '使用反馈', hint: '收集反馈，跟进处理并查看反馈统计。', icon: 'feedback' },
+  { key: 'FEEDBACK', name: '反馈与统计', hint: '收集反馈，跟进处理并查看反馈统计。', icon: 'feedback' },
   { key: 'EXPORT', name: '数据导出', hint: '在报表中导出成员有权查看的数据。', icon: 'uploads' },
 ] as const
 

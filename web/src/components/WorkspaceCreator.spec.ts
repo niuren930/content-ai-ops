@@ -35,13 +35,13 @@ describe('空间初始化', () => {
     await wrapper.get('.primary').trigger('click')
     expect(wrapper.emitted('create')).toEqual([['教学', {
       mode: 'TEAM', templateCode: 'COURSE', templateRoles: ['PRODUCER'],
-      enabledFeatures: ['PLANNING', 'WORK_ORDERS'], joinAsProducer: true, includeSamples: true,
+      enabledFeatures: ['PLANNING', 'WORK_ORDERS'], timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, joinAsProducer: true, includeSamples: true,
     }]])
     await creatorRole.setValue(false)
     expect((sample.element as HTMLInputElement).checked).toBe(false)
     await wrapper.get('.scenes button').trigger('click')
     await wrapper.get('.primary').trigger('click')
-    expect(wrapper.emitted('create')?.[1]).toEqual(['教学', { mode: 'TEAM', joinAsProducer: false }])
+    expect(wrapper.emitted('create')?.[1]).toEqual(['教学', { mode: 'TEAM', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, joinAsProducer: false }])
   })
 
   it('自定义从基础内容库开始，开启分发自动补齐计划依赖', async () => {
@@ -54,7 +54,7 @@ describe('空间初始化', () => {
     expect(planning.attributes('disabled')).toBeDefined()
     expect((planning.element as HTMLInputElement).checked).toBe(true)
     await wrapper.get('.primary').trigger('click')
-    expect(wrapper.emitted('create')?.[0]).toEqual(['门店', { mode: 'SIMPLE', joinAsProducer: false, enabledFeatures: ['PLANNING', 'DISTRIBUTION'] }])
+    expect(wrapper.emitted('create')?.[0]).toEqual(['门店', { mode: 'SIMPLE', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, joinAsProducer: false, enabledFeatures: ['PLANNING', 'DISTRIBUTION'] }])
   })
 
   it('本机组合按用户隔离，副本不带成员身份、示例授权或名称，可删除', async () => {

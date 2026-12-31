@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workspaceTime } from '../api/time'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { saveBlob } from '../api/download'
 import { errorMessageOf } from '../api/feedback'
@@ -208,7 +209,7 @@ async function use(action: 'view' | 'confirm' | 'download', fileId?: string) {
             <div><h2>{{ row.title }}</h2><p class="muted">{{ row.channel }} · {{ row.audience }}</p></div>
             <span class="status-tag info">{{ row.items.length }} 项</span>
           </header>
-          <p class="muted">{{ distributionTime(row.openFrom, row.timezone) }} 至 {{ distributionTime(row.openUntil, row.timezone) }} · {{ row.timezone }}</p>
+          <p class="muted">{{ workspaceTime(row.openFrom, row.timezone) }} 至 {{ workspaceTime(row.openUntil, row.timezone) }}（不含结束时刻） · {{ row.timezone }}</p>
           <div v-for="item in row.items" :key="item.id" class="catalog-item">
             <div><strong>{{ item.title }}</strong><p class="muted">{{ item.typeCode }} · 版本 {{ item.assetVersionId.slice(0, 8) }}</p></div>
             <button v-if="mine.has(item.id)" class="secondary" :disabled="busy" @click="select(mine.get(item.id)!.id)">已领取 · 查看</button>

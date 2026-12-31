@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { localInWorkspace, utcFromWorkspace } from './time'
+import { localInWorkspace, utcFromWorkspace, workspaceTime } from './time'
 
 describe('workspace time', () => {
+  it('同一时刻按空间跨日，两个夏令时切换点均按实际偏移显示', () => {
+    expect(workspaceTime('2026-12-30T16:30:00Z', 'Asia/Shanghai', true)).toBe('2026-12-31')
+    expect(workspaceTime('2026-12-30T16:30:00Z', 'UTC', true)).toBe('2026-12-30')
+    expect(workspaceTime('2026-03-08T06:59:59Z', 'America/New_York')).toBe('2026-03-08 01:59:59')
+    expect(workspaceTime('2026-03-08T07:00:00Z', 'America/New_York')).toBe('2026-03-08 03:00:00')
+    expect(workspaceTime('2026-11-01T06:00:00Z', 'America/New_York')).toBe('2026-11-01 01:00:00')
+    expect(workspaceTime(null, 'UTC')).toBe('未知')
+  })
+
   it('uses the workspace timezone independently of the browser timezone', () => {
     expect(utcFromWorkspace('2026-01-01T08:30', 'Asia/Shanghai')).toBe('2026-01-01T00:30:00.000Z')
     expect(localInWorkspace('2026-01-01T00:30:00Z', 'Asia/Shanghai')).toBe('2026-01-01T08:30:00')

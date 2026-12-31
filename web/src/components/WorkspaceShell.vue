@@ -20,7 +20,8 @@ import DistributionPanel from './DistributionPanel.vue'
 import FeedbackPanel from './FeedbackPanel.vue'
 import QuickUpload from './QuickUpload.vue'
 import UploadsPanel from './UploadsPanel.vue'
-import FileLifecyclePanel from './FileLifecyclePanel.vue'
+/** 文件保留策略与清理操作仅在内容库授权后使用。 */
+const FileLifecyclePanel = defineAsyncComponent(() => import('./FileLifecyclePanel.vue'))
 
 const props = defineProps<{
   api?: PlatformApi
@@ -38,6 +39,8 @@ const props = defineProps<{
   detailAsset?: Asset | null
   /** 详情加载失败时仅在对应页面内提示。 */
   detailError?: string
+  /** 当前详情的附件加载失败原因。 */
+  assetFilesError?: string
   assetFiles: AssetFile[]
   assetFilesHasMore: boolean
   members: Member[]
@@ -176,7 +179,13 @@ function showOwnRoles() {
 
 const workOrderPrefill = ref<WorkOrderPrefill | null>(null)
 
+/** 较长的工作空间选择器允许按名称查找，保留当前空间防止选中漂移。 */
+const spaceQuery = ref('')
+const spaceOptions = computed(() => props.workspaces.filter(space => space.id === props.selectedWorkspaceId
+  || space.name.toLocaleLowerCase().includes(spaceQuery.value.trim().toLocaleLowerCase())))
+
 watch(() => props.selectedWorkspaceId, () => {
+  spaceQuery.value = ''
   workOrderPrefill.value = null
 })
 
@@ -199,11 +208,12 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
     <a class="skip-link" href="#workspace-content" @click.prevent="content?.focus()">跳到主要内容</a>
     <aside class="sidebar">
       <div class="brand"><BrandMark />Content AI Ops</div>
+      <input v-if="props.workspaces.length > 20" v-model="spaceQuery" type="search" aria-label="按名称查找工作空间" placeholder="查找工作空间" />
       <label v-if="props.workspaces.length || props.selectedWorkspaceId" class="workspace-picker">
         <span>当前工作空间</span>
         <select :value="props.selectedWorkspaceId" @change="onWorkspaceChange">
           <option value="" disabled>请选择工作空间</option>
-          <option v-for="item in props.workspaces" :key="item.id" :value="item.id">{{ item.name }}</option>
+          <option v-for="item in spaceOptions" :key="item.id" :value="item.id">{{ item.name }}</option>
         </select>
       </label>
       <nav aria-label="工作空间功能" :class="{ expanded, compact }">
@@ -292,6 +302,7 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
         :workspace-id="props.selectedWorkspaceId"
         :selected-asset-id="props.selectedAssetId"
         :initial-query="initialQuery"
+        :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
         :member="props.currentMembership ?? undefined"
         :members="props.members"
         :detail-asset="props.detailAsset"
@@ -300,6 +311,7 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
         :simple="props.selectedWorkspace?.mode === 'SIMPLE'"
         @retry-detail="emit('retryDetail')"
         :asset-files="props.assetFiles"
+        :asset-files-error="props.assetFilesError"
         :asset-files-has-more="props.assetFilesHasMore"
         :busy="props.busy"
         :file-busy="props.fileBusy"
@@ -326,6 +338,7 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
             :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
             :asset="asset"
             :files="props.assetFiles"
+            :files-error="props.assetFilesError"
             :user-id="props.user?.id ?? ''"
             :permissions="props.permissions"
             :operator="props.currentMembership?.workspaceAssetWrite ?? props.currentMembership?.roles.includes('OPERATOR') ?? false"
@@ -337,6 +350,7 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
       <UploadsPanel
         v-else-if="props.page === 'uploads' && can('FILE_WRITE') && props.api"
         :key="`uploads/${props.selectedWorkspaceId}`"
+        :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
         :api="props.api"
         :workspace-id="props.selectedWorkspaceId"
         :assets="props.assets"
@@ -416,7 +430,7 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
       </div>
       <details v-if="!props.selectedAssetId && !props.workspaceLoading && !props.workspaceLoadFailed && props.page === 'assets' && can('ASSET_READ') && props.api && can('FILE_READ')" class="archive-details">
         <summary>文件归档与保留</summary>
-        <FileLifecyclePanel :key="`files/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions" @changed="emit('refreshWorkspace')" />
+        <FileLifecyclePanel :timezone="props.selectedWorkspace?.timezone ?? 'UTC'" :key="`files/${props.selectedWorkspaceId}`" :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions" @changed="emit('refreshWorkspace')" />
       </details>
     </main>
   </div>

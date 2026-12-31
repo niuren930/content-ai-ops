@@ -20,7 +20,12 @@ public interface ContentFileRepository {
     ContentFile createOrGet(ContentFile file);
 
     /** 使用乐观锁更新文件安全状态与更新时间。 */
-    ContentFile updateSecurityStatus(ContentFile file);
+    default ContentFile updateSecurityStatus(ContentFile file) {
+        return updateSecurityStatus(file, null);
+    }
+
+    /** 同事务保留每次引擎尝试。失败只记历史，不更新最近明确结论的来源和时间。 */
+    ContentFile updateSecurityStatus(ContentFile file, String engine);
 
     /** 统计工作空间内全部文件对象记录的字节总数，用于上传配额判断。 */
     long sumStoredBytes(UUID workspaceId);

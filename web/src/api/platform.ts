@@ -177,6 +177,11 @@ export class PlatformApi {
   /** 注入底层 HTTP 客户端。 */
   constructor(private readonly client: ApiClient) {}
 
+  /** 仅用于展示检查能力，禁止从健康状态推断单个文件可用。 */
+  scanConfig() {
+    return this.client.request<import('../composables/useScanner').ScanConfig>('/health', { cache: 'no-store' })
+  }
+
   /** 仅请求当前空间的审计级指标，按标识精确筛选任务。 */
   workspaceMetrics(workspaceId: string, correlation: string) {
     const query = correlation ? `?correlation=${encodeURIComponent(correlation)}` : ''
@@ -261,7 +266,7 @@ export class PlatformApi {
   createWorkspace(name: string, timezone: string, options?: WorkspaceOptions) {
     return this.client.request<Workspace>('/workspaces', {
       method: 'POST',
-      body: JSON.stringify({ name, timezone, ...options }),
+      body: JSON.stringify({ name, ...options, timezone }),
     })
   }
 
@@ -627,10 +632,10 @@ export class PlatformApi {
     )
   }
 
-  listWorkOrders(workspaceId: string, status: WorkOrderStatus | '' = '', page = 0, size = 50) {
+  listWorkOrders(workspaceId: string, status: WorkOrderStatus | '' = '', page = 0, size = 50, overview = false) {
     const filter = status ? `&status=${status}` : ''
     return this.client.request<PageResult<WorkOrder>>(
-      `/workspaces/${workspaceId}/work-orders?page=${page}&size=${size}${filter}`,
+      `/workspaces/${workspaceId}/work-orders?page=${page}&size=${size}${filter}${overview ? '&overview=true' : ''}`,
     )
   }
 
@@ -973,7 +978,7 @@ export class PlatformApi {
     return this.client.request<UploadBatchDetail>(`/workspaces/${workspaceId}/upload-batches/${batchId}`)
   }
 
-  /** 取消上传批次内未入库任务，保留已入库任务与资产。 */
+  /** 取消上传批次内未登记任务，保留已登记任务与资产。 */
   cancelUploadBatch(workspaceId: string, batchId: string) {
     return this.client.request<UploadBatchCancelResult>(`/workspaces/${workspaceId}/upload-batches/${batchId}/cancel`, {
       method: 'POST',

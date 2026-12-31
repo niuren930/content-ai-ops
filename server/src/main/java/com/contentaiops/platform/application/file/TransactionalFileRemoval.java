@@ -15,9 +15,12 @@ import org.springframework.transaction.support.*;
 public class TransactionalFileRemoval {
     private static final Logger LOG = LoggerFactory.getLogger(TransactionalFileRemoval.class);
     private final FileStorage storage;
+    /** 与原件同卷的持久化恢复目录，不能放入容器临时层。 */
+    private final PurgeJournal journal;
     /** 注入存储端口，不依赖本地存储适配器。 */
-    public TransactionalFileRemoval(FileStorage storage) {
+    public TransactionalFileRemoval(FileStorage storage, PurgeJournal journal) {
         this.storage = storage;
+        this.journal = journal;
     }
     /** 删除前备份完整字节，事务失败时恢复，成功提交后移除临时副本。 */
     public void remove(ContentFile file) {
@@ -26,14 +29,8 @@ public class TransactionalFileRemoval {
             throw new IllegalStateException("物理清理必须在业务事务内执行");
         Path backup;
         try {
-            backup = Files.createTempFile("content-ai-ops-purge-" + file.id() + "-", ".tmp");
-        } catch (IOException error) {
-            throw new ApplicationExceptions.StorageFailure("无法准备文件清理回滚副本", error);
-        }
-        try (var input = storage.open(file.objectKey())) {
-            Files.copy(input, backup, StandardCopyOption.REPLACE_EXISTING);
+            backup = journal.stage(file, storage);
         } catch (IOException | RuntimeException error) {
-            cleanup(backup);
             throw new ApplicationExceptions.StorageFailure("无法读取文件清理回滚副本，原状态保留", error);
         }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -47,6 +44,9 @@ public class TransactionalFileRemoval {
                 if (status == STATUS_ROLLED_BACK) {
                     try {
                         storage.put(file.objectKey(), backup);
+                        try (var restored = storage.open(file.objectKey())) {
+                            FileIntakeService.verifyBytes(file, restored);
+                        }
                     } catch (IOException | RuntimeException error) {
                         // 双重存储故障保留副本，禁止清理唯一剩余字节，交由运维恢复。
                         LOG.error(

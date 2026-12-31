@@ -13,15 +13,25 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1")
 public class HealthController {
     private final String version;
+    /** 仅公开引擎类型，禁止泄露部署地址。 */
+    private final String scanner;
+    /** 区分调度关闭与等待处理。 */
+    private final boolean processingEnabled;
 
     /** 注入应用版本号，供健康检查响应展示。 */
-    public HealthController(@Value("${info.app.version:0.1.0-SNAPSHOT}") String version) {
+    public HealthController(
+            @Value("${info.app.version:0.1.0-SNAPSHOT}") String version,
+            @Value("${content-ai-ops.security.scanner:signature}") String scanner,
+            @Value("${content-ai-ops.processing.scheduling-enabled:true}") boolean processingEnabled) {
         this.version = version;
+        this.scanner = scanner;
+        this.processingEnabled = processingEnabled;
     }
 
     /** 返回服务运行状态、版本和当前时间。 */
     @GetMapping("/health")
     public ApiResponse<HealthResponse> health() {
-        return ApiResponse.success(new HealthResponse("content-ai-ops-api", "UP", version, OffsetDateTime.now()));
+        return ApiResponse.success(new HealthResponse(
+                "content-ai-ops-api", "UP", version, OffsetDateTime.now(), scanner, processingEnabled));
     }
 }

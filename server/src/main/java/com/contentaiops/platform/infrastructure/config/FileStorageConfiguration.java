@@ -1,22 +1,39 @@
 package com.contentaiops.platform.infrastructure.config;
 
 import com.contentaiops.platform.application.file.FileUploadPolicy;
+import com.contentaiops.platform.application.file.PurgeJournal;
 import com.contentaiops.platform.application.file.UploadPolicy;
 import com.contentaiops.platform.application.importing.ImportPolicy;
+import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
 import com.contentaiops.platform.application.port.out.file.FileStorage;
 import com.contentaiops.platform.infrastructure.storage.LocalFileStorage;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.unit.DataSize;
 
 /** 注册本地文件存储适配器和上传策略；后续可替换为对象存储实现而不改应用层。 */
 @Configuration
 public class FileStorageConfiguration {
+    /** 清理意图和完整副本一同落到持久卷，文件名只使用后端标识。 */
+    @Bean
+    public PurgeJournal purgeJournal(@Value("${content-ai-ops.storage.root:./data/files}") String root) {
+        return new PurgeJournal(Path.of(root).resolve(".pending-purge"));
+    }
+
+    /** 对账先于接收业务流量。数据库或原件不一致时阻断启动，保留最后一份副本。 */
+    @Bean
+    public SmartInitializingSingleton recoverPurges(
+            PurgeJournal journal, FileStorage storage, ContentFileRepository files, TransactionTemplate tx) {
+        return () -> journal.recover(storage, files, tx);
+    }
+
     /** 创建单文件上传策略，上限来自运行配置。 */
     @Bean
     public FileUploadPolicy fileUploadPolicy(

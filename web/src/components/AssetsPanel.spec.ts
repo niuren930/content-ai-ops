@@ -29,6 +29,22 @@ const file: AssetFile = {
 }
 
 describe('AssetsPanel', () => {
+  it('跨日时列表、详情和附件使用同一空间日期，读取失败不误报无文件', async () => {
+    const createdAt = '2026-12-30T16:30:00Z'
+    const wrapper = mount(AssetsPanel, { props: {
+      timezone: 'Asia/Shanghai', assets: [{ ...asset, createdAt }], selectedAssetId: '',
+      assetFiles: [{ ...file, createdAt }], assetFilesHasMore: false, busy: false, fileBusy: false, canReadFiles: true,
+    } })
+    expect(wrapper.get('time').text()).toContain('2026-12-31')
+    await wrapper.setProps({ selectedAssetId: asset.id })
+    expect(wrapper.get('.detail-meta time').text()).toContain('2026-12-31 00:30:00 · Asia/Shanghai')
+    expect(wrapper.get('[data-label="关联时间"]').text()).toBe('2026-12-31 00:30:00')
+    await wrapper.setProps({ assetFiles: [], assetFilesError: '服务暂不可用' })
+    expect(wrapper.get('.file-panel [role="alert"]').text()).toContain('服务暂不可用')
+    expect(wrapper.text()).not.toContain('该资产尚未上传文件')
+    wrapper.unmount()
+  })
+
   it('emits asset selection and file download actions', async () => {
     const wrapper = mount(AssetsPanel, {
       props: {

@@ -35,12 +35,14 @@ public class WorkOrderController {
     public ApiResponse<PageResponse<WorkOrderResponses.WorkOrderViewResponse>> list(
             @PathVariable UUID workspaceId,
             @RequestParam(required = false) WorkOrderStatus status,
+            @RequestParam(defaultValue = "false") boolean overview,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
         return ApiResponse.success(PageResponse.from(
                 workOrders.list(
                         workspaceId,
                         status,
+                        overview,
                         new PageRequest(page, size),
                         user.requireId(),
                         RequestMetadataFactory.current()),

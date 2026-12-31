@@ -55,6 +55,37 @@ function setup(overrides: Record<string, () => Response | Promise<Response>> = {
 beforeEach(() => { localStorage.clear() })
 
 describe('workspace context', () => {
+  it('创建空间按用户选择提交时区，加载首页不预读附件', async () => {
+    const { platform, fetchImpl } = setup({ '/workspaces': () => response({ id: 'a' }) })
+    await platform.restoreSession()
+    await platform.createWorkspace('课程', { mode: 'TEAM', joinAsProducer: false, timezone: 'Europe/Paris' })
+    const create = fetchImpl.mock.calls.find(([url]) => String(url) === '/api/v1/workspaces')
+    expect(JSON.parse(String(create?.[1]?.body))).toEqual({ name: '课程', mode: 'TEAM', joinAsProducer: false, timezone: 'Europe/Paris' })
+    expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('/files?'))).toBe(false)
+  })
+
+  it('详情附件失败可局部重试，保留成员权限、资产详情和设置入口', async () => {
+    let attempts = 0
+    const { platform } = setup({
+      '/workspaces/a/members/me': () => response(membership('a', ['ASSET_READ', 'FILE_READ', 'WORKSPACE_MANAGE_MEMBERS'])),
+      '/workspaces/a/assets/asset-a': () => response(asset('a')),
+      '/workspaces/a/assets/asset-a/files?page=0&size=50': () => ++attempts === 1 ? response(null, 503) : response(page([])),
+    })
+    await platform.restoreSession()
+    expect(attempts).toBe(0)
+    await platform.openDetail('asset-a')
+    expect(platform.assetFilesError.value).toBeTruthy()
+    expect(platform.detailError.value).toBe('')
+    expect(platform.detailAsset.value).toEqual(asset('a'))
+    expect(platform.workspaceLoadFailed.value).toBe(false)
+    expect(platform.errorMessage.value).toBe('')
+    await platform.refreshAssetFiles()
+    expect(attempts).toBe(2)
+    expect(platform.assetFilesError.value).toBe('')
+    platform.setPage('settings')
+    expect(platform.page.value).toBe('settings')
+  })
+
   it('空间模式保存后切换空间，旧权限回执不会覆盖新空间', async () => {
     const pending = deferred()
     let calls = 0
@@ -184,20 +215,19 @@ describe('workspace context', () => {
   it('does not let an old file operation block or finish an operation in the new workspace', async () => {
     const oldFile = deferred()
     const currentFile = deferred()
-    let aCalls = 0
-    let bCalls = 0
     const { platform } = setup({
-      '/workspaces/a/assets/asset-a/files?page=0&size=50': () => ++aCalls === 1 ? response(page([])) : oldFile.promise,
-      '/workspaces/b/assets/asset-b/files?page=0&size=50': () => ++bCalls === 1 ? response(page([])) : currentFile.promise,
+      '/workspaces/a/assets/asset-a/files?page=0&size=50': () => oldFile.promise,
+      '/workspaces/b/assets/asset-b/files?page=0&size=50': () => currentFile.promise,
     })
     await platform.restoreSession()
-    const oldOperation = platform.refreshAssetFiles()
+    const oldOperation = platform.selectAsset('asset-a')
     expect(platform.fileBusy.value).toBe(true)
     await platform.switchWorkspace('b')
     expect(platform.fileBusy.value).toBe(false)
-    const newOperation = platform.refreshAssetFiles()
+    const newOperation = platform.selectAsset('asset-b')
     oldFile.reject(new Error('Old A request failed'))
     await oldOperation
+    expect(platform.assetFilesError.value).toBe('')
     expect(platform.fileBusy.value).toBe(true)
     expect(platform.errorMessage.value).toBe('')
     currentFile.resolve(response(page([])))
@@ -394,6 +424,72 @@ describe('工作空间路由与资产详情', () => {
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/')
     scope.stop()
+  })
+
+  it.each([99, 100, 101])('第 %i 个空间可从分享链接直接打开，不加载其他空间正文', async position => {
+    const rows = Array.from({ length: 101 }, (_, i) => ({ id: i + 1 === position ? 'b' : 'workspace-' + i, name: '团队' + i, timezone: 'UTC' }))
+    const target = { ...asset('b'), id: 'book' }
+    const { platform, router, fetchImpl, scope } = await navigateTo('/workspaces/b/assets/book', {
+      '/workspaces?page=0&size=100': () => response({ ...page(rows.slice(0, 100)), hasMore: true }),
+      '/workspaces?page=1&size=100': () => response({ ...page(rows.slice(100)), page: 1 }),
+      '/workspaces/b/assets/book': () => response(target),
+    })
+    expect(platform.workspaces.value).toHaveLength(101)
+    expect(platform.selectedWorkspaceId.value).toBe('b')
+    expect(router.currentRoute.value.path).toBe('/workspaces/b/assets/book')
+    expect(platform.detailAsset.value).toEqual(target)
+    expect(fetchImpl.mock.calls.some(([path]) => String(path).includes('/workspaces/workspace-'))).toBe(false)
+    scope.stop()
+  })
+
+  it('第二页失败保留地址且重试成功前不读取首个空间', async () => {
+    let calls = 0
+    const { router, platform, fetchImpl, scope } = await navigateTo('/workspaces/b/dashboard', {
+      '/workspaces?page=0&size=100': () => response({ ...page([{ id: 'a' }]), hasMore: true }),
+      '/workspaces?page=1&size=100': () => ++calls === 1 ? response(null, 503) : response(page([{ id: 'b' }])),
+    })
+    expect(platform.workspaceLoadFailed.value).toBe(true)
+    expect(router.currentRoute.value.path).toBe('/workspaces/b/dashboard')
+    await platform.refreshWorkspace()
+    await flushPromises()
+    expect(platform.selectedWorkspaceId.value).toBe('b')
+    expect(platform.workspaceLoadFailed.value).toBe(false)
+    expect(fetchImpl.mock.calls.some(([path]) => String(path).includes('/workspaces/a/'))).toBe(false)
+    scope.stop()
+  })
+
+  it('接受邀请后新加入的老空间位于第二页，仍能进入该空间', async () => {
+    let joined = false
+    const rows = Array.from({ length: 100 }, (_, i) => ({ id: i ? 'space-' + i : 'a', name: '空间' + i }))
+    const { router, platform, navigation, scope } = await navigateTo('/workspaces/a/dashboard', {
+      '/workspaces?page=0&size=100': () => response({ ...page(rows), hasMore: joined }),
+      '/workspaces?page=1&size=100': () => response(page([{ id: 'b', name: '新加入的老空间' }])),
+    })
+    expect(platform.workspaces.value).toHaveLength(100)
+    joined = true
+    await navigation.enterJoinedWorkspace('b')
+    await flushPromises()
+    expect(platform.workspaces.value).toHaveLength(101)
+    expect(platform.currentMembership.value?.workspaceId).toBe('b')
+    expect(router.currentRoute.value.path).toBe('/workspaces/b/dashboard')
+    scope.stop()
+  })
+
+  it('第二页请求期间退出，迟到的空间信息不能恢复会话或触发第三页', async () => {
+    const pending = deferred()
+    const { platform, fetchImpl } = setup({
+      '/workspaces?page=0&size=100': () => response({ ...page([{ id: 'a' }]), hasMore: true }),
+      '/workspaces?page=1&size=100': () => pending.promise,
+    })
+    const restoring = platform.restoreSession()
+    await flushPromises()
+    expect(fetchImpl.mock.calls.some(([path]) => String(path).includes('/workspaces?page=1'))).toBe(true)
+    await platform.logout()
+    pending.resolve(response({ ...page([{ id: 'b', name: '上一账号的团队' }]), hasMore: true }))
+    await restoring
+    expect(platform.workspaces.value).toEqual([])
+    expect(platform.isLoggedIn.value).toBe(false)
+    expect(fetchImpl.mock.calls.some(([path]) => /workspaces(?:\?page=2|\/)/.test(String(path)))).toBe(false)
   })
 
   it('已有空间时接受邀请进入确认可见的团队，不向未加入的空间发请求', async () => {

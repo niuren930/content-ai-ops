@@ -1,13 +1,17 @@
 <script setup lang="ts">
+import { browserTimezone, workspaceTime } from '../api/time'
 import { computed, ref } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import AssetActions from './AssetActions.vue'
+import { useScanner } from '../composables/useScanner'
 import AssetViewer from './AssetViewer.vue'
 import UiIcon from './UiIcon.vue'
 import AssetPublication from './AssetPublication.vue'
 import type { Asset, AssetFile } from '../types/api'
 
 const props = defineProps<{
+  /** 来自当前工作空间的 IANA 时区。 */
+  timezone?: string
   /** 通过访问校验的当前资产，组件随资产切换重新挂载。 */
   asset: Asset
   /** 当前成员的文件读取及标题更新接口。 */
@@ -20,6 +24,8 @@ const props = defineProps<{
   simple?: boolean
   /** 仅展示当前资产的关联文件。 */
   assetFiles: AssetFile[]
+  /** 读取失败与未上传文件分开呈现。 */
+  assetFilesError?: string
   /** 由文件接口指示是否可继续加载。 */
   assetFilesHasMore: boolean
   /** 上传、下载和刷新时禁用重复操作。 */
@@ -40,8 +46,19 @@ const emit = defineEmits<{
 
 /** 切换区域时保留已选文件和未提交的版本表单。 */
 const versions = ref(!props.canReadFiles)
+/** 首次打开才创建版本面板，返回文件区后保留未提交的表单。 */
+const versionsOpened = ref(versions.value)
+
+/** 不具备文件权限时直接显示版本区，其他成员按需加载。 */
+function openVersions() {
+  versionsOpened.value = true
+  versions.value = true
+}
+const { description, cleanLabel } = useScanner()
 /** 技术信息按需展开，归档或风险提示始终可见。 */
 const expanded = ref(!props.simple)
+/** 跨时区时额外展示设备时间，主时间仍以空间为准。 */
+const deviceZone = browserTimezone()
 /** 安全扫描和内容处理各自独立，未开始处理不表示文件可以下载。 */
 const securityLabels = { NOT_SCANNED: '待扫描', SCANNING: '扫描中', CLEAN: '扫描通过', INFECTED: '发现风险', SCAN_FAILED: '扫描失败' }
 /** 内容提取进度不用于判断文件是否安全。 */
@@ -103,18 +120,20 @@ function downloadLabel(status: AssetFile['securityStatus']) {
     <div class="detail-icon"><UiIcon name="assets" /></div>
     <div>
       <h1>{{ asset.title }}</h1>
-      <div class="detail-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">创建于 {{ new Date(asset.createdAt).toLocaleString() }}</time></div>
+      <div class="detail-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">创建于 {{ workspaceTime(asset.createdAt, timezone) }} · {{ timezone ?? 'UTC' }}</time>
+        <span v-if="(timezone ?? 'UTC') !== deviceZone">本机 {{ workspaceTime(asset.createdAt, deviceZone) }} · {{ deviceZone }}</span></div>
     </div>
     <AssetActions :asset="asset" :api="api" :workspace-id="workspaceId" :writable="writable" @renamed="emit('renamed', $event)" />
   </header>
   <div v-if="canReadFiles" role="group" aria-label="资产详情分区" class="detail-switch">
     <button type="button" :aria-pressed="!versions" @click="versions = false">{{ simple ? '文件' : '候选文件' }}</button>
-    <button type="button" :aria-pressed="versions" @click="versions = true">版本、许可与审核</button>
+    <button type="button" :aria-pressed="versions" @click="openVersions">版本、许可与审核</button>
   </div>
   <div v-if="canReadFiles" v-show="!versions" class="panel file-panel">
     <div class="file-panel__heading">
       <div>
         <h2>{{ simple ? '文件' : '候选文件' }}</h2>
+        <p class="muted">{{ description }}</p>
         <p v-if="simple" class="muted">扫描通过后可以预览和下载。分享链接仅供已有权限的成员使用。</p>
         <p v-else class="muted">「{{ asset.title }}」的候选文件需登记为版本并通过审核后才能发布。</p>
       </div>
@@ -148,9 +167,10 @@ function downloadLabel(status: AssetFile['securityStatus']) {
       </div>
     </div>
 
+    <p v-if="assetFilesError" role="alert" class="notice">文件读取失败，{{ assetFilesError }}。请点击“刷新状态”重试。</p>
     <AssetViewer v-if="api && workspaceId && available.length" ref="viewer" :api="api" :workspace-id="workspaceId"
       :files="available" :busy="fileBusy" @download="emit('downloadAssetFile', $event)" />
-    <div class="file-table" tabindex="0" role="region" :aria-label="simple ? '文件，可横向滚动' : '候选文件，可横向滚动'">
+    <div v-if="!assetFilesError" class="file-table" tabindex="0" role="region" :aria-label="simple ? '文件，可横向滚动' : '候选文件，可横向滚动'">
       <table>
         <thead>
           <tr>
@@ -165,11 +185,11 @@ function downloadLabel(status: AssetFile['securityStatus']) {
             <td v-if="expanded" data-label="生命周期">{{ ({ ACTIVE: '可用', ARCHIVED: '已归档', DELETED: '已物理清理' })[file.lifecycleStatus ?? 'ACTIVE'] }}</td>
             <td data-label="安全状态">
               <span class="status-tag" :class="securityTagClass(file.securityStatus)">
-                {{ securityLabels[file.securityStatus] }}
+                {{ file.securityStatus === 'CLEAN' ? cleanLabel : securityLabels[file.securityStatus] }}
               </span>
             </td>
             <td v-if="expanded" data-label="处理状态"><span class="status-tag" :class="{ danger: file.contentProcessingStatus === 'FAILED', neutral: file.contentProcessingStatus === 'NOT_STARTED', pending: file.contentProcessingStatus === 'PROCESSING' }">{{ processingLabels[file.contentProcessingStatus] }}</span></td>
-            <td v-if="expanded" data-label="关联时间">{{ new Date(file.createdAt).toLocaleString() }}</td>
+            <td v-if="expanded" data-label="关联时间">{{ workspaceTime(file.createdAt, timezone) }}</td>
             <td data-label="操作">
               <button v-if="api && readable(file)" type="button" class="quiet preview-link" :aria-label="'预览 ' + file.originalName" @click="viewer?.open(file)"><UiIcon name="eye" />预览</button>
               <button
@@ -199,7 +219,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
       </button>
     </div>
   </div>
-  <div v-show="versions"><slot /></div>
+  <div v-if="versionsOpened" v-show="versions"><slot /></div>
 </template>
 
 <style scoped>

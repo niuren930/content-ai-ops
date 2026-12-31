@@ -5,12 +5,12 @@ import type { Asset, Member, WorkspacePermission } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
 
 /** 同一空间两级目录，个人归类与共享归类使用独立接口。 */
-async function openLibrary(permissions: WorkspacePermission[] = ['ASSET_READ', 'ASSET_WRITE', 'FILE_READ', 'WORKSPACE_MANAGE_MEMBERS']) {
+async function openLibrary(permissions: WorkspacePermission[] = ['ASSET_READ', 'ASSET_WRITE', 'FILE_READ', 'WORKSPACE_MANAGE_MEMBERS'], audience?: string) {
   const member: Member = { workspaceId: 's', userId: 'u', username: 'lin', displayName: '林', roleCode: 'PRODUCER',
     roles: ['PRODUCER'], permissions, audienceGroups: ['教研组'], lockVersion: 0, status: 'ACTIVE' }
   const asset: Asset = { workspaceId: 's', id: 'item', title: '公开课', status: 'DRAFT', createdAt: '2026-10-01T00:00:00Z' }
   const listAssets = vi.fn().mockResolvedValue({ items: [asset], page: 0, size: 12, hasMore: false })
-  const teamFolders = vi.fn().mockResolvedValue([{ id: 'root', name: '课程', lockVersion: 1 }, { id: 'child', parentId: 'root', name: '讲义', lockVersion: 0 }])
+  const teamFolders = vi.fn().mockResolvedValue([{ id: 'root', name: '课程', audience, lockVersion: 1 }, { id: 'child', parentId: 'root', name: '讲义', lockVersion: 0 }])
   const assetMarks = vi.fn().mockResolvedValue([{ assetId: 'item', favorite: false, label: '秋季' }])
   const favoriteAsset = vi.fn().mockResolvedValue(undefined)
   const visitAsset = vi.fn().mockResolvedValue(undefined)
@@ -75,6 +75,20 @@ describe('团队共享与快速定位', () => {
     expect(api.visitAsset).not.toHaveBeenCalled()
     await wrapper.setProps({ detailAsset: asset })
     expect(api.visitAsset).toHaveBeenCalledWith('s', 'item')
+    wrapper.unmount()
+  })
+
+  it('移入受限子目录前提示顶层受众，移出时清除提示且不提前写入', async () => {
+    const { api, wrapper, click } = await openLibrary(undefined, '教研组')
+    await click('批量整理')
+    await wrapper.get('.batch input').setValue(true)
+    await wrapper.get('[aria-label="整理方式"]').setValue('team')
+    await wrapper.get('[aria-label="团队移动目标"]').setValue('child')
+    expect(wrapper.text()).toContain('目标目录限制浏览受众为「教研组」')
+    expect(wrapper.text()).toContain('原有内容权限和分享范围不变')
+    await wrapper.get('[aria-label="团队移动目标"]').setValue('outside')
+    expect(wrapper.text()).not.toContain('目标目录限制浏览受众')
+    expect(api.placeAssets).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

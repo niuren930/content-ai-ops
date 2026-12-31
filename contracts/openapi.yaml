@@ -37,7 +37,7 @@ tags:
 paths:
   /api/v1/health:
     get:
-      description: "无需登录，返回服务标识、健康状态、版本和响应时间；不代表完整业务或后台处理任务已通过验收。"
+      description: "无需登录，返回服务标识、健康状态、版本、响应时间、扫描方式与调度开关。引擎配置不代表实际连通性或文件检查结果。"
       summary: "查询服务健康状态"
       security: []
       tags: ["系统健康"]
@@ -656,7 +656,7 @@ paths:
   /api/v1/workspaces/{workspaceId}/operations/metrics:
     get:
       summary: "查询工作空间任务、容量和审计指标"
-      description: "仅限 WORKSPACE_VIEW_AUDIT。返回单空间一致性快照，任务按创建时间倒序取最近 20 条。过滤仅作用于明细，不返回文件名、对象键、原始异常或内容。成功查询不增加审计计数，拒绝访问独立审计。"
+      description: "仅限 WORKSPACE_VIEW_AUDIT。返回单空间一致性快照及最近扫描结论时间，任务按创建时间倒序取最近 20 条。过滤仅作用于明细，不返回文件名、对象键、原始异常或内容。成功查询不增加审计计数，拒绝访问独立审计。"
       operationId: workspaceMetrics
       tags: ["工作空间"]
       security: [{ SaToken: [] }]
@@ -1890,12 +1890,16 @@ paths:
   /api/v1/workspaces/{workspaceId}/work-orders:
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }]
     get:
-      description: "需要 WORK_ORDER_READ 权限。运营和只读成员可见空间内制作单；制作人仅见受派单；审核人仅见受派审核单；发布人仅见已通过或已发布单。"
-      summary: "分页查询权限范围内的制作单"
+      description: "需要 WORK_ORDER_READ 权限。运营和只读成员可见空间内制作单，制作人仅见受派单，审核人仅见受派审核单，发布人仅见已通过或已发布单。首页排序在同一授权范围内排除终态，按本人可操作、截止时间升序、创建时间和标识降序分页。"
+      summary: "分页查询制作单或首页待办优先列表"
       tags: ["制作与审核"]
       security: [{ SaToken: [] }]
       operationId: listWorkOrders
       parameters:
+        - name: overview
+          in: query
+          description: "默认 false 保留看板创建时间倒序。true 排除已发布及取消项，优先返回有权分派、本人执行、本人审核或有权发布的任务，仍支持状态过滤。"
+          schema: { type: boolean, default: false }
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/Size' }
         - name: status
@@ -3647,8 +3651,10 @@ components:
       title: "服务健康信息"
       description: "服务健康信息，字段约束与业务含义见各属性说明。"
       type: object
-      required: [service, status, version]
+      required: [service, status, version, scanner, processingEnabled]
       properties:
+        scanner: { type: string, enum: [signature, clamav], description: "实例扫描方式，signature 仅检查开发测试签名，clamav 使用外部引擎。" }
+        processingEnabled: { type: boolean, description: "是否开启后台处理调度，不保证任务已完成。" }
         service: { type: string, example: content-ai-ops-api , description: "服务标识。"}
         status: { type: string, enum: [UP] , description: "服务健康状态，UP 表示当前服务健康检查正常。"}
         version: { type: string , description: "应用版本号。"}
@@ -3994,6 +4000,7 @@ components:
         uploadFailed: { type: integer, format: int64, minimum: 0, description: "保留的失败上传记录数，包含重试前失败。" }
         quarantined: { type: integer, format: int64, minimum: 0, description: "隔离上传任务数。" }
         uploadRetries: { type: integer, format: int64, minimum: 0, description: "关联原上传任务的重试记录数。" }
+        lastScanAt: { type: string, format: date-time, description: "当前空间最近取得明确扫描结论的时刻，含检测出风险，未知时省略。" }
         auditSuccess: { type: integer, format: int64, minimum: 0, description: "观测时刻前二十四小时成功审计数，左闭右开。" }
         auditDenied: { type: integer, format: int64, minimum: 0, description: "同一时间窗内的拒绝审计数。" }
     QueueMetrics:

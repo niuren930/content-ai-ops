@@ -1,6 +1,7 @@
 package com.contentaiops.platform.application.port.out.workorder;
 
 import com.contentaiops.platform.domain.workorder.*;
+import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -18,7 +19,33 @@ public interface WorkOrderRepository {
 
     /** 按可见范围与状态分页查询制作单；readScope 为 ALL 或逗号分隔的角色范围标识。 */
     List<WorkOrder> list(
-            UUID workspaceId, UUID actorId, String readScope, WorkOrderStatus status, long offset, int limit);
+            UUID workspaceId,
+            UUID actorId,
+            String readScope,
+            WorkOrderStatus status,
+            Priority priority,
+            long offset,
+            int limit);
+
+    /** 仅对已经允许读取的制作单排序，不能扩张对象范围。 */
+    record Priority(
+            /** 可以分派未分派的制作单。 */
+            boolean manage,
+            /** 可以接单及交付本人负责的稿件。 */
+            boolean execute,
+            /** 可以审核指定本人审校的稿件。 */
+            boolean review,
+            /** 可以发布已审核稿件。 */
+            boolean publish) {
+        /** 使用扣除显式拒绝和关闭模块后的有效权限。 */
+        public static Priority forMember(com.contentaiops.platform.domain.workspace.WorkspaceMembership member) {
+            return new Priority(
+                    member.allows(WorkspacePermission.WORK_ORDER_MANAGE),
+                    member.allows(WorkspacePermission.WORK_ORDER_EXECUTE),
+                    member.allows(WorkspacePermission.WORK_ORDER_REVIEW),
+                    member.allows(WorkspacePermission.ASSET_PUBLISH));
+        }
+    }
 
     /** 保存新建制作单。 */
     void create(WorkOrder workOrder);
