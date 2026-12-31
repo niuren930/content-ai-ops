@@ -19,7 +19,7 @@ describe('WorkspaceShell context', () => {
     const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'overview', permissions: ['ASSET_READ', 'EXPORT_DATA'] } })
     expect(wrapper.get('nav').text()).not.toContain('系统设置')
     expect(wrapper.get('nav').text()).toContain('业务导出')
-    expect(wrapper.get('nav').text()).not.toContain('反馈与报表')
+    expect(wrapper.get('nav').text()).not.toContain('数据分析')
     expect(wrapper.get('details.space-create').attributes('open')).toBeUndefined()
     await wrapper.get('.space-create summary').trigger('click')
     await wrapper.get('input[aria-label="工作空间名称"]').setValue('  内容组  ')
@@ -27,6 +27,43 @@ describe('WorkspaceShell context', () => {
     await wrapper.get('input[type=checkbox]').setValue(true)
     await wrapper.get('.creation-fields .primary').trigger('click')
     expect(wrapper.emitted('createWorkspace')).toEqual([['内容组', { mode: 'TEAM', joinAsProducer: true }]])
+    wrapper.unmount()
+  })
+
+  it('简洁空间合并设置入口，独立审计权限不能进入成员和系统设置', async () => {
+    const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'overview',
+      permissions: ['ASSET_READ', 'ASSET_WRITE', 'FILE_WRITE', 'WORKSPACE_MANAGE_MEMBERS', 'WORKSPACE_VIEW_AUDIT'] } })
+    expect(wrapper.findAll('.sidebar nav button').map(button => button.text())).toEqual(['首页', '内容库', '上传记录', '设置'])
+    await wrapper.get('.settings-link').trigger('click')
+    expect(wrapper.emitted('setPage')).toEqual([['settings']])
+    await wrapper.setProps({ page: 'members' })
+    expect(wrapper.findAll('.settings-sections button').map(button => button.text())).toEqual(['系统设置', '成员与权限', '审计记录'])
+    await wrapper.findAll('button').find(button => button.text() === '角色说明')!.trigger('click')
+    expect(wrapper.get('.role-guide').text()).toContain('空间所有者')
+    expect(wrapper.get('.role-guide').text()).toContain('制作人')
+    expect(wrapper.findAll('.role-guide dt')).toHaveLength(8)
+    await wrapper.setProps({ page: 'overview', permissions: ['WORKSPACE_VIEW_AUDIT'] })
+    await wrapper.get('.settings-link').trigger('click')
+    expect(wrapper.emitted('setPage')?.at(-1)).toEqual(['audit'])
+    await wrapper.setProps({ page: 'audit' })
+    expect(wrapper.get('.settings-sections').text()).toBe('审计记录')
+    wrapper.unmount()
+  })
+
+  it('首页按标题搜索进入内容库，切换空间后不沿用原关键词', async () => {
+    const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'overview', selectedAssetId: '' } })
+    await wrapper.get('.library-search input').setValue('  A asset ')
+    await wrapper.get('.library-search').trigger('submit')
+    expect(wrapper.emitted('setPage')).toEqual([['assets']])
+    await wrapper.setProps({ page: 'assets' })
+    expect(wrapper.get<HTMLInputElement>('.search-field input').element.value).toBe('A asset')
+    await wrapper.setProps({ selectedWorkspaceId: 'b', assets: [] })
+    expect(wrapper.get<HTMLInputElement>('.search-field input').element.value).toBe('')
+    await wrapper.setProps({ page: 'overview', permissions: ['CLAIM_READ'] })
+    expect(wrapper.find('.library-search').exists()).toBe(false)
+    expect(wrapper.get('.sidebar nav').text()).toContain('领取中心')
+    expect(wrapper.get('.sidebar nav').text()).not.toContain('设置')
+    expect(wrapper.find('.more-nav').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -44,7 +81,7 @@ describe('WorkspaceShell context', () => {
 
   it('discards an unsubmitted title and selected file when the workspace changes', async () => {
     const wrapper = mount(WorkspaceShell, { props })
-    await wrapper.get('input[placeholder="资产标题"]').setValue('Draft from A')
+    await wrapper.get('input[placeholder="内容标题"]').setValue('Draft from A')
     const input = wrapper.get('input[type="file"]')
     Object.defineProperty(input.element, 'files', { value: [new File(['a'], 'a.txt')], configurable: true })
     await input.trigger('change')
@@ -52,17 +89,17 @@ describe('WorkspaceShell context', () => {
     expect(upload()?.attributes('disabled')).toBeUndefined()
 
     await wrapper.setProps({ selectedWorkspaceId: 'b', assets: [{ ...asset, id: 'asset-b', workspaceId: 'b' }], selectedAssetId: 'asset-b' })
-    expect((wrapper.get('input[placeholder="资产标题"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.get('input[placeholder="内容标题"]').element as HTMLInputElement).value).toBe('')
     expect(upload()?.attributes('disabled')).toBeDefined()
   })
 
   it('hides unauthorized menus and write actions for a reader', () => {
     const wrapper = mount(WorkspaceShell, { props: { ...props, permissions: ['ASSET_READ', 'FILE_READ'] } })
-    expect(wrapper.get('nav').text()).not.toContain('计划与缺口')
-    expect(wrapper.get('nav').text()).not.toContain('制作与审核')
+    expect(wrapper.get('nav').text()).not.toContain('内容计划')
+    expect(wrapper.get('nav').text()).not.toContain('协作任务')
     expect(wrapper.get('nav').text()).not.toContain('成员与权限')
     expect(wrapper.get('nav').text()).not.toContain('审计记录')
-    expect(wrapper.find('input[placeholder="资产标题"]').exists()).toBe(false)
+    expect(wrapper.find('input[placeholder="内容标题"]').exists()).toBe(false)
     expect(wrapper.find('input[type="file"]').exists()).toBe(false)
   })
 })
@@ -74,19 +111,19 @@ describe('工作区键盘与失败出口', () => {
     const main = wrapper.get('main')
     await wrapper.get('.skip-link').trigger('click')
     expect(document.activeElement).toBe(main.element)
-    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('内容资产')
-    const overview = wrapper.findAll('nav button').find(button => button.text() === '概览')!
+    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('内容库')
+    const overview = wrapper.findAll('nav button').find(button => button.text() === '首页')!
     ;(overview.element as HTMLButtonElement).focus()
     await wrapper.setProps({ page: 'overview' })
     expect(document.activeElement).toBe(main.element)
-    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('概览')
+    expect(wrapper.get('nav [aria-current="page"]').text()).toBe('首页')
     wrapper.unmount()
   })
 
-  it('宽表格提供具名键盘滚动入口，资产标题和空间选择器有可访问名称', () => {
+  it('宽表格提供具名键盘滚动入口，内容标题和空间选择器有可访问名称', () => {
     const wrapper = mount(WorkspaceShell, { props })
     expect(wrapper.get('[role="region"][tabindex="0"]').attributes('aria-label')).toContain('可横向滚动')
-    expect(wrapper.get('input[placeholder="资产标题"]').attributes('aria-label')).toBe('资产标题')
+    expect(wrapper.get('input[placeholder="内容标题"]').attributes('aria-label')).toBe('内容标题')
     expect(wrapper.get('.workspace-picker').element.tagName).toBe('LABEL')
     expect(wrapper.find('.workspace-picker select').exists()).toBe(true)
     wrapper.unmount()
@@ -95,7 +132,7 @@ describe('工作区键盘与失败出口', () => {
   it('失败不伪装成空资产列表，重读按钮只发出查询事件', async () => {
     const wrapper = mount(WorkspaceShell, { props: { ...props, assets: [], workspaceLoadFailed: true, errorMessage: '服务暂时不可用' } })
     expect(wrapper.text()).toContain('工作空间数据加载失败')
-    expect(wrapper.text()).not.toContain('暂无资产')
+    expect(wrapper.text()).not.toContain('暂无内容')
     expect(wrapper.get('[role="alert"]').text()).toBe('服务暂时不可用')
     await wrapper.findAll('button').find(button => button.text() === '重新读取工作空间')!.trigger('click')
     expect(wrapper.emitted('refreshWorkspace')).toHaveLength(1)
@@ -106,10 +143,10 @@ describe('工作区键盘与失败出口', () => {
     wrapper.unmount()
   })
 
-  it('无权访问保留返回概览的可操作出口', async () => {
+  it('无权访问保留返回首页的可操作出口', async () => {
     const wrapper = mount(WorkspaceShell, { props: { ...props, permissions: [] } })
     expect(wrapper.get('[role="alert"]').text()).toContain('无权打开此页面')
-    await wrapper.findAll('button').find(button => button.text() === '返回概览')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '返回首页')!.trigger('click')
     expect(wrapper.emitted('setPage')).toEqual([['overview']])
     wrapper.unmount()
   })

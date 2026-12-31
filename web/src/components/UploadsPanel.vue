@@ -686,7 +686,9 @@ async function processQueue() {
     const failed = localQueue.value.filter(row => row.state === 'FAILED').length
     const cancelled = localQueue.value.filter(row => row.state === 'CANCELLED').length
     const last = localQueue.value.at(-1)
-    const summary = `${done.length - imported.length} 个待确认，${imported.length} 个已登记，${failed} 个失败或隔离，${cancelled} 个已取消`
+    const summary = quickBatch.value && imported.length === localQueue.value.length
+      ? `已将 ${imported.length} 份草稿保存到内容库。`
+      : `${done.length - imported.length} 个待确认，${imported.length} 个已登记，${failed} 个失败或隔离，${cancelled} 个已取消`
     if (last?.retryOf && last.state === 'COMPLETED') notice.value = '重试预检通过，原任务仍保留在上传队列。'
     else if (failed) error.value = summary
     else if (done.length) notice.value = summary
@@ -911,8 +913,8 @@ onMounted(() => { void reloadState() })
   <section :aria-busy="loading || busy" class="page-section">
     <div v-if="!quick" class="page-heading">
       <div>
-        <h1>上传与导入</h1>
-        <p class="muted">文件预检通过后，可逐项登记资产，也可用 CSV 批量匹配。</p>
+        <h1>上传文件与记录</h1>
+        <p class="muted">上传并保存到内容库，或仅预检文件，稍后手动关联或批量导入。</p>
       </div>
       <a v-if="canWrite" class="secondary" href="#csv-import">批量导入 CSV <UiIcon name="arrow" /></a>
     </div>

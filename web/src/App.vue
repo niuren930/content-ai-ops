@@ -56,7 +56,7 @@ const {
   logout,
   setAuthMode,
 } = platform
-const { navigate, openAsset, detailId, openOrder, orderId, createWorkspace, createAsset } = useWorkspaceNavigation(platform, useRouter())
+const { navigate, enterJoinedWorkspace, openAsset, detailId, openOrder, orderId, createWorkspace, createAsset } = useWorkspaceNavigation(platform, useRouter())
 
 // 首次挂载时尝试用本地令牌恢复会话，成功后再加载工作空间数据。
 onMounted(() => {
@@ -111,6 +111,7 @@ onMounted(() => {
     :file-busy="fileBusy"
     @switch-workspace="navigate(page, $event)"
     @refresh-workspace="refreshWorkspace"
+    @joined="enterJoinedWorkspace"
     @features-changed="featuresChanged"
     @refresh-assets="refreshAssets"
     @asset-renamed="assetRenamed"

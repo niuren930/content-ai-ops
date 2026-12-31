@@ -22,6 +22,8 @@ const props = defineProps<{
   userId?: string
   /** 从工作台进入时展开自己的角色配置。 */
   initialMember?: Member | null
+  /** 从首页主动选择邀请后打开表单。 */
+  initialInvite?: boolean
 }>()
 const emit = defineEmits<{
   addMember: [username: string, roles: WorkspaceRole[]]
@@ -29,7 +31,8 @@ const emit = defineEmits<{
   updateMemberAudiences: [userId: string, update: MemberAudienceUpdate]
   refresh: []
 }>()
-const tab = ref<'list' | 'invite' | 'add'>('list')
+/** 角色页与成员操作分开，后续可在此接入空间级角色配置。 */
+const tab = ref<'list' | 'invite' | 'add' | 'roles'>(props.initialInvite ? 'invite' : 'list')
 const username = ref('')
 const newRoles = ref<WorkspaceRole[]>(['CONSUMER'])
 const editing = ref(props.initialMember)
@@ -94,9 +97,18 @@ function refresh() {
       <nav v-if="!editing" class="subnav-tabs" aria-label="团队管理">
         <button :class="{ active: tab === 'list' }" :aria-pressed="tab === 'list'" :disabled="busy" @click="tab = 'list'">成员列表</button>
         <button v-if="$slots.default" :class="{ active: tab === 'invite' }" :aria-pressed="tab === 'invite'" :disabled="busy" @click="tab = 'invite'">邀请管理</button>
+        <button :class="{ active: tab === 'roles' }" :aria-pressed="tab === 'roles'" :disabled="busy" @click="tab = 'roles'">角色说明</button>
         <button v-if="tab === 'add'" class="active" aria-pressed="true">直接添加</button>
       </nav>
       <slot v-if="tab === 'invite'" />
+      <section v-else-if="tab === 'roles'" class="role-guide">
+        <h2>内置角色</h2>
+        <p class="muted">可为同一成员选择多个角色。空间关闭的功能和个人禁止项仍然生效。</p>
+        <dl>
+          <div><dt>空间所有者</dt><dd>创建空间时获得，管理成员和设置。不能通过成员表单转让。</dd></div>
+          <div v-for="item in roleOptions" :key="item.value"><dt>{{ item.label }}</dt><dd>{{ item.impact }}</dd></div>
+        </dl>
+      </section>
       <template v-else>
         <RequestFeedback :error="state?.error" :notice="tab === 'list' && !editing ? state?.notice : ''" :pending="loading" reload-label="重新读取成员" @reload="refresh" />
         <p v-if="state?.loading" role="status">正在读取空间成员…</p>
@@ -186,4 +198,7 @@ function refresh() {
   .members td:nth-child(2) { grid-column: 1/-1; }
   .members td:nth-child(3)::before { content: "受众组 · "; color: var(--muted); font-size: 13px; }
 }
+.role-guide dl > div { display: grid; grid-template-columns: minmax(90px, 20%) 1fr; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line); }
+.role-guide dt { font-weight: 600; }
+.role-guide dd { margin: 0; color: var(--muted); }
 </style>

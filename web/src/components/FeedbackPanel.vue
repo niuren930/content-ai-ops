@@ -176,7 +176,7 @@ watch([visible, tab, loading, creating], () => {
   <section class="page-section feedback-page" :aria-busy="busy || loading || reading">
     <div class="page-heading">
       <div>
-        <h1>{{ canRead ? '反馈与报表' : '业务导出' }}</h1>
+        <h1>{{ canRead ? '数据分析' : '业务导出' }}</h1>
         <p class="muted">{{ tab === 'report' ? '查看反馈趋势，选择图表中的数据可回到对应记录。' : tab === 'export' ? '生成当前权限范围内的业务摘要与明细。' : '按使用场景和内容版本跟进反馈，记录行动与处理结果。' }}</p>
       </div>
       <div v-if="canRead && tab !== 'export' && !creating" class="fb-row">
@@ -186,7 +186,7 @@ watch([visible, tab, loading, creating], () => {
     </div>
     <FeedbackCreate v-if="creating && canRead && canCreate" :key="context" v-model:busy="busy" v-bind="{ api, workspaceId, timezone, permissions, userId }" @cancel="creating = false" @saved="saved" />
     <template v-else>
-      <nav v-if="canRead" class="subnav-tabs" aria-label="反馈与报表">
+      <nav v-if="canRead" class="subnav-tabs" aria-label="数据分析">
         <button :class="{ active: tab === 'queue' }" :aria-pressed="tab === 'queue'" :disabled="busy" @click="tab = 'queue'">反馈记录</button>
         <button :class="{ active: tab === 'report' }" :aria-pressed="tab === 'report'" :disabled="busy" @click="tab = 'report'">统计分析</button>
         <button v-if="canExport" :class="{ active: tab === 'export' }" :aria-pressed="tab === 'export'" :disabled="busy" @click="tab = 'export'">业务导出</button>

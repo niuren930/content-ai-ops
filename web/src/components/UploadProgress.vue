@@ -53,7 +53,7 @@ function label(row: LocalUpload) {
   if (row.state === 'CANCELLED' || job?.status === 'CANCELLED') return '已取消'
   if (job?.status === 'QUARANTINED') return '已隔离'
   if (row.state === 'FAILED') return row.interrupted ? '传输异常' : '预检失败'
-  if (row.state === 'COMPLETED') return job?.status === 'IMPORTED' ? '已确认登记' : '预检通过'
+  if (row.state === 'COMPLETED') return job?.status === 'IMPORTED' ? (job.resultAssetId ? '已保存到内容库' : '已确认登记') : '预检通过'
   if (job?.status === 'CHECKING' || job?.status === 'UPLOADED' || percent(row) === 100) return '等待预检结果'
   return row.jobId || row.loaded ? '传输中' : '准备中'
 }
@@ -89,7 +89,7 @@ function label(row: LocalUpload) {
             <button v-if="row.state === 'QUEUED' || row.state === 'UPLOADING'" type="button" class="quiet" @click="emit('cancel', row)">取消该文件</button>
             <button v-if="row.state === 'FAILED' && row.interrupted" type="button" class="secondary" :disabled="busy || waiting" @click="emit('retry', row)">核对并重试</button>
             <template v-if="workspaceId && resultId(row)">
-              <button type="button" class="quiet" :disabled="busy || waiting" @click="emit('openAsset', resultId(row))">打开资产</button>
+              <button type="button" class="quiet" :disabled="busy || waiting" @click="emit('openAsset', resultId(row))">查看内容</button>
               <AssetShare :workspace-id="workspaceId" :asset-id="resultId(row)" :title="row.file.name" />
             </template>
             <LocalFilePreview v-else-if="row.state !== 'UPLOADING' && row.state !== 'QUEUED'" :file="row.file" />

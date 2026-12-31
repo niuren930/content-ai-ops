@@ -6,7 +6,7 @@ export function errorMessageOf(cause: unknown, fallback = '操作失败，请稍
     const guidance = cause.status === 409
       ? '请重新读取当前状态，核对冲突原因后再决定是否提交。'
       : cause.status === 403 || cause.status === 404
-        ? '可返回概览或切换工作空间；如需访问，请联系空间管理员核对权限与对象状态。'
+        ? '可返回首页或切换工作空间。如需访问，请联系空间管理员核对权限与对象状态。'
         : cause.status === 401
           ? '请重新登录后继续。'
           : cause.status === 0

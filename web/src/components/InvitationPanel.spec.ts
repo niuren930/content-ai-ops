@@ -34,6 +34,22 @@ describe('站内邀请', () => {
     wrapper.unmount()
   })
 
+  it('空收件箱支持主动核对，接受邀请只通知对应的空间', async () => {
+    const api = { invitations: vi.fn().mockResolvedValueOnce({ ...result, items: [] }).mockResolvedValue(result),
+      acceptInvitation: vi.fn().mockResolvedValue({ workspaceId: 'a' }) }
+    const wrapper = mount(InvitationPanel, { props: { api: api as unknown as PlatformApi, first: true } })
+    await flushPromises()
+    expect(wrapper.get('.join-team').text()).toContain('加入已有团队')
+    await wrapper.get('.join-team').trigger('click')
+    await flushPromises()
+    expect(api.invitations).toHaveBeenCalledTimes(2)
+    await wrapper.get('article button').trigger('click')
+    await flushPromises()
+    expect(api.acceptInvitation).toHaveBeenCalledWith(invitation)
+    expect(wrapper.emitted('joined')).toEqual([['a']])
+    wrapper.unmount()
+  })
+
   it('收件箱不能编辑角色，过期拒绝时不会切入未授权空间', async () => {
     const api = { invitations: vi.fn().mockResolvedValue(result), acceptInvitation: vi.fn().mockRejectedValue(new Error('邀请已失效')) }
     const wrapper = mount(InvitationPanel, { props: { api: api as unknown as PlatformApi } })

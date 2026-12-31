@@ -105,8 +105,19 @@ describe('快速上传', () => {
     expect(wrapper.text()).toContain('已隔离')
     expect(wrapper.text()).toContain('核对安全状态')
     expect(wrapper.emitted('changed')).toHaveLength(1)
-    await wrapper.findAll('button').find(button => button.text() === '打开资产')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '查看内容')!.trigger('click')
     expect(wrapper.emitted('openAsset')).toEqual([['a']])
+    wrapper.unmount()
+  })
+
+  it('全部上传成功后明确提示文件已保存，并允许直接查看', async () => {
+    const wrapper = await quick(api({
+      uploadJob: vi.fn().mockResolvedValue(readyJob),
+      confirmUploadJob: vi.fn().mockResolvedValue({ ...readyJob, status: 'IMPORTED', resultAssetId: 'new' }),
+    }), ['手册.txt'])
+    expect(wrapper.text()).toContain('已将 1 份草稿保存到内容库')
+    expect(wrapper.get('.transfer').text()).toContain('已保存到内容库')
+    expect(wrapper.get('.transfer').text()).toContain('查看内容')
     wrapper.unmount()
   })
 

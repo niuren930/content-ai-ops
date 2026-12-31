@@ -4,8 +4,8 @@ import { Sessions, act, createWorkspace, date, downloadBytes, fill, navigate, ro
 
 /** 通过资产目录进入独立详情并检查分区，确保后续只操作指定资产。 */
 async function openVersionPanel(page: Page, asset: string) {
-  await navigate(page, '内容资产')
-  await page.getByRole('searchbox', { name: '搜索资产标题' }).fill(asset)
+  await navigate(page, '内容库')
+  await page.getByRole('searchbox', { name: '搜索内容标题' }).fill(asset)
   await row(page.locator('.page-section').first(), asset).getByRole('button', { name: /管理文件|当前资产/ }).click()
   await expect(page).toHaveURL(/\/workspaces\/[^/]+\/assets\/[^/]+$/)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(asset)
@@ -37,7 +37,7 @@ async function openVersion(page: Page, asset: string, version: string) {
 
 /** 从页面登记和启用计划，需求修订在其后通过另一组可见表单追加。 */
 async function createPlan(page: Page, title: string, next = false) {
-  await navigate(page, '计划与缺口')
+  await navigate(page, '内容计划')
   await page.getByRole('button', { name: '新建计划', exact: true }).click()
   const form = page.locator('.planning-form').filter({ has: page.getByRole('button', { name: '创建计划草稿', exact: true }) })
   await fill(form, { '计划标题': title, '目标受众': 'consultants', '渠道': 'LOCAL', '地域': 'CN', '计划时区': 'Asia/Shanghai', '使用开始': date(next ? 25 : 8), '使用结束': date(next ? 35 : 15), '准备截止': date(next ? 18 : 1) })
@@ -47,7 +47,7 @@ async function createPlan(page: Page, title: string, next = false) {
 
 /** 看板只展示可见任务，明确选择目标后再操作独立详情。 */
 async function openWorkOrder(page: Page) {
-  await navigate(page, '制作与审核')
+  await navigate(page, '协作任务')
   await page.locator('.board-card').filter({ hasText: '浏览器案例补制' }).click()
   await expect(page).toHaveURL(/\/workspaces\/[^/]+\/work-orders\/[^/]+$/)
   await expect(page.locator('.work-order-summary h2')).toHaveText('浏览器案例补制')
@@ -85,14 +85,15 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
       const workspace = await createWorkspace(page, '浏览器合成空间')
       root = `/api/v1/workspaces/${workspace.id}`
       await sessions.addMembers(workspace)
-      await expect(page.getByRole('navigation')).not.toContainText('内容资产')
+      await expect(page.getByRole('navigation', { name: '工作空间功能' })).not.toContainText('内容库')
       const operator = await sessions.page('operator')
-      await expect(operator.getByRole('navigation')).not.toContainText('成员与权限')
+      await expect(operator.getByRole('navigation', { name: '工作空间功能' })).not.toContainText('成员与权限')
+      await expect(operator.getByRole('navigation', { name: '工作空间功能' }).getByRole('button', { name: '设置' })).toHaveCount(0)
     })
 
     await test.step('多文件上传、逐项失败和单项重试均由真实文件选择器完成', async () => {
       const operator = await sessions.page('operator')
-      await navigate(operator, '上传与导入')
+      await navigate(operator, '上传记录')
       await operator.getByLabel('选择待上传文件').setInputFiles([
         { name: 'guide-one.txt', mimeType: 'text/plain', buffer: Buffer.from('第一份独立合成指南') },
         { name: 'guide-two.txt', mimeType: 'text/plain', buffer: Buffer.from('第二份独立合成指南') },
@@ -219,7 +220,7 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
       const operator = await sessions.page('operator')
       const publisher = await sessions.page('publisher')
       const consumer = await sessions.page('consumer')
-      await navigate(operator, '发布与领取')
+      await navigate(operator, '内容分发')
       await operator.getByRole('button', { name: '创建发布清单', exact: true }).click()
       const form = operator.locator('form.release-form').filter({ has: operator.getByRole('heading', { name: '创建发布清单', exact: true }) })
       await form.getByLabel('来源计划').selectOption(plan.id)
@@ -230,10 +231,10 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
         await form.getByRole('button', { name: '加入清单', exact: true }).click()
       }
       release = await act<ReleaseView>(operator, 'POST', root + '/releases', () => form.getByRole('button', { name: '保存草稿', exact: true }).click(), 201)
-      await navigate(publisher, '发布与领取')
+      await navigate(publisher, '内容分发')
       release = await act<ReleaseView>(publisher, 'POST', /\/releases\/[^/]+\/lock$/, () => publisher.getByRole('button', { name: '锁定清单' }).click())
       await expect(publisher.getByRole('button', { name: '开放领取' })).toBeDisabled()
-      await navigate(consumer, '发布与领取')
+      await navigate(consumer, '领取中心')
       await consumer.getByRole('button', { name: '领取目录', exact: true }).click()
       await expect(consumer.locator('.release-card')).toHaveCount(0)
       await expect(consumer.getByText('当前没有匹配你受众组的开放清单，或尚未到开放窗口。', { exact: true })).toBeVisible()
@@ -247,8 +248,8 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
       }
       release = await act<ReleaseView>(publisher, 'POST', /\/releases\/[^/]+\/open$/, () => publisher.getByRole('button', { name: '开放领取' }).click())
       expect(release.status).toBe('OPEN')
-      await navigate(consumer, '概览')
-      await navigate(consumer, '发布与领取')
+      await navigate(consumer, '首页')
+      await navigate(consumer, '领取中心')
       await consumer.getByRole('button', { name: '领取目录', exact: true }).click()
       await expect(consumer.locator('.catalog-item')).toHaveCount(3)
       claim = await act<ClaimView>(consumer, 'POST', /\/items\/[^/]+\/claims$/, () => consumer.locator('.catalog-item').filter({ hasText: '案例稿 v2' }).getByRole('button', { name: '领取', exact: true }).click(), 201)
@@ -266,8 +267,8 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
       const operator = await sessions.page('operator')
       await registerVersion(operator, '浏览器指南一', '浏览器指南一未审核 v3')
       const publisher = await sessions.page('publisher')
-      await navigate(publisher, '概览')
-      await navigate(publisher, '发布与领取')
+      await navigate(publisher, '首页')
+      await navigate(publisher, '内容分发')
       await expect(publisher.locator('.release-summary')).toContainText('浏览器三项整包')
       await expect(publisher.locator('.release-summary')).not.toContainText('未审核 v3')
       const panel = await openVersion(publisher, order.title, order.publishedVersionId!)
@@ -278,15 +279,15 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
       const consumer = await sessions.page('consumer')
       await act(consumer, 'GET', oldDownload, () => consumer.locator('.claim-detail').getByRole('button', { name: '下载', exact: true }).click(), 403)
       await expect(consumer.getByRole('alert')).toBeVisible()
-      await navigate(consumer, '概览')
-      await navigate(consumer, '发布与领取')
+      await navigate(consumer, '首页')
+      await navigate(consumer, '领取中心')
       await consumer.getByRole('button', { name: '领取记录', exact: true }).click()
       await expect(row(consumer, claim.title)).toContainText('已失效')
       await row(consumer, claim.title).getByRole('button', { name: '查看详情' }).click()
       await expect(consumer.locator('.claim-detail')).toContainText('已失效')
       // 失效详情按当前权限可能不再返回文件；无论是否展示文件，都不能保留可点击的下载入口。
       await expect(consumer.locator('.claim-detail').locator('button:enabled').filter({ hasText: /^下载$/ })).toHaveCount(0)
-      await navigate(publisher, '发布与领取')
+      await navigate(publisher, '内容分发')
       await expect(publisher.getByText('待处置', { exact: true })).toHaveCount(3)
     })
 
@@ -294,13 +295,13 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
       const operator = await sessions.page('operator')
       const next = await createPlan(operator, '浏览器下一轮计划', true)
       const consumer = await sessions.page('consumer')
-      await navigate(consumer, '反馈与报表')
+      await navigate(consumer, '数据分析')
       await consumer.getByRole('button', { name: '登记反馈', exact: true }).click()
       await consumer.getByLabel('从领取记录带入').selectOption(claim.id)
       await fill(consumer, { '使用场景': '浏览器顾问复习培训', '反馈内容': '内容不适用，请下一轮修订' })
       const feedback = await act<FeedbackDetail>(consumer, 'POST', root + '/feedback', () => consumer.getByRole('button', { name: '提交反馈', exact: true }).click(), 201)
       expect(feedback.feedback.assetVersionId).toBe(order.publishedVersionId)
-      await navigate(operator, '反馈与报表')
+      await navigate(operator, '数据分析')
       await operator.getByRole('button', { name: /浏览器顾问复习培训/ }).click()
       await operator.getByRole('button', { name: '转为后续行动', exact: true }).click()
       const action = operator.locator('form.feedback-action-form').filter({ has: operator.getByRole('heading', { name: '转为后续行动' }) })

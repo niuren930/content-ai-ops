@@ -13,7 +13,7 @@ describe('请求失败恢复提示', () => {
 
   it.each([403, 404])('为拒绝访问 %s 提供安全出口且不推断对象存在', status => {
     const message = errorMessageOf(new ApiError('无法访问', status, 'DENIED', 'unknown'))
-    expect(message).toContain('返回概览或切换工作空间')
+    expect(message).toContain('返回首页或切换工作空间')
     expect(message).not.toContain('unknown')
     expect(message).not.toContain('对象存在')
   })

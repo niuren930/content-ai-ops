@@ -1,7 +1,17 @@
 import type { WorkspacePermission, WorkspaceRole } from '../types/api'
 
 /** 直接添加、邀请与配置使用相同的角色和权限影响说明。 */
-export const roleOptions: { value: WorkspaceRole; label: string; impact: string }[] = [
+export interface RoleOption {
+  /** 权限接口识别的角色代码。 */
+  value: WorkspaceRole
+  /** 成员看到的角色名。 */
+  label: string
+  /** 分配前展示的职责说明。 */
+  impact: string
+}
+
+/** 可分配角色目录，所有者身份单独维护。 */
+export const roleOptions: readonly RoleOption[] = [
   { value: 'ADMIN', label: '管理员', impact: '管理团队与策略，查看审计，无默认正文权限' },
   { value: 'OPERATOR', label: '运营负责人', impact: '管理内容、计划、制作、发布清单与反馈' },
   { value: 'PRODUCER', label: '制作人', impact: '制作草稿和上传文件，无发布权' },

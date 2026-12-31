@@ -49,6 +49,15 @@ export function useWorkspaceNavigation(platform: ReturnType<typeof usePlatform>,
     }
   }
 
+  /** 接受邀请后仅进入重新确认可见的空间，迟到的响应不覆盖主动导航。 */
+  async function enterJoinedWorkspace(workspaceId: string) {
+    const origin = route.value
+    const account = platform.user.value?.id
+    await platform.refreshWorkspace()
+    if (origin === route.value && isLoggedIn.value && account === platform.user.value?.id && !workspaceLoadFailed.value
+      && platform.workspaces.value.some(item => item.id === workspaceId)) await navigate('overview', workspaceId)
+  }
+
   /** 新建成功后直接进入文件登记，迟到的响应不覆盖主动离开的页面。 */
   async function createAsset(title: string) {
     const origin = route.value
@@ -94,5 +103,5 @@ export function useWorkspaceNavigation(platform: ReturnType<typeof usePlatform>,
       ? String(params.assetId ?? '') : ''
   })
   watch(detailId, id => { void platform.openDetail(id) }, { immediate: true })
-  return { navigate, openAsset, detailId, openOrder, orderId, createWorkspace, createAsset }
+  return { navigate, enterJoinedWorkspace, openAsset, detailId, openOrder, orderId, createWorkspace, createAsset }
 }

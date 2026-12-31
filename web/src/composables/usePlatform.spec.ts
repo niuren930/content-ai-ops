@@ -396,6 +396,19 @@ describe('工作空间路由与资产详情', () => {
     scope.stop()
   })
 
+  it('已有空间时接受邀请进入确认可见的团队，不向未加入的空间发请求', async () => {
+    const { router, platform, fetchImpl, navigation, scope } = await navigateTo('/workspaces/a/dashboard')
+    await navigation.enterJoinedWorkspace('b')
+    await flushPromises()
+    expect(platform.selectedWorkspaceId.value).toBe('b')
+    expect(router.currentRoute.value.path).toBe('/workspaces/b/dashboard')
+    await navigation.enterJoinedWorkspace('unknown')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/workspaces/b/dashboard')
+    expect(fetchImpl.mock.calls.some(([path]) => String(path).includes('unknown'))).toBe(false)
+    scope.stop()
+  })
+
   it('创建空间后保留新空间地址，新建资产后直达该资产详情', async () => {
     const target = { ...asset('b'), id: 'created' }
     const { router, platform, navigation, scope } = await navigateTo('/workspaces/a/dashboard', {

@@ -178,7 +178,7 @@ function edit(row: ReleaseView | null) {
   <section class="page-section distribution-page" :aria-busy="busy || loading || reading">
     <div class="page-heading">
       <div>
-        <h1>发布与领取</h1>
+        <h1>{{ canRead ? '内容分发' : '领取中心' }}</h1>
         <p class="muted">{{ internal ? '锁定正式版本，逐项核验渠道回执后开放领取。' : '领取向你开放的内容，查看文件和使用记录。' }}</p>
       </div>
       <button v-if="canRead && canManage && internal && !editing" type="button" class="primary" :disabled="busy || loading || reading" @click="edit(null)">创建发布清单</button>

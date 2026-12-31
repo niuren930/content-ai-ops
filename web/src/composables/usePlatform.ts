@@ -1,3 +1,4 @@
+import { canVisit } from '../constants/workspaceMenu'
 import { computed, ref, watch } from 'vue'
 import { errorMessageOf } from '../api/feedback'
 import { collectPages } from '../api/pagination'
@@ -127,15 +128,9 @@ export function usePlatform(client = new ApiClient()) {
     pendingFileOperations.value.clear()
   }
 
+  /** 页面可访问性与导航共用服务端返回的有效权限。 */
   function canOpenPage(nextPage: PageKey) {
-    return nextPage === 'overview' || (nextPage === 'assets' && can('ASSET_READ'))
-      || (nextPage === 'uploads' && can('FILE_WRITE'))
-      || (nextPage === 'planning' && can('PLAN_READ'))
-      || (nextPage === 'work-orders' && can('WORK_ORDER_READ'))
-      || (nextPage === 'distribution' && (can('RELEASE_READ') || can('CLAIM_READ')))
-      || (nextPage === 'feedback' && (can('FEEDBACK_READ') || can('EXPORT_DATA')))
-      || ((nextPage === 'members' || nextPage === 'settings') && can('WORKSPACE_MANAGE_MEMBERS'))
-      || (nextPage === 'audit' && can('WORKSPACE_VIEW_AUDIT'))
+    return canVisit(nextPage, permissions.value)
   }
 
   /** 标记一次文件操作进行中，避免多个并发请求相互提前清除忙碌状态。 */

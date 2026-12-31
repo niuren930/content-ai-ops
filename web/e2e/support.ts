@@ -48,8 +48,15 @@ export async function navigate(page: Page, name: string) {
     await refresh.click()
     await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false')
   }
-  await page.getByRole('navigation').getByRole('button', { name, exact: true }).click()
-  await expect(page.getByRole('navigation').getByRole('button', { name, exact: true })).toHaveAttribute('aria-current', 'page')
+  const menu = page.getByRole('navigation', { name: '工作空间功能' })
+  const settings = ['系统设置', '成员与权限', '审计记录'].includes(name)
+  if (settings) await menu.getByRole('button', { name: '设置', exact: true }).click()
+  const section = settings ? page.getByRole('navigation', { name: '空间设置' }) : menu
+  const target = section.getByRole('button', { name, exact: true })
+  const more = menu.getByRole('button', { name: '更多', exact: true })
+  if (!await target.isVisible() && await more.isVisible()) await more.click()
+  await target.click()
+  await expect(section.locator('button[aria-current="page"]')).toHaveText(name)
   await expect(page.locator('[aria-busy="true"]')).toHaveCount(0)
 }
 
@@ -75,9 +82,10 @@ export async function register(page: Page, account: Account) {
   await login(page, account)
 }
 
-/** 通过概览创建空间，返回真实响应身份用于后续页面选择及证据关联。 */
+/** 通过首页创建空间，返回真实响应身份用于后续页面选择及证据关联。 */
 export async function createWorkspace(page: Page, name: string) {
-  await navigate(page, '概览')
+  if (await page.locator('.first-use').isVisible()) await expect(page.getByRole('heading', { name: '你想怎么开始？' })).toBeVisible()
+  else await navigate(page, '首页')
   const expand = page.locator('.space-create:not([open]) summary')
   if (await expand.isVisible()) await expand.click()
   await page.getByLabel('工作空间名称').fill(name)

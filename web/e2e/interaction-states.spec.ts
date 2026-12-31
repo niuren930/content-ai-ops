@@ -44,7 +44,7 @@ test('浏览器验证键盘导航、离线输入保留、策略冲突恢复和�
       await context.close()
     }
 
-    await test.step('管理员邀请并重发，已有账号通过概览确认加入', async () => {
+    await test.step('管理员邀请并重发，已有账号通过首页确认加入', async () => {
       await navigate(page, '成员与权限')
       await page.getByRole('button', { name: '邀请管理' }).click()
       await page.getByLabel('受邀用户名').fill(sessions.accounts.consumer.username)
@@ -56,7 +56,8 @@ test('浏览器验证键盘导航、离线输入保留、策略冲突恢复和�
       await act(recipient, 'POST', /\/invitations\/[^/]+\/accept$/, () => recipient.getByRole('button', { name: '接受邀请' }).click())
       await expect(recipient.locator('.topbar h2')).toHaveText(first.name)
       await expect(recipient.getByRole('button', { name: '接受邀请' })).toHaveCount(0)
-      await expect(recipient.getByRole('navigation')).not.toContainText('成员与权限')
+      await expect(recipient.getByRole('navigation', { name: '工作空间功能' })).not.toContainText('成员与权限')
+      await expect(recipient.getByRole('navigation', { name: '工作空间功能' }).getByRole('button', { name: '设置' })).toHaveCount(0)
     })
 
     const second = await createWorkspace(page, '交互状态空间 B')

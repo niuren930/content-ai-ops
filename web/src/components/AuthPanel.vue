@@ -47,9 +47,9 @@ function submit() {
     <div class="auth-layout">
       <section class="auth-story">
         <div>
-          <p class="eyebrow">内容资产运营平台</p>
-          <h2>从一份初稿，<br />到团队的正式版本。</h2>
-          <p>集中管理素材、版本与使用许可，让每一次发布都有据可查。</p>
+          <p class="eyebrow">内容管理与团队协作</p>
+          <h2>整理你的文件，<br />与团队一起创作。</h2>
+          <p>从上传第一份文件开始，随时邀请成员一起制作、审核和分享。</p>
         </div>
         <img src="../editions.svg" alt="" />
       </section>

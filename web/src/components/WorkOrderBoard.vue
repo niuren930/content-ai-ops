@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { workOrderLabels } from '../constants/workOrderLabels'
+import { actionable, workOrderLabels } from '../constants/workOrderLabels'
 import { localInWorkspace } from '../api/time'
 import type { WorkOrder, WorkspacePermission, WorkOrderStatus } from '../types/api'
 import UiIcon from './UiIcon.vue'
@@ -29,15 +29,6 @@ let timer: ReturnType<typeof setInterval>
 onMounted(() => { timer = setInterval(() => { now.value = Date.now() }, 60_000) })
 onBeforeUnmount(() => clearInterval(timer))
 
-/** 只标记当前角色可以推进的任务，查看权限本身不产生待办。 */
-function actionable(order: WorkOrder) {
-  if (order.status === 'UNASSIGNED') return props.permissions.includes('WORK_ORDER_MANAGE')
-  if (order.status === 'IN_REVIEW') return order.reviewerId === props.userId && props.permissions.includes('WORK_ORDER_REVIEW')
-  if (order.status === 'APPROVED') return props.permissions.includes('ASSET_PUBLISH')
-  return order.assigneeId === props.userId && props.permissions.includes('WORK_ORDER_EXECUTE')
-    && ['ASSIGNED', 'IN_PROGRESS', 'CHANGES_REQUESTED'].includes(order.status)
-}
-
 /** 已发布与已取消任务不再标红，时间无效时也不误报。 */
 function deadline(order: WorkOrder) {
   if (['PUBLISHED', 'CANCELLED'].includes(order.status)) return ''
@@ -52,7 +43,7 @@ const dated = computed(() => props.orders.map(order => ({
 })))
 /** 两种视图共用同一组待办与时间标签。 */
 const rows = computed(() => dated.value.map(({ order, date }) => ({
-  order, date, mine: actionable(order), due: deadline(order),
+  order, date, mine: actionable(order, props.userId, props.permissions), due: deadline(order),
 })))
 const filters = computed(() => [
   { key: 'all', text: '全部任务', count: rows.value.length },

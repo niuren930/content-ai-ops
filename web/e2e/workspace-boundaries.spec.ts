@@ -20,7 +20,7 @@ async function denied(page: Page, path: string, status: number, hidden: string) 
 
 /** 两个空间分别经文件选择器上传同一内容，文件身份及重复候选必须保持隔离。 */
 async function upload(page: Page, root: string, filename = 'boundary.txt') {
-  await navigate(page, '上传与导入')
+  await navigate(page, '上传记录')
   await page.getByLabel('选择待上传文件').setInputFiles({ name: filename, mimeType: 'text/plain', buffer: Buffer.from('两个空间相同的合成正文') })
   await act(page, 'POST', root + '/upload-batches', () => page.getByRole('button', { name: '开始上传并预检' }).click(), 201)
   const queue = page.locator('.table-panel').filter({ has: page.getByRole('heading', { name: '上传队列', exact: true }) })
@@ -64,7 +64,7 @@ test('浏览器验证双空间六角色隔离、同文去重边界、显式拒�
     expect(skipped.resultAssetId ?? null).toBeNull()
     expect(skipped.duplicateAssets.map(asset => asset.assetId)).toContain(importedA.resultAssetId)
     expect(skipped.duplicateAssets.map(asset => asset.assetId)).not.toContain(importedB.resultAssetId)
-    await navigate(operatorA, '内容资产')
+    await navigate(operatorA, '内容库')
     await expect(operatorA.getByRole('table').first().locator('tbody tr')).toHaveCount(1)
 
     for (const actor of Object.keys(roles) as (keyof typeof roles)[]) {
@@ -76,11 +76,11 @@ test('浏览器验证双空间六角色隔离、同文去重边界、显式拒�
     await denied(operatorA, rootA + `/files/${importedB.fileId}/lifecycle`, 404, importedB.fileId!)
     await denied(operatorA, rootB + '/exports/business', 403, workspaceB.id)
     await denied(operatorA, rootB + '/exports/business/details', 403, workspaceB.id)
-    await navigate(operatorA, '内容资产')
+    await navigate(operatorA, '内容库')
     await expect(operatorA.getByRole('table').first()).not.toContainText('只属于空间 B 的私有标题')
 
     // 角色仍为运营，通过管理表单显式拒绝导出，旧页面按钮必须重新经过服务端权限判断。
-    await navigate(operatorA, '反馈与报表')
+    await navigate(operatorA, '数据分析')
     await operatorA.getByRole('button', { name: '业务导出' }).click()
     await navigate(page, '成员与权限')
     await row(page, first.accounts.operator.displayName).getByRole('button', { name: '配置角色与状态', exact: true }).click()
@@ -91,8 +91,8 @@ test('浏览器验证双空间六角色隔离、同文去重边界、显式拒�
     await act(operatorA, 'GET', rootA + '/exports/business/details', () => operatorA.getByRole('button', { name: '下载业务明细 JSON' }).click(), 403)
     await act(operatorA, 'GET', rootA + '/exports/business', () => operatorA.getByRole('button', { name: '生成导出摘要' }).click(), 403)
     await expect(operatorA.getByRole('alert')).toBeVisible()
-    await navigate(operatorA, '概览')
-    await navigate(operatorA, '反馈与报表')
+    await navigate(operatorA, '首页')
+    await navigate(operatorA, '数据分析')
     await expect(operatorA.getByRole('button', { name: '业务导出' })).toHaveCount(0)
     await expect(operatorA.getByRole('button', { name: '生成导出摘要' })).toHaveCount(0)
 

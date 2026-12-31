@@ -5,7 +5,7 @@ import type { Asset } from '../types/api'
 
 /** 发布状态与是否有修订草稿无关，以资产的正式版本指针为准。 */
 export const publicationLabels = {
-  PENDING: '待版本发布',
+  PENDING: '草稿',
   PUBLISHED: '已有正式版本',
   WITHDRAWN: '资产已撤回',
 } as const
@@ -25,8 +25,10 @@ export function useAssetCatalog(props: {
   assets: Asset[]
   /** 详情打开期间暂停目录请求。 */
   selectedAssetId: string
+  /** 从其他页面提交的空间内标题搜索，仅在进入目录时接收。 */
+  initialQuery?: string
 }) {
-  const query = ref('')
+  const query = ref(props.initialQuery ?? '')
   const filter = ref('')
   const sort = ref<'NEWEST' | 'OLDEST' | 'TITLE'>('NEWEST')
   const page = ref(0)

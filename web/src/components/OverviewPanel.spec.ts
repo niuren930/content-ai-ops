@@ -16,12 +16,53 @@ describe('工作台按实际权限引导', () => {
   it('无空间时直接创建，不显示未授权指标，不发出制作单查询', async () => {
     const list = vi.fn()
     const wrapper = mountOverview([], list, '')
-    expect(wrapper.get('h1').text()).toBe('创建第一个工作空间')
+    expect(wrapper.get('h1').text()).toBe('你想怎么开始？')
+    expect(wrapper.emitted('createWorkspace')).toBeUndefined()
+    await wrapper.get('.space-create summary').trigger('click')
+    await wrapper.get('button[aria-label="简洁"]').trigger('click')
     expect(wrapper.text()).not.toContain('未授权')
     await wrapper.get('input').setValue('  品牌组  ')
     await wrapper.get('input').trigger('keyup', { key: 'Enter' })
     expect(wrapper.emitted('createWorkspace')).toEqual([['品牌组', { mode: 'SIMPLE', joinAsProducer: false }]])
     expect(list).not.toHaveBeenCalled()
+  })
+
+  it('个人入口仅在明确点击后以简洁模式创建并兼任制作人，忙碌时防止重复创建', async () => {
+    const wrapper = mountOverview([], vi.fn(), '')
+    expect(wrapper.get('.space-create').attributes('open')).toBeUndefined()
+    expect(wrapper.emitted('createWorkspace')).toBeUndefined()
+    await wrapper.get('.personal').trigger('click')
+    expect(wrapper.emitted('createWorkspace')).toEqual([['我的空间', { mode: 'SIMPLE', joinAsProducer: true }]])
+    await wrapper.setProps({ busy: true })
+    expect(wrapper.get('.personal').attributes('disabled')).toBeDefined()
+    await wrapper.get('.personal').trigger('click')
+    expect(wrapper.emitted('createWorkspace')).toHaveLength(1)
+  })
+
+  it('团队入口默认仅管理空间，不把授予制作权限设为必选项', async () => {
+    const wrapper = mountOverview([], vi.fn(), '')
+    await wrapper.get('summary').trigger('click')
+    await wrapper.get('input[aria-label="工作空间名称"]').setValue('编辑部')
+    await wrapper.get('.creation-fields button.primary').trigger('click')
+    expect(wrapper.emitted('createWorkspace')).toEqual([['编辑部', { mode: 'TEAM', joinAsProducer: false }]])
+  })
+
+  it('跨页查找本人待办，排除更早截止但分给同事的任务', async () => {
+    const task = { status: 'IN_REVIEW', dueAt: '2026-12-03T02:00:00Z' }
+    const list = vi.fn().mockResolvedValueOnce({ hasMore: true, items: [
+      { ...task, title: '同事的任务', id: 'other', reviewerId: 'other' },
+    ] }).mockResolvedValue({ hasMore: false, items: [
+      { ...task, title: '等待我审核', id: 'mine', reviewerId: 'me', dueAt: '2026-12-04T02:00:00Z' },
+    ] })
+    const wrapper = mountOverview(['WORK_ORDER_READ','WORK_ORDER_REVIEW'], list)
+    await wrapper.setProps({ userId: 'me' })
+    await flushPromises()
+    expect(list).toHaveBeenLastCalledWith('a', '', 1, 100)
+    expect(wrapper.text()).toContain('我的待办')
+    expect(wrapper.text()).not.toContain('同事的任务')
+    expect(wrapper.get('.desk-item').text()).toContain('等待我审核')
+    await wrapper.get('.desk-item').trigger('click')
+    expect(wrapper.emitted('showOrder')).toEqual([['mine']])
   })
 
   it('管理账号只打开角色配置，不隐式授予上传权限', async () => {
@@ -59,7 +100,7 @@ describe('工作台按实际权限引导', () => {
     await flushPromises()
     expect(list).toHaveBeenLastCalledWith('b', '', 0, 100)
     expect(wrapper.text()).not.toContain('旧空间任务')
-    expect(wrapper.text()).toContain('当前列表没有进行中的制作单')
+    expect(wrapper.text()).toContain('暂无进行中的任务')
   })
 
   it('读取失败可重试，失败时不误报空列表', async () => {
@@ -67,10 +108,10 @@ describe('工作台按实际权限引导', () => {
     const wrapper = mountOverview(['WORK_ORDER_READ'], list)
     await flushPromises()
     expect(wrapper.find('[role="alert"]').exists()).toBe(true)
-    expect(wrapper.text()).not.toContain('当前列表没有进行中的制作单')
+    expect(wrapper.text()).not.toContain('暂无进行中的任务')
     await wrapper.get('.request-feedback button').trigger('click')
     await flushPromises()
     expect(list).toHaveBeenCalledTimes(2)
-    expect(wrapper.text()).toContain('当前列表没有进行中的制作单')
+    expect(wrapper.text()).toContain('暂无进行中的任务')
   })
 })

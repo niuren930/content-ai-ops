@@ -184,7 +184,7 @@ async function loadGapsForPlan() {
     const planId = createForm.planId
     const view = await props.api.getCoverage(props.workspaceId, planId)
     createCoverage.value = await withPlanGaps(props.api, props.workspaceId, planId, view, can('GAP_READ'), () => live)
-    if (createCoverage.value.stale) createError.value = '覆盖结果已过时，请先回到计划与缺口重新计算。'
+    if (createCoverage.value.stale) createError.value = '覆盖结果已过时，请先回到内容计划重新计算。'
   } catch (cause) {
     createError.value = messageOf(cause)
   } finally {
@@ -280,7 +280,7 @@ watch([() => createForm.path, showCreate], () => { createForm.targetAssetId = ''
   <section v-show="!orderId" :aria-busy="loading || createPending" class="page-section work-orders-page">
     <div class="page-heading">
       <div>
-        <h1>制作与审核</h1>
+        <h1>协作任务</h1>
         <p class="muted">按分工跟进交付、审核与发布。</p>
       </div>
       <div class="inline-form">

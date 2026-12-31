@@ -77,12 +77,12 @@ describe('AssetsPanel', () => {
 describe('资产创建失败恢复', () => {
   it('提交后保留原输入，失败结束忙碌后可原样重试，避免丢失命令参数', async () => {
     const wrapper = mount(AssetsPanel, { props: { assets: [asset], selectedAssetId: asset.id, assetFiles: [], assetFilesHasMore: false, busy: false, fileBusy: false, canCreate: true } })
-    await wrapper.get('input[aria-label="资产标题"]').setValue('待确认的草稿')
-    const submit = wrapper.findAll('button').find(button => button.text() === '新增资产')!
+    await wrapper.get('input[aria-label="内容标题"]').setValue('待确认的草稿')
+    const submit = wrapper.findAll('button').find(button => button.text() === '创建草稿')!
     await submit.trigger('click')
     await wrapper.setProps({ busy: true })
-    expect((wrapper.get('input[aria-label="资产标题"]').element as HTMLInputElement).value).toBe('待确认的草稿')
-    expect(wrapper.get('input[aria-label="资产标题"]').attributes('disabled')).toBeDefined()
+    expect((wrapper.get('input[aria-label="内容标题"]').element as HTMLInputElement).value).toBe('待确认的草稿')
+    expect(wrapper.get('input[aria-label="内容标题"]').attributes('disabled')).toBeDefined()
     await wrapper.setProps({ busy: false })
     await submit.trigger('click')
     expect(wrapper.emitted('createAsset')).toEqual([['待确认的草稿'], ['待确认的草稿']])
@@ -96,13 +96,13 @@ describe('资产筛选和状态', () => {
       assets: [asset, { ...asset, id: 'retired', title: '旧版 PDF', status: 'WITHDRAWN' }],
       selectedAssetId: asset.id, assetFiles: [file], assetFilesHasMore: false, busy: false, fileBusy: false,
     } })
-    expect(wrapper.get('.asset-list .pending').text()).toBe('待版本发布')
+    expect(wrapper.get('.asset-list .pending').text()).toBe('草稿')
     expect(wrapper.get('.asset-list .danger').text()).toBe('资产已撤回')
     expect(wrapper.get('.file-table').text()).toContain('扫描通过')
     expect(wrapper.get('.file-table').text()).toContain('未开始')
     await wrapper.get('input[type="search"]').setValue('pdf')
-    await wrapper.get('select').setValue('待版本发布')
-    expect(wrapper.get('.asset-list').text()).toContain('没有匹配的资产')
+    await wrapper.get('select').setValue('草稿')
+    expect(wrapper.get('.asset-list').text()).toContain('没有匹配的内容')
     expect(wrapper.get('.file-panel').text()).toContain('课程资产')
     expect(wrapper.emitted('selectAsset')).toBeUndefined()
     await wrapper.get('.asset-list .quiet').trigger('click')
@@ -130,7 +130,7 @@ describe('远程资产目录', () => {
     await flushPromises()
     expect(String(fetchImpl.mock.calls.at(-1)![0])).toContain('page=1&size=12')
     await wrapper.get('select[aria-label="资产排序"]').setValue('TITLE')
-    await wrapper.get('select[aria-label="筛选资产状态"]').setValue('待版本发布')
+    await wrapper.get('select[aria-label="筛选资产状态"]').setValue('草稿')
     await wrapper.get('input[type="search"]').setValue(' A%_& ')
     await vi.waitFor(() => expect(String(fetchImpl.mock.calls.at(-1)![0])).toBe(
       '/api/v1/workspaces/workspace-1/assets?page=0&size=12&title=A%25_%26&publication=PENDING&sort=TITLE',
@@ -163,7 +163,7 @@ describe('远程资产目录', () => {
     await wrapper.get('select[aria-label="资产排序"]').setValue('OLDEST')
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('服务不可用')
-    expect(wrapper.text()).not.toContain('暂无资产')
+    expect(wrapper.text()).not.toContain('暂无内容')
     await wrapper.get('[role="alert"] button').trigger('click')
     await flushPromises()
     finish(Response.json({ data: { items: [], page: 0, size: 12, hasMore: false } }))

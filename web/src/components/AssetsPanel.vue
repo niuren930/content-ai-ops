@@ -14,6 +14,8 @@ const props = withDefaults(defineProps<{
   api?: PlatformApi
   /** 当前目录所属空间，切换时由外壳重建面板。 */
   workspaceId?: string
+  /** 从首页或其他业务页带入当前空间的标题搜索。 */
+  initialQuery?: string
   /** 远程详情独立于列表，加载中为空。 */
   detailAsset?: Asset | null
   /** 无权限、已撤回或网络异常时提供返回和重试入口。 */
@@ -84,17 +86,17 @@ function submitAsset() {
   <section v-show="!selectedAssetId" class="page-section">
     <div class="page-heading">
       <div>
-        <h1>内容资产</h1>
-        <p class="muted">查找团队资料，管理文件、版本与发布状态。</p>
+        <h1>内容库</h1>
+        <p class="muted">{{ $slots.upload ? '上传文件，或先创建空白草稿。' : canCreate ? '填写标题即可创建草稿。' : '在这里查找和打开团队共享的内容。' }}</p>
       </div>
       <div v-if="props.canCreate" class="asset-create">
         <button v-if="$slots.upload" class="secondary" type="button" :aria-expanded="creating" @click="toggleCreate">
-          <UiIcon name="plus" />{{ creating ? '收起新建' : '新增资产' }}
+          <UiIcon name="plus" />{{ creating ? '收起新建' : '空白草稿' }}
         </button>
         <slot name="upload" />
         <div v-show="!$slots.upload || creating" class="inline-form">
-          <input ref="titleInput" v-model="title" maxlength="512" placeholder="资产标题" aria-label="资产标题" :disabled="props.busy" @keyup.enter="submitAsset" />
-          <button class="primary" type="button" :disabled="props.busy || !title.trim()" @click="submitAsset">{{ $slots.upload ? '创建草稿' : '新增资产' }}</button>
+          <input ref="titleInput" v-model="title" maxlength="512" placeholder="内容标题" aria-label="内容标题" :disabled="props.busy" @keyup.enter="submitAsset" />
+          <button class="primary" type="button" :disabled="props.busy || !title.trim()" @click="submitAsset">创建草稿</button>
         </div>
       </div>
     </div>
@@ -102,7 +104,7 @@ function submitAsset() {
     <div class="asset-filters">
       <div class="search-field">
         <UiIcon name="search" />
-        <input v-model="query" type="search" maxlength="512" aria-label="搜索资产标题" placeholder="搜索资产标题" />
+        <input v-model="query" type="search" maxlength="512" aria-label="搜索内容标题" placeholder="搜索内容标题" />
       </div>
       <select v-model="filter" aria-label="筛选资产状态">
         <option value="">全部状态</option>
@@ -119,19 +121,19 @@ function submitAsset() {
       </div>
     </div>
     <div class="asset-list" :aria-busy="loading">
-      <div v-if="loading" class="empty-state panel" role="status">正在读取资产…</div>
+      <div v-if="loading" class="empty-state panel" role="status">正在读取内容…</div>
       <div v-else-if="error" class="empty-state panel" role="alert">
         {{ error }}<button type="button" class="secondary" @click="retry++">重新读取</button>
       </div>
       <div v-else-if="!items.length" class="empty-state panel" role="status">
         <UiIcon :name="query || filter ? 'search' : 'assets'" />
         <template v-if="query || filter">
-          <strong>没有匹配的资产</strong>
+          <strong>没有匹配的内容</strong>
           <button class="quiet" type="button" @click="clearFilters">清除筛选</button>
         </template>
         <template v-else>
-          <strong>暂无资产</strong>
-          <span>{{ $slots.upload ? '用快速上传添加文件，或新增一份空白草稿。' : canCreate ? '在上方填写标题，创建第一份资产。' : '团队登记的内容会显示在这里。' }}</span>
+          <strong>暂无内容</strong>
+          <span>{{ $slots.upload ? '用快速上传添加文件，或新增一份空白草稿。' : canCreate ? '在上方填写标题，创建第一份草稿。' : '团队登记的内容会显示在这里。' }}</span>
         </template>
       </div>
       <div v-else-if="grid" class="asset-grid">
@@ -157,7 +159,7 @@ function submitAsset() {
       </div>
       <div v-else class="panel table-panel" tabindex="0" role="region" aria-label="资产列表，可横向滚动">
         <table>
-          <thead><tr><th>资产标题</th><th>发布状态</th><th>创建时间</th><th>操作</th></tr></thead>
+          <thead><tr><th>内容标题</th><th>发布状态</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="asset in items" :key="asset.id">
               <td>
@@ -181,7 +183,7 @@ function submitAsset() {
   </section>
 
   <section v-if="selectedAssetId" class="page-section">
-    <button type="button" class="quiet" @click="emit('selectAsset', '')"><UiIcon name="back" />返回资产列表</button>
+    <button type="button" class="quiet" @click="emit('selectAsset', '')"><UiIcon name="back" />返回内容库</button>
     <div v-if="detailError" class="panel empty-state" role="alert">
       {{ detailError }}<button class="secondary" type="button" @click="emit('retryDetail')">重试</button>
     </div>
@@ -192,7 +194,7 @@ function submitAsset() {
       @load-more-asset-files="emit('loadMoreAssetFiles')" @download-asset-file="emit('downloadAssetFile', $event)">
       <slot :asset="selectedAsset" />
     </AssetDetailPanel>
-    <p v-else role="status">正在读取资产详情…</p>
+    <p v-else role="status">正在读取内容详情…</p>
   </section>
 </template>
 

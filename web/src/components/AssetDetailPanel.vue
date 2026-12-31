@@ -111,13 +111,13 @@ function downloadLabel(status: AssetFile['securityStatus']) {
     <AssetActions :asset="asset" :api="api" :workspace-id="workspaceId" :writable="writable" @renamed="emit('renamed', $event)" />
   </header>
   <div v-if="canReadFiles" role="group" aria-label="资产详情分区" class="detail-switch">
-    <button type="button" :aria-pressed="!versions" @click="versions = false">候选文件</button>
+    <button type="button" :aria-pressed="!versions" @click="versions = false">{{ simple ? '文件' : '候选文件' }}</button>
     <button type="button" :aria-pressed="versions" @click="versions = true">版本、许可与审核</button>
   </div>
   <div v-if="canReadFiles" v-show="!versions" class="panel file-panel">
     <div class="file-panel__heading">
       <div>
-        <h2>候选文件</h2>
+        <h2>{{ simple ? '文件' : '候选文件' }}</h2>
         <p v-if="simple" class="muted">扫描通过后可以预览和下载。分享链接仅供已有权限的成员使用。</p>
         <p v-else class="muted">「{{ asset.title }}」的候选文件需登记为版本并通过审核后才能发布。</p>
       </div>
@@ -151,7 +151,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
       </div>
     </div>
 
-    <div class="file-table" tabindex="0" role="region" aria-label="候选文件，可横向滚动">
+    <div class="file-table" tabindex="0" role="region" :aria-label="simple ? '文件，可横向滚动' : '候选文件，可横向滚动'">
       <table>
         <thead>
           <tr>

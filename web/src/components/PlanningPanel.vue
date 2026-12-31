@@ -525,7 +525,7 @@ onMounted(() => { void loadPlans() })
   <section :aria-busy="pending" class="page-section planning-page">
     <div class="page-heading">
       <div>
-        <h1>计划与缺口</h1>
+        <h1>内容计划</h1>
         <p class="muted">安排内容需求，核对渠道就绪情况，从缺口派发制作任务。</p>
       </div>
       <div v-if="!showPlanForm && !showRequirementForm" class="inline-form">
