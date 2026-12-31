@@ -15,7 +15,6 @@ import com.contentaiops.platform.domain.asset.*;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.file.*;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
-import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.*;
@@ -174,8 +173,7 @@ public class AssetVersionApplicationService {
         var context = writeContext(workspaceId, assetId, actorId, WorkspacePermission.ASSET_WRITE, request);
         AssetVersion current = current(workspaceId, assetId, versionId, expectedVersion);
         // 仅制作人或运营角色可送审，避免越权提交他人稿件
-        if (!current.createdBy().equals(actorId)
-                && !context.membership().roles().contains(WorkspaceRole.OPERATOR)) {
+        if (!current.createdBy().equals(actorId) && ContentScope.restrictedWriter(context) != null) {
             throw new ApplicationExceptions.Forbidden("只能送审本人制作或获运营管理授权的稿件");
         }
         // 审核人必须是本空间有效成员并具备资产审核权限

@@ -32,7 +32,11 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             FROM membership m JOIN user_account u ON u.id = m.user_id
             JOIN workspace w ON w.id = m.workspace_id
             WHERE m.workspace_id = #{workspaceId} AND m.status = 'ACTIVE' AND u.status = 'ACTIVE'
-              AND EXISTS (SELECT 1 FROM membership_role r WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id AND r.role_code = 'REVIEWER')
+              AND (NOT EXISTS (SELECT 1 FROM membership_permission_deny d WHERE d.workspace_id=m.workspace_id AND d.user_id=m.user_id AND d.permission='ASSET_REVIEW')
+               AND EXISTS (SELECT 1 FROM membership_role r LEFT JOIN workspace_custom_role c
+                    ON c.workspace_id=r.workspace_id AND c.id=r.custom_role_id
+                    WHERE r.workspace_id=m.workspace_id AND r.user_id=m.user_id
+                    AND (r.role_code='REVIEWER' OR (c.enabled AND 'ASSET_REVIEW'=ANY(string_to_array(c.permissions,','))))))
             ORDER BY m.created_at, m.id LIMIT #{limit} OFFSET #{offset}
             """)
     List<MembershipEntity> reviewers(
@@ -92,9 +96,15 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             JOIN workspace w ON w.id = m.workspace_id
             JOIN user_account u ON u.id = m.user_id
             WHERE m.workspace_id = #{workspaceId} AND m.status = 'ACTIVE' AND u.status = 'ACTIVE'
-              AND EXISTS (SELECT 1 FROM membership_role r
-                WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id
-                  AND r.role_code IN ('PRODUCER','REVIEWER'))
+              AND ((NOT EXISTS (SELECT 1 FROM membership_permission_deny d WHERE d.workspace_id=m.workspace_id AND d.user_id=m.user_id AND d.permission='WORK_ORDER_EXECUTE')
+               AND EXISTS (SELECT 1 FROM membership_role r LEFT JOIN workspace_custom_role c
+                    ON c.workspace_id=r.workspace_id AND c.id=r.custom_role_id
+                    WHERE r.workspace_id=m.workspace_id AND r.user_id=m.user_id
+                    AND (r.role_code='PRODUCER' OR (c.enabled AND 'WORK_ORDER_EXECUTE'=ANY(string_to_array(c.permissions,',')))))) OR (NOT EXISTS (SELECT 1 FROM membership_permission_deny d WHERE d.workspace_id=m.workspace_id AND d.user_id=m.user_id AND d.permission='WORK_ORDER_REVIEW')
+               AND EXISTS (SELECT 1 FROM membership_role r LEFT JOIN workspace_custom_role c
+                    ON c.workspace_id=r.workspace_id AND c.id=r.custom_role_id
+                    WHERE r.workspace_id=m.workspace_id AND r.user_id=m.user_id
+                    AND (r.role_code='REVIEWER' OR (c.enabled AND 'WORK_ORDER_REVIEW'=ANY(string_to_array(c.permissions,',')))))))
             ORDER BY m.created_at, m.id
             LIMIT #{limit} OFFSET #{offset}
             """)

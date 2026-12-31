@@ -38,6 +38,12 @@ public enum AuditAction {
     MEMBERSHIP_ADD,
     /** 修改成员角色或有效状态。 */
     MEMBERSHIP_UPDATE,
+    /** 创建自定义角色。 */
+    ROLE_CREATE,
+    /** 修改权限、范围或启用状态。 */
+    ROLE_UPDATE,
+    /** 删除未使用的角色。 */
+    ROLE_DELETE,
     /** 查询资产列表。 */
     ASSET_LIST,
     /** 创建资产。 */

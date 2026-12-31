@@ -141,15 +141,15 @@ public class WorkspaceApplicationService {
             UUID workspaceId, String username, Set<String> roles, UUID actorId, RequestMetadata request) {
         WorkspaceContext context =
                 access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
-        Set<WorkspaceRole> assignedRoles = parseRoles(roles);
-        // OWNER 只能由创建工作空间产生，禁止通过成员管理显式分配
-        if (assignedRoles.contains(WorkspaceRole.OWNER)) {
-            throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE);
-        }
         // 锁定空间成员变更并在锁内复查权限，防止并发配置覆盖
         workspaces.lockMembershipChanges(workspaceId);
         access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
 
+        Set<WorkspaceRole> assignedRoles = parseRoles(workspaces, workspaceId, roles, Set.of());
+        // OWNER 只能由创建工作空间产生，禁止通过成员管理显式分配
+        if (assignedRoles.contains(WorkspaceRole.OWNER)) {
+            throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE);
+        }
         // 按规范化用户名查找已有用户，用户名不存在返回 404
         UserAccount user = users.findByUsername(username.trim().toLowerCase(Locale.ROOT))
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.USER_NOT_FOUND));
@@ -214,7 +214,7 @@ public class WorkspaceApplicationService {
         if (current.lockVersion() != expectedVersion) {
             throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
         }
-        Set<WorkspaceRole> assignedRoles = parseRoles(roles);
+        Set<WorkspaceRole> assignedRoles = parseRoles(workspaces, workspaceId, roles, current.roles());
         // 不允许通过更新操作授予或移除 OWNER 身份
         if (assignedRoles.contains(WorkspaceRole.OWNER) != current.roles().contains(WorkspaceRole.OWNER)) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.OWNER_ROLE_IMMUTABLE);
@@ -296,13 +296,18 @@ public class WorkspaceApplicationService {
         return saved;
     }
 
-    /** 将角色字符串集合解析为合法角色枚举集合，空集合或非法角色返回 400。 */
-    static Set<WorkspaceRole> parseRoles(Set<String> roles) {
+    /** 只匹配本空间的定义。停用角色可以解除或原样保留，不可新分配。 */
+    static Set<WorkspaceRole> parseRoles(
+            WorkspaceRepository repository, UUID workspaceId, Set<String> roles, Set<WorkspaceRole> existing) {
         if (roles == null || roles.isEmpty()) {
             throw new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE);
         }
+        var catalog = roles.stream().anyMatch(code -> code != null && code.startsWith("R_"))
+                ? repository.customRoles(workspaceId)
+                : java.util.List.<com.contentaiops.platform.domain.workspace.CustomRole>of();
         return roles.stream()
-                .map(role -> WorkspaceRole.parse(role)
+                .map(role -> WorkspaceRole.resolve(role, catalog)
+                        .filter(r -> r.definition() == null || r.definition().enabled() || existing.contains(r))
                         .orElseThrow(() -> new ApplicationExceptions.BadRequest(ErrorMessages.INVALID_WORKSPACE_ROLE)))
                 .collect(Collectors.toUnmodifiableSet());
     }

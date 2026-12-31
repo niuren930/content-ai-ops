@@ -58,6 +58,10 @@ public record WorkspaceMembership(
     public WorkspaceMembership {
         // 复制角色集合并规范化受众组，随后校验角色非空与并发版本非负
         roles = Set.copyOf(roles);
+        if (roles.stream()
+                .anyMatch(role -> role.definition() != null
+                        && !workspaceId.equals(role.definition().workspaceId())))
+            throw new IllegalArgumentException("不能分配其他空间的角色");
         enabledFeatures = Set.copyOf(enabledFeatures);
         deniedPermissions = deniedPermissions == null ? Set.of() : Set.copyOf(deniedPermissions);
         audienceGroups = normalizeAudiences(audienceGroups);
@@ -128,6 +132,37 @@ public record WorkspaceMembership(
         return roles.contains(WorkspaceRole.OPERATOR)
                 || roles.contains(WorkspaceRole.PUBLISHER)
                 || roles.contains(WorkspaceRole.VIEWER);
+    }
+
+    /** 范围只随同一角色授予的操作生效，宽读取和窄写入不叠加为宽写入。 */
+    public boolean workspaceGrant(WorkspacePermission permission) {
+        return allows(permission)
+                && roles.stream()
+                        .anyMatch(role -> role.definition() != null
+                                && role.definition().scope() == CustomRole.Scope.WORKSPACE
+                                && role.allows(permission));
+    }
+
+    /** 内置的空间读角色沿用历史规则，自定义角色按读取对象分别判断。 */
+    public boolean broadRead(WorkspacePermission permission) {
+        // 保留内置「制作人 + 只读负责人」查看团队上传任务的能力。
+        // 仅由自定义角色授予的操作不借用其他内置角色的读取范围。
+        return workspaceGrant(permission)
+                || (hasBroadReadRole()
+                        && allows(permission)
+                        && roles.stream().anyMatch(role -> role.definition() == null && role.allows(permission)));
+    }
+
+    /** 区分读取全部任务与仅查看自己受派任务。 */
+    public boolean allOrders() {
+        return roles.contains(WorkspaceRole.OPERATOR)
+                || roles.contains(WorkspaceRole.VIEWER)
+                || workspaceGrant(WorkspacePermission.WORK_ORDER_READ);
+    }
+
+    /** 只有运营或明确获得相应空间写权限者可以处理他人的内容。 */
+    public boolean broadWrite(WorkspacePermission permission) {
+        return roles.contains(WorkspaceRole.OPERATOR) || workspaceGrant(permission);
     }
 
     /** 成员是否有效。 */

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { Member, MemberAudienceUpdate, MemberUpdate, WorkspacePermission } from '../types/api'
-import { audienceError, audienceGroups, permissionLabels, roleLabel } from '../constants/memberRoles'
+import { audienceError, audienceGroups, permissionLabels } from '../constants/memberRoles'
 import { matchesText } from './distribution'
+import { useRoleOptions } from '../composables/useRoleOptions'
 import MemberRoles from './MemberRoles.vue'
 
 const props = defineProps<{
@@ -20,6 +21,7 @@ const emit = defineEmits<{
   audiences: [update: MemberAudienceUpdate]
   cancel: []
 }>()
+const { roleLabel } = useRoleOptions()
 const form = ref<HTMLFormElement>()
 const roles = ref([...props.member.roles])
 const status = ref(props.member.status)
@@ -83,7 +85,7 @@ function submit() {
           <label class="state">成员状态<select v-model="status"><option value="ACTIVE">有效</option><option value="DISABLED">停用</option></select></label>
         </div>
         <p v-if="member.roles.includes('OWNER')" class="muted">保留空间所有者身份，可额外选择业务角色。</p>
-        <MemberRoles v-model="roles" />
+        <MemberRoles v-model="roles" :denied="denied" />
         <details>
           <summary>当前生效权限 · {{ member.permissions.length }} 项</summary>
           <p class="muted">以下权限已扣除空间停用的功能和个人禁止项，保存后会重新计算。</p>

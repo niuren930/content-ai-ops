@@ -156,7 +156,7 @@ public class FeedbackApplicationService {
             UUID workspaceId, FeedbackStatus status, PageRequest page, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FEEDBACK_READ, request);
         // 非运营/发布/查看角色仅能查询本人提交的反馈
-        UUID reporterId = context.membership().hasBroadReadRole() ? null : actorId;
+        UUID reporterId = context.membership().broadRead(WorkspacePermission.FEEDBACK_READ) ? null : actorId;
         return PageResult.fromFetched(
                 feedbacks.list(workspaceId, reporterId, status, page.offset(), page.fetchSize()), page);
     }
@@ -381,7 +381,8 @@ public class FeedbackApplicationService {
 
     /** 非广泛阅读角色只能查看本人提交的反馈，其余按不存在隐藏。 */
     private void requireVisible(WorkspaceContext context, Feedback feedback) {
-        if (!context.membership().hasBroadReadRole() && !feedback.reporterId().equals(context.actorId())) {
+        if (!context.membership().broadRead(WorkspacePermission.FEEDBACK_READ)
+                && !feedback.reporterId().equals(context.actorId())) {
             throw new ApplicationExceptions.NotFound("反馈不存在");
         }
     }

@@ -253,7 +253,7 @@ paths:
   /api/v1/workspaces/{workspaceId}/invitations/{invitationId}/reissue:
     post:
       summary: "重新签发邀请"
-      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。沿用原账号、角色和受众，重新计算七天有效期并替换标识，原邀请立即失效。"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。沿用原账号、角色和受众，按角色最新权限重新签发，已停用角色不可重发。重新计算七天有效期并替换标识，原邀请立即失效。"
       security: [{ SaToken: [] }]
       tags: ["工作空间"]
       operationId: reissueInvitation
@@ -275,7 +275,7 @@ paths:
   /api/v1/workspaces/{workspaceId}/invitations/{invitationId}/accept:
     post:
       summary: "接受站内邀请"
-      description: "仅限指定账号。受邀人无需已有成员身份。复查签发人管理权限、有效期和成员唯一性，成功后旧标识失效。非本人或已消费的邀请返回 404，到期或签发人失权返回 409。"
+      description: "仅限指定账号。受邀人无需已有成员身份。复查签发人管理权限、有效期和成员唯一性，成功后旧标识失效。非本人或已消费的邀请返回 404，到期、签发人失权、角色已停用或签发后被修改时返回 409。"
       security: [{ SaToken: [] }]
       tags: ["工作空间"]
       operationId: acceptInvitation
@@ -359,6 +359,103 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/roles:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "查询角色与权限目录"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。返回当前空间自定义角色、内置权限模板和支持本人及受派范围的权限。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: listWorkspaceRoles
+      responses:
+        '200':
+          description: "查询角色与权限目录成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseRoleCatalog' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: "新建自定义角色"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。名称在空间内唯一，不得使用系统保留名或授予成员管理权限。创建时不传 lockVersion。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: createWorkspaceRole
+      requestBody:
+        required: true
+        description: "角色名称、职责、授权范围、操作权限和启用状态。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CustomRoleEdit' }
+      responses:
+        '201':
+          description: "新建自定义角色成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseCustomRole' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/roles/{roleId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - name: roleId
+        in: path
+        required: true
+        description: "当前空间自定义角色标识，不带 R_ 前缀。"
+        schema: { type: string, format: uuid }
+    put:
+      summary: "更新自定义角色"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。完整替换指定角色，必须提交读取时的 lockVersion。停用后保留成员关联并撤销该角色的授权，修改后的旧邀请须重发。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: updateWorkspaceRole
+      requestBody:
+        required: true
+        description: "角色名称、职责、授权范围、操作权限和启用状态。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CustomRoleEdit' }
+      responses:
+        '200':
+          description: "更新自定义角色成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseCustomRole' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      summary: "删除未使用的自定义角色"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS 权限。仅允许删除当前空间中没有成员或邀请引用的自定义角色。版本过期或仍有关联时返回 409。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: deleteWorkspaceRole
+      parameters:
+        - name: lockVersion
+          in: query
+          description: "最后读取到的角色版本，初始值为 0。"
+          required: true
+          schema: { type: integer, format: int64, minimum: 0 }
+      responses:
+        '204':
+          description: "删除未使用的自定义角色成功。"
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/members:
@@ -3173,8 +3270,9 @@ components:
       title: "空间成员配置"
       description: "空间角色、状态和操作权限；roles 是完整角色集合，permissions 是扣除空间停用模块及成员拒绝项后的允许操作，roleCode 仅作兼容展示。"
       type: object
-      required: [workspaceId, userId, username, displayName, roleCode, roles, permissions, audienceGroups, status, lockVersion]
+      required: [workspaceId, userId, username, displayName, roleCode, roles, permissions, audienceGroups, status, lockVersion, workspaceAssetWrite]
       properties:
+        workspaceAssetWrite: { type: boolean, description: "是否具有整个空间的资产写入权限，仍受版本与状态约束。" }
         deniedPermissions:
           type: array
           description: "明确禁止的操作权限，优先于任意角色组合的允许项。"
@@ -3222,11 +3320,76 @@ components:
           items: { type: string, minLength: 1, maxLength: 160, description: "受众组稳定标识。" }
         lockVersion: { type: integer, format: int64, minimum: 0, description: "读取到的成员配置乐观锁版本。" }
         status: { type: string, enum: [ACTIVE, DISABLED] , description: "空间成员状态：ACTIVE 启用、DISABLED 停用；停用后不再允许空间业务操作。"}
+    CustomRoleEdit:
+      title: "自定义角色配置"
+      description: "空间内的角色配置。按每项权限分别合并多个角色的数据范围，成员禁止项和已关闭模块优先。"
+      type: object
+      required: [name, scope, permissions, enabled]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64, description: "角色名称，在空间内忽略大小写后唯一。" }
+        description: { type: string, maxLength: 240, description: "选填的角色职责说明。" }
+        scope: { type: string, enum: [RELATED, WORKSPACE], description: "RELATED 限本人关联或受派的数据，WORKSPACE 为当前空间。审核、分派和领取规则仍然生效。" }
+        permissions:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: "角色授予的操作，不可包含 WORKSPACE_MANAGE_MEMBERS。RELATED 只可选择目录中 relatedPermissions 的子集。"
+          items: { $ref: '#/components/schemas/WorkspacePermission' }
+        enabled: { type: boolean, description: "停用后不授予权限，禁止新增分配，保留原有关联。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "创建时省略，更新时必填，版本不匹配返回 409。" }
+    CustomRoleView:
+      title: "自定义角色详情"
+      description: "带有稳定标识和版本的角色快照。"
+      allOf:
+        - $ref: '#/components/schemas/CustomRoleEdit'
+        - type: object
+          required: [id, code, lockVersion]
+          properties:
+            id: { type: string, format: uuid, description: "角色标识，用于更新和删除。" }
+            code: { type: string, pattern: '^R_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', description: "分配给成员和邀请时使用的角色代码。" }
+    RoleCatalog:
+      title: "角色目录"
+      type: object
+      description: "当前空间的角色和可配置权限。内置角色只读，不受空间模块开关过滤。"
+      required: [customRoles, builtIns, relatedPermissions]
+      properties:
+        customRoles:
+          type: array
+          description: "当前空间内所有自定义角色，包括已停用的角色。"
+          items: { $ref: '#/components/schemas/CustomRoleView' }
+        builtIns:
+          type: object
+          description: "以内置角色代码为键的操作权限列表。"
+          additionalProperties:
+            type: array
+            items: { $ref: '#/components/schemas/WorkspacePermission' }
+        relatedPermissions:
+          type: array
+          description: "支持限制到本人及受派数据的操作。"
+          items: { $ref: '#/components/schemas/WorkspacePermission' }
+    ApiResponseRoleCatalog:
+      title: "角色目录响应"
+      description: "统一响应信封，包含当前空间角色目录。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/RoleCatalog', description: "当前空间角色目录。" }
+    ApiResponseCustomRole:
+      title: "角色详情响应"
+      description: "统一响应信封，包含保存后的角色详情。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/CustomRoleView', description: "保存后的角色详情。" }
     WorkspaceRole:
       title: "空间角色代码"
-      description: "角色：OWNER 所有者、ADMIN 管理员、OPERATOR 运营、PRODUCER 制作人、REVIEWER 审核人、PUBLISHER 发布负责人、CONSUMER 内容使用者、VIEWER 只读成员。管理角色不自动获得正文权限。"
+      description: "角色：OWNER 所有者、ADMIN 管理员、OPERATOR 运营、PRODUCER 制作人、REVIEWER 审核人、PUBLISHER 发布负责人、CONSUMER 内容使用者、VIEWER 只读成员。自定义角色代码为 R_ 加小写 UUID，管理角色不自动获得正文权限。"
       type: string
-      enum: [OWNER, ADMIN, OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER, VIEWER]
+      pattern: '^(OWNER|ADMIN|OPERATOR|PRODUCER|REVIEWER|PUBLISHER|CONSUMER|VIEWER|R_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
     ApiResponseWorkspaceMetrics:
       title: "工作空间观测响应"
       description: "统一响应信封，包含当前空间的观测快照。"
@@ -3303,7 +3466,7 @@ components:
           minItems: 1
           maxItems: 7
           uniqueItems: true
-          items: { type: string, enum: [ADMIN, OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER, VIEWER] }
+          items: { type: string, pattern: '^(ADMIN|OPERATOR|PRODUCER|REVIEWER|PUBLISHER|CONSUMER|VIEWER|R_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$' }
         audienceGroups:
           type: array
           description: "接受后生效的受众组，省略或空集合表示未分配。"
@@ -3316,6 +3479,10 @@ components:
       type: object
       required: [id, workspaceId, workspaceName, username, roles, audienceGroups, issuedAt, expiresAt]
       properties:
+        customRoleNames:
+          type: object
+          description: "邀请涉及的自定义角色代码与名称对照，用于收件人确认角色。"
+          additionalProperties: { type: string }
         id: { type: string, format: uuid, description: "签发标识。" }
         workspaceId: { type: string, format: uuid, description: "目标空间标识。" }
         workspaceName: { type: string, description: "目标空间名称。" }
@@ -3328,7 +3495,7 @@ components:
           minItems: 1
           maxItems: 7
           uniqueItems: true
-          items: { type: string, enum: [ADMIN, OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER, VIEWER] }
+          items: { type: string, pattern: '^(ADMIN|OPERATOR|PRODUCER|REVIEWER|PUBLISHER|CONSUMER|VIEWER|R_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$' }
         audienceGroups:
           type: array
           description: "接受后生效的受众组，省略或空集合表示未分配。"
@@ -3622,7 +3789,7 @@ components:
           minItems: 1
           maxItems: 8
           uniqueItems: true
-          items: { type: string, enum: [ADMIN, OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER, VIEWER] }
+          items: { type: string, pattern: '^(ADMIN|OPERATOR|PRODUCER|REVIEWER|PUBLISHER|CONSUMER|VIEWER|R_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$' }
     UpdateMemberRequest:
       title: "更新成员请求"
       description: "更新成员请求，字段约束与业务含义见各属性说明。"

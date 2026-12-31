@@ -3,12 +3,14 @@ package com.contentaiops.platform.infrastructure.persistence.repository;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
+import com.contentaiops.platform.domain.workspace.CustomRole;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
 import com.contentaiops.platform.domain.workspace.WorkspaceFeature;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspaceMode;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
+import com.contentaiops.platform.infrastructure.mapper.CustomRoleMapper;
 import com.contentaiops.platform.infrastructure.mapper.MembershipMapper;
 import com.contentaiops.platform.infrastructure.mapper.WorkspaceMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.MembershipEntity;
@@ -32,16 +34,21 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     private final WorkspaceMapper workspaceMapper;
     private final MembershipMapper membershipMapper;
     private final Clock clock;
+    /** 空间内自定义角色的持久化映射。 */
+    private final CustomRoleMapper roleMapper;
 
     /** 分页查询工作空间内有效的审核员成员并还原为领域对象。 */
     public List<WorkspaceMembership> findReviewers(UUID workspaceId, long offset, int limit) {
-        return membershipMapper.reviewers(workspaceId, offset, limit).stream()
-                .map(this::toMembership)
-                .toList();
+        return hydrate(workspaceId, membershipMapper.reviewers(workspaceId, offset, limit));
     }
 
     /** 创建工作空间持久化适配器并注入工作空间、成员 Mapper 与时钟。 */
-    public WorkspaceRepositoryImpl(WorkspaceMapper workspaceMapper, MembershipMapper membershipMapper, Clock clock) {
+    public WorkspaceRepositoryImpl(
+            WorkspaceMapper workspaceMapper,
+            MembershipMapper membershipMapper,
+            Clock clock,
+            CustomRoleMapper roleMapper) {
+        this.roleMapper = roleMapper;
         this.workspaceMapper = workspaceMapper;
         this.membershipMapper = membershipMapper;
         this.clock = clock;
@@ -122,25 +129,20 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     /** 按工作空间与用户 ID 查询成员关系。 */
     @Override
     public Optional<WorkspaceMembership> findMembership(UUID workspaceId, UUID userId) {
-        return membershipMapper.selectForUser(workspaceId, userId).stream()
-                .findFirst()
-                .map(this::toMembership);
+        return hydrate(workspaceId, membershipMapper.selectForUser(workspaceId, userId)).stream()
+                .findFirst();
     }
 
     /** 按工作空间分页查询成员列表。 */
     @Override
     public List<WorkspaceMembership> findMembers(UUID workspaceId, long offset, int limit) {
-        return membershipMapper.selectMembers(workspaceId, offset, limit).stream()
-                .map(this::toMembership)
-                .toList();
+        return hydrate(workspaceId, membershipMapper.selectMembers(workspaceId, offset, limit));
     }
 
     /** 分页查询制作单可指派或审核的候选成员（PRODUCER/REVIEWER）。 */
     @Override
     public List<WorkspaceMembership> findWorkOrderCandidates(UUID workspaceId, long offset, int limit) {
-        return membershipMapper.workOrderCandidates(workspaceId, offset, limit).stream()
-                .map(this::toMembership)
-                .toList();
+        return hydrate(workspaceId, membershipMapper.workOrderCandidates(workspaceId, offset, limit));
     }
 
     /** 批量查询工作空间内用户的展示名称映射，空集合直接返回空映射。 */
@@ -274,8 +276,46 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 entity.getLockVersion());
     }
 
+    /** 解析角色时先核对空间，仅含内置角色的成员无需读取额外目录。 */
+    @Override
+    public List<CustomRole> customRoles(UUID workspaceId) {
+        return roleMapper.list(workspaceId).stream()
+                .map(CustomRoleMapper.Row::domain)
+                .toList();
+    }
+
+    /** 仅在角色关联中含有自定义代码时追加一次目录查询，分页共享快照。 */
+    private List<WorkspaceMembership> hydrate(UUID ws, List<MembershipEntity> rows) {
+        List<CustomRole> catalog =
+                rows.stream().anyMatch(row -> row.getRoleCodes().contains("R_")) ? customRoles(ws) : List.of();
+        return rows.stream().map(row -> toMembership(row, catalog)).toList();
+    }
+
+    /** 角色、关联成员的版本和审计共用同一事务。 */
+    @Override
+    public void saveRole(CustomRole role, Long expectedVersion) {
+        String grants = role.permissions().stream().sorted().map(Enum::name).collect(Collectors.joining(","));
+        try {
+            if (expectedVersion == null) roleMapper.insert(role, grants);
+            else {
+                if (roleMapper.update(role, grants, expectedVersion) != 1)
+                    throw new ApplicationExceptions.Conflict("角色已修改，请刷新重试");
+                roleMapper.expireMembers(role.workspaceId(), role.id());
+            }
+        } catch (DuplicateKeyException e) {
+            throw new ApplicationExceptions.Conflict("该空间已有同名角色");
+        }
+    }
+
+    /** 保留仍被成员或邀请引用的角色。 */
+    @Override
+    public void deleteRole(UUID workspaceId, UUID roleId, long version) {
+        if (roleMapper.delete(workspaceId, roleId, version) != 1)
+            throw new ApplicationExceptions.Conflict("角色已变更或仍有关联成员、邀请，请刷新并先解除关联");
+    }
+
     /** 将成员实体还原为领域对象，并校验数据库中的角色和状态枚举。 */
-    private WorkspaceMembership toMembership(MembershipEntity entity) {
+    private WorkspaceMembership toMembership(MembershipEntity entity, List<CustomRole> catalog) {
         return new WorkspaceMembership(
                 entity.getWorkspaceId(),
                 entity.getUserId(),
@@ -283,7 +323,7 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                 entity.getDisplayName(),
                 // 逗号拼接的角色代码拆分为不可变角色集合
                 Arrays.stream(entity.getRoleCodes().split(","))
-                        .map(WorkspaceRole::fromDatabase)
+                        .map(code -> WorkspaceRole.resolve(code, catalog).orElseThrow())
                         .collect(Collectors.toUnmodifiableSet()),
                 MembershipStatus.valueOf(entity.getStatus()),
                 // 受众组为空时还原为空集合，否则拆分逗号列表

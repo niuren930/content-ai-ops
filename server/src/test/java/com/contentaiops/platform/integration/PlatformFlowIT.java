@@ -769,6 +769,179 @@ class PlatformFlowIT {
     }
 
     /** 草稿改名按创建归属与版本双重限制，查看角色不扩大写入范围。 */
+    /** 自定义角色可单独分配，验证空间隔离、范围组合、冲突、停用和受保护的删除。 */
+    @Test
+    void customRoleLifecycleAndScope() throws Exception {
+        String owner = registerAndLogin("custom-role-owner");
+        String writer = registerAndLogin("custom-role-writer");
+        String ws = createWorkspace(owner, "角色测试");
+        String other = createWorkspace(owner, "其他空间");
+        String root = "/api/v1/workspaces/" + ws;
+        String roles = root + "/roles";
+        String create =
+                """
+          {"name":"编辑","scope":"RELATED","permissions":["ASSET_READ","ASSET_WRITE"],"enabled":true}
+          """;
+        mockMvc.perform(post(roles)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(create.replace("ASSET_WRITE", "WORKSPACE_MANAGE_MEMBERS")))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post(roles)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(create.replace("ASSET_WRITE", "PLAN_MANAGE")))
+                .andExpect(status().isBadRequest());
+        var result = mockMvc.perform(post(roles)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(create))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.lockVersion").value(0))
+                .andReturn();
+        String id = dataValue(result, "id"), code = dataValue(result, "code");
+        assertThat(code).isEqualTo("R_" + id);
+        mockMvc.perform(post(roles)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(create))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(roles).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.customRoles[0].code").value(code));
+        String username = dataValue(
+                mockMvc.perform(get("/api/v1/auth/me").header("satoken", writer))
+                        .andReturn(),
+                "username");
+        mockMvc.perform(post("/api/v1/workspaces/" + other + "/members")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("username", username, "roles", List.of(code)))))
+                .andExpect(status().isBadRequest());
+        var member = addMember(owner, ws, writer, List.of(code));
+        String uid = member.path("userId").asText();
+        assertThat(member.path("roleCode").asText()).isEqualTo(code);
+        mockMvc.perform(get(roles).header("satoken", writer)).andExpect(status().isForbidden());
+        String theirs = createAsset(owner, ws, "团队稿件");
+        String mine = createAsset(writer, ws, "个人稿件");
+        mockMvc.perform(get(root + "/assets/" + theirs).header("satoken", writer))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get(root + "/assets").header("satoken", writer))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(mine));
+        String update =
+                """
+          {"name":"空间阅读","scope":"WORKSPACE","permissions":["ASSET_READ"],"enabled":true,"lockVersion":0}
+          """;
+        mockMvc.perform(put(roles + "/" + id)
+                        .header("satoken", writer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(update))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/api/v1/workspaces/" + other + "/roles/" + id)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(update))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(put(roles + "/" + id)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(update))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lockVersion").value(1));
+        mockMvc.perform(put(roles + "/" + id)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(update))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(root + "/assets/" + theirs).header("satoken", writer))
+                .andExpect(status().isOk());
+        updateMember(owner, ws, uid, List.of(code, "PRODUCER"), "ACTIVE", 0).andExpect(status().isConflict());
+        updateMember(owner, ws, uid, List.of(code, "PRODUCER"), "ACTIVE", 1).andExpect(status().isOk());
+        mockMvc.perform(put(root + "/assets/" + theirs + "/title")
+                        .header("satoken", writer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"不可覆盖\",\"lockVersion\":0}"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(put(root + "/members/" + uid)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "roles",
+                                List.of(code),
+                                "status",
+                                "ACTIVE",
+                                "lockVersion",
+                                2,
+                                "deniedPermissions",
+                                List.of("ASSET_READ")))))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(root + "/assets").header("satoken", writer)).andExpect(status().isForbidden());
+        mockMvc.perform(put(roles + "/" + id)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(update.replace("true", "false").replace(":0", ":1")))
+                .andExpect(status().isOk());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                                roles + "/" + id + "?lockVersion=2")
+                        .header("satoken", owner))
+                .andExpect(status().isConflict());
+        updateMember(owner, ws, uid, List.of("CONSUMER"), "ACTIVE", 4).andExpect(status().isOk());
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+                                roles + "/" + id + "?lockVersion=2")
+                        .header("satoken", owner))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get(roles).header("satoken", owner))
+                .andExpect(jsonPath("$.data.customRoles").isEmpty());
+    }
+
+    /** 角色被修改后不能使用旧邀请接受新的授权。 */
+    @Test
+    void customRoleInvitationRequiresReissue() throws Exception {
+        String owner = registerAndLogin("role-invite-owner");
+        String target = registerAndLogin("role-invite-target");
+        String ws = createWorkspace(owner, "角色邀请");
+        String root = "/api/v1/workspaces/" + ws;
+        String body =
+                """
+          {"name":"资料员","scope":"RELATED","permissions":["ASSET_READ"],"enabled":true}
+          """;
+        var role = mockMvc.perform(post(root + "/roles")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String code = dataValue(role, "code");
+        String username = dataValue(
+                mockMvc.perform(get("/api/v1/auth/me").header("satoken", target))
+                        .andReturn(),
+                "username");
+        String path = root + "/invitations";
+        var invite = mockMvc.perform(post(path)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("roles", List.of(code), "username", username))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String id = dataValue(invite, "id");
+        mockMvc.perform(put(root + "/roles/" + dataValue(role, "id"))
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body.replace("RELATED", "WORKSPACE").replace("true}", "true,\"lockVersion\":0}")))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(path + "/" + id + "/accept").header("satoken", target))
+                .andExpect(status().isConflict());
+        String replacement = dataValue(
+                mockMvc.perform(post(path + "/" + id + "/reissue").header("satoken", owner))
+                        .andExpect(status().isOk())
+                        .andReturn(),
+                "id");
+        mockMvc.perform(post(path + "/" + replacement + "/accept").header("satoken", target))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.roles[0]").value(code));
+    }
+
     @Test
     void draftRenameChecksOwnershipWorkspaceAndVersion() throws Exception {
         String owner = registerAndLogin("rename-owner");

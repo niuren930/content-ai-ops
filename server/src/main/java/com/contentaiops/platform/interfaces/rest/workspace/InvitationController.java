@@ -4,6 +4,7 @@ import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.in.CurrentUser;
 import com.contentaiops.platform.application.workspace.InvitationService;
 import com.contentaiops.platform.domain.workspace.MemberInvitation;
+import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import com.contentaiops.platform.interfaces.rest.common.ApiResponse;
 import com.contentaiops.platform.interfaces.rest.common.PageResponse;
 import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
@@ -64,6 +65,7 @@ public class InvitationController {
      * @param workspaceName 用于确认加入的空间名称
      * @param username 受邀账号的登录名
      * @param roles 接受时生效的角色组合
+     * @param customRoleNames 仅当前邀请所含的自定义角色显示名称
      * @param audienceGroups 接受时生效的受众组
      * @param issuedAt 本次签发时间，含时区偏移
      * @param expiresAt 失效时间，含时区偏移，到达该时刻后不可接受
@@ -74,6 +76,7 @@ public class InvitationController {
             String workspaceName,
             String username,
             List<String> roles,
+            java.util.Map<String, String> customRoleNames,
             List<String> audienceGroups,
             OffsetDateTime issuedAt,
             OffsetDateTime expiresAt) {
@@ -84,7 +87,11 @@ public class InvitationController {
                     i.workspaceId(),
                     i.workspaceName(),
                     i.username(),
-                    i.roles().stream().map(Enum::name).sorted().toList(),
+                    i.roles().stream().map(WorkspaceRole::name).sorted().toList(),
+                    i.roles().stream()
+                            .filter(r -> r.definition() != null)
+                            .collect(java.util.stream.Collectors.toMap(
+                                    WorkspaceRole::name, r -> r.definition().name())),
                     i.audienceGroups().stream().sorted().toList(),
                     i.issuedAt(),
                     i.expiresAt());

@@ -89,7 +89,7 @@ public class AssetFileApplicationService {
             RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
         Asset asset = requireAsset(context.workspaceId(), assetId);
-        if (ContentScope.restrictedWriter(context) != null && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
+        if (ContentScope.restrictedFileWriter(context) != null && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
         }
         if (asset.status() != AssetStatus.DRAFT) {
@@ -117,7 +117,7 @@ public class AssetFileApplicationService {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
         files.lockForUse(workspaceId, fileId);
         Asset asset = requireAsset(context.workspaceId(), assetId);
-        if (ContentScope.restrictedWriter(context) != null && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
+        if (ContentScope.restrictedFileWriter(context) != null && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
         }
         if (asset.status() != AssetStatus.DRAFT) {
@@ -158,14 +158,15 @@ public class AssetFileApplicationService {
                     assetId);
             throw new ApplicationExceptions.Forbidden(ErrorMessages.ASSET_WITHDRAWN);
         }
-        if (ContentScope.restrictedActor(context) != null && !assets.isVisibleTo(workspaceId, assetId, actorId))
+        if (ContentScope.restrictedReader(context, WorkspacePermission.FILE_READ) != null
+                && !assets.isVisibleTo(workspaceId, assetId, actorId))
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
         if (assetFiles.isWorkOrderStagingAsset(workspaceId, assetId)
                 && !context.membership().roles().contains(WorkspaceRole.OPERATOR)
                 && !assets.isOwnedBy(workspaceId, assetId, actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
         }
-        var fetched = ContentScope.restrictedActor(context) == null
+        var fetched = ContentScope.restrictedReader(context, WorkspacePermission.FILE_READ) == null
                 ? assetFiles.findByAsset(context.workspaceId(), assetId, page.offset(), page.fetchSize())
                 : assetFiles.findVisibleByAsset(workspaceId, assetId, actorId, page.offset(), page.fetchSize());
         audit.recordReadSuccess(
@@ -184,7 +185,7 @@ public class AssetFileApplicationService {
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.FILE_NOT_FOUND));
         FileDownloadPolicy.ASSET.requireClean(file);
         if (!assetFiles.hasActiveAsset(context.workspaceId(), fileId)
-                || (ContentScope.restrictedActor(context) != null
+                || (ContentScope.restrictedReader(context, WorkspacePermission.FILE_READ) != null
                         && !assetFiles.hasAccessibleAsset(workspaceId, fileId, actorId))) {
             audit.recordDenied(
                     AuditContext.actor(context.workspaceId(), context.actorId(), request),

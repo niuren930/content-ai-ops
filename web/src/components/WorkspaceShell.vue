@@ -323,7 +323,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
             :files="props.assetFiles"
             :user-id="props.user?.id ?? ''"
             :permissions="props.permissions"
-            :operator="props.currentMembership?.roles.includes('OPERATOR') ?? false"
+            :operator="props.currentMembership?.workspaceAssetWrite ?? props.currentMembership?.roles.includes('OPERATOR') ?? false"
             @changed="emit('versionChanged')"
           />
         </template>
@@ -382,6 +382,8 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
       />
       <MembersPanel
         v-else-if="props.page === 'members' && can('WORKSPACE_MANAGE_MEMBERS')"
+        :api="props.api" :workspace-id="props.selectedWorkspaceId"
+        @refresh-self="emit('refreshWorkspace')"
         :state="props.adminList"
         :user-id="props.user?.id"
         @refresh="emit('readAdministration')"

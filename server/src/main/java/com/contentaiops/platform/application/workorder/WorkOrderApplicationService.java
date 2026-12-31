@@ -648,8 +648,7 @@ public class WorkOrderApplicationService {
     private void requireVisible(WorkspaceContext context, WorkOrder order) {
         WorkspaceMembership membership = context.membership();
         // 运营与查看者角色可访问全部制作单
-        boolean all = membership.roles().contains(WorkspaceRole.OPERATOR)
-                || membership.roles().contains(WorkspaceRole.VIEWER);
+        boolean all = membership.allOrders();
         if (all) return;
         // 制作人仅可见指派给本人的单据
         boolean producer = membership.allows(WorkspacePermission.WORK_ORDER_EXECUTE)

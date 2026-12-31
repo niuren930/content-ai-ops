@@ -3,6 +3,7 @@ export const auditActions: Record<string, string> = {
   AUTH_REGISTER: '注册账号', AUTH_LOGIN: '登录', AUTH_LOGOUT: '退出登录',
   WORKSPACE_FEATURES_UPDATE: '调整空间模式与功能',
   WORKSPACE_LIST: '查看空间列表', WORKSPACE_CREATE: '创建空间', WORKSPACE_ACCESS: '访问空间', WORKSPACE_ACTION: '空间操作鉴权',
+  ROLE_CREATE: '创建角色', ROLE_UPDATE: '修改角色配置', ROLE_DELETE: '删除角色',
   MEMBERSHIP_LIST: '查看成员列表', MEMBERSHIP_ADD: '添加成员', MEMBERSHIP_UPDATE: '更新成员配置',
   INVITATION_ISSUE: '发送邀请', INVITATION_REISSUE: '重发邀请', INVITATION_REVOKE: '撤销邀请', INVITATION_ACCEPT: '接受邀请',
   FILE_LIFECYCLE_READ: '查看文件生命周期', FILE_ARCHIVE: '归档文件', FILE_RESTORE: '恢复文件', FILE_PURGE: '物理清理文件',

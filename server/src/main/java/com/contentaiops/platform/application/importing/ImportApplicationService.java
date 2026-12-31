@@ -182,7 +182,7 @@ public class ImportApplicationService {
             var batch = uploadJobs
                     .findBatch(workspaceId, batchId)
                     .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
-            if (ContentScope.restrictedWriter(context) != null
+            if (ContentScope.restrictedFileWriter(context) != null
                     && !batch.createdBy().equals(actorId))
                 throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
             byte[] bytes = readAll(input);
@@ -215,7 +215,7 @@ public class ImportApplicationService {
                             .job()
                             .id());
             var job = requireVisible(context, id);
-            if (ContentScope.restrictedWriter(context) != null
+            if (ContentScope.restrictedFileWriter(context) != null
                     && !job.createdBy().equals(actorId))
                 throw new ApplicationExceptions.NotFound(ErrorMessages.IMPORT_JOB_NOT_FOUND);
             return new ImportJobDetail(job, importJobs.findRows(workspaceId, id));
@@ -242,7 +242,8 @@ public class ImportApplicationService {
         UploadBatch batch = uploadJobs
                 .findBatch(context.workspaceId(), batchId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
-        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId)) {
+        if (ContentScope.restrictedFileWriter(context) != null
+                && !batch.createdBy().equals(actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
         }
         String originalName = ContentFile.normalizeOriginalName(command.originalName());
@@ -265,13 +266,17 @@ public class ImportApplicationService {
         Map<String, String> mapping = planner.resolveMapping(parsed.headers(), requestedMapping);
         ZoneId zone = resolveZone(context.workspaceId());
         // 受派范围成员只能匹配本人上传的批次文件，候选资产也限定为本人可写范围。
-        UUID createdByFilter = ContentScope.restrictedActor(context);
+        UUID createdByFilter = ContentScope.restrictedReader(context, WorkspacePermission.FILE_WRITE);
         List<UploadJob> batchJobs = uploadJobs.listByBatch(context.workspaceId(), batchId, createdByFilter);
-        UUID ownerFilter = ContentScope.restrictedWriter(context);
+        // 导入匹配同时暴露资产标题并允许选作目标，只能取读取与编辑范围的交集。
+        UUID ownerFilter = ContentScope.restrictedActor(context) == null
+                ? ContentScope.restrictedWriter(context)
+                : context.actorId();
         ImportRowPlanner.CandidateLookup lookup = new ImportRowPlanner.CandidateLookup() {
             /** 查询同摘要文件已关联且当前用户可写的候选资产。 */
             @Override
             public List<ImportCandidate> byFile(UUID fileId) {
+                if (!context.membership().allows(WorkspacePermission.ASSET_READ)) return List.of();
                 return assets.findCandidatesByFile(context.workspaceId(), fileId, ownerFilter).stream()
                         .map(asset -> new ImportCandidate(
                                 asset.id(),
@@ -284,6 +289,7 @@ public class ImportApplicationService {
             /** 查询同名且当前用户可写的候选资产，用于提示同名异文。 */
             @Override
             public List<ImportCandidate> byTitle(String title) {
+                if (!context.membership().allows(WorkspacePermission.ASSET_READ)) return List.of();
                 return assets.findCandidatesByTitle(context.workspaceId(), title, ownerFilter).stream()
                         .map(asset -> new ImportCandidate(
                                 asset.id(), asset.title(), asset.status().name(), ImportCandidateReason.SAME_TITLE))
@@ -339,7 +345,7 @@ public class ImportApplicationService {
             UUID actorId,
             RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
-        UUID createdBy = ContentScope.restrictedActor(context);
+        UUID createdBy = ContentScope.restrictedReader(context, WorkspacePermission.FILE_WRITE);
         List<ImportJob> fetched =
                 importJobs.list(context.workspaceId(), createdBy, batchId, status, page.offset(), page.fetchSize());
         return PageResult.fromFetched(fetched, page);
@@ -386,7 +392,8 @@ public class ImportApplicationService {
         ImportJob job = importJobs
                 .lockById(context.workspaceId(), importJobId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.IMPORT_JOB_NOT_FOUND));
-        if (ContentScope.restrictedWriter(context) != null && !job.createdBy().equals(actorId)) {
+        if (ContentScope.restrictedFileWriter(context) != null
+                && !job.createdBy().equals(actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.IMPORT_JOB_NOT_FOUND);
         }
         List<ImportRow> rows = importJobs.findRows(context.workspaceId(), job.id());
@@ -820,7 +827,8 @@ public class ImportApplicationService {
         ImportJob job = importJobs
                 .findById(context.workspaceId(), importJobId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.IMPORT_JOB_NOT_FOUND));
-        if (ContentScope.restrictedActor(context) != null && !job.createdBy().equals(context.actorId())) {
+        if (ContentScope.restrictedReader(context, WorkspacePermission.FILE_WRITE) != null
+                && !job.createdBy().equals(context.actorId())) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.IMPORT_JOB_NOT_FOUND);
         }
         return job;

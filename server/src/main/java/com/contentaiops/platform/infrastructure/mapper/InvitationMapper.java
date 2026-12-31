@@ -53,7 +53,7 @@ public interface InvitationMapper {
             OffsetDateTime issuedAt,
             OffsetDateTime expiresAt) {
         /** 数据库只接受已知角色，空受众不产生授权。 */
-        public MemberInvitation invitation() {
+        public MemberInvitation invitation(List<com.contentaiops.platform.domain.workspace.CustomRole> catalog) {
             return new MemberInvitation(
                     id,
                     workspaceId,
@@ -62,7 +62,7 @@ public interface InvitationMapper {
                     username,
                     issuerId,
                     Arrays.stream(roleCodes.split(","))
-                            .map(WorkspaceRole::fromDatabase)
+                            .map(code -> WorkspaceRole.resolve(code, catalog).orElseThrow())
                             .collect(Collectors.toUnmodifiableSet()),
                     audienceGroups.isEmpty() ? Set.of() : Set.of(audienceGroups.split(",")),
                     issuedAt,

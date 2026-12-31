@@ -121,7 +121,7 @@ export interface AssetFile {
 }
 
 /** 工作空间成员信息。 */
-export type WorkspaceRole = 'OWNER' | 'ADMIN' | 'OPERATOR' | 'PRODUCER' | 'REVIEWER' | 'PUBLISHER' | 'CONSUMER' | 'VIEWER'
+export type WorkspaceRole = `R_${string}` | 'OWNER' | 'ADMIN' | 'OPERATOR' | 'PRODUCER' | 'REVIEWER' | 'PUBLISHER' | 'CONSUMER' | 'VIEWER'
 export type WorkspacePermission = 'WORKSPACE_MANAGE_MEMBERS' | 'WORKSPACE_VIEW_AUDIT' | 'ASSET_READ' | 'ASSET_WRITE' | 'ASSET_REVIEW' | 'ASSET_PUBLISH' | 'ASSET_WITHDRAW' | 'FILE_READ' | 'FILE_WRITE' | 'PLAN_READ' | 'PLAN_MANAGE' | 'COVERAGE_RUN' | 'GAP_READ' | 'GAP_MANAGE' | 'WORK_ORDER_READ' | 'WORK_ORDER_CREATE' | 'WORK_ORDER_EXECUTE' | 'WORK_ORDER_MANAGE' | 'WORK_ORDER_REVIEW' | 'RELEASE_READ' | 'RELEASE_MANAGE' | 'RELEASE_CONTROL' | 'CLAIM_READ' | 'CLAIM_USE' | 'FEEDBACK_CREATE' | 'FEEDBACK_READ' | 'FEEDBACK_MANAGE' | 'EXPORT_DATA'
 
 export interface SourceLicense {
@@ -450,7 +450,45 @@ export interface AdminListState {
   notice: string
 }
 
+/** 自定义角色按稳定代码分配，显示名可独立修改。 */
+export interface RoleDraft {
+  /** 空间内唯一名称。 */
+  name: string
+  /** 面向管理员的职责说明。 */
+  description: string
+  /** 仅作用于本角色勾选的操作。 */
+  scope: 'RELATED' | 'WORKSPACE'
+  /** 明确授予的权限，不含成员管理。 */
+  permissions: WorkspacePermission[]
+  /** 停用时保留成员关联。 */
+  enabled: boolean
+  /** 编辑时必须提交最近一次读到的版本。 */
+  lockVersion?: number
+}
+
+/** 服务端确认的自定义角色。 */
+export interface CustomRole extends RoleDraft {
+  /** 编辑和删除使用的标识。 */
+  id: string
+  /** 成员和邀请使用的角色代码。 */
+  code: WorkspaceRole
+  /** 乐观锁版本。 */
+  lockVersion: number
+}
+
+/** 当前工作空间管理员可读取的角色目录。 */
+export interface RoleCatalog {
+  /** 当前空间的全部业务角色。 */
+  customRoles: CustomRole[]
+  /** 内置角色用于查看及复制，不可修改。 */
+  builtIns: Partial<Record<WorkspaceRole, WorkspacePermission[]>>
+  /** 支持按本人和受派关系限制的操作。 */
+  relatedPermissions: WorkspacePermission[]
+}
+
 export interface Member {
+  /** 当前成员具备跨归属编辑资产的操作权。 */
+  workspaceAssetWrite?: boolean
   workspaceId: string
   userId: string
   username: string
@@ -922,6 +960,8 @@ export interface MemberInvitation {
   workspaceName: string
   /** 已注册的受邀用户名。 */
   username: string
+  /** 收件箱只读该邀请引用的自定义角色名。 */
+  customRoleNames?: Record<string, string>
   /** 接受后授予的角色。 */
   roles: WorkspaceRole[]
   /** 接受后生效的受众组。 */

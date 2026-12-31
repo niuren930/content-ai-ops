@@ -66,8 +66,8 @@ public class UploadSessionService {
         jobs.lockBatch(workspaceId, batchId);
         var batch =
                 jobs.findBatch(workspaceId, batchId).orElseThrow(() -> new ApplicationExceptions.NotFound("上传批次不存在"));
-        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId))
-            throw new ApplicationExceptions.NotFound("上传批次不存在");
+        if (ContentScope.restrictedFileWriter(context) != null
+                && !batch.createdBy().equals(actorId)) throw new ApplicationExceptions.NotFound("上传批次不存在");
         if (jobs.batchClosed(workspaceId, batchId)) throw new ApplicationExceptions.Conflict("批次已经取消，不能继续上传");
         String normalized = ContentFile.normalizeOriginalName(name);
         String declared = mime == null || mime.isBlank() ? "" : ContentFile.normalizeMimeType(mime);

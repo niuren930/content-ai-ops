@@ -8,6 +8,8 @@ export interface RoleOption {
   label: string
   /** 分配前展示的职责说明。 */
   impact: string
+  /** 停用项仅允许从原有成员身上解除。 */
+  disabled?: boolean
 }
 
 /** 可分配角色目录，所有者身份单独维护。 */

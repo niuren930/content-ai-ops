@@ -310,7 +310,7 @@ public class ClaimApplicationService {
             UUID workspaceId, UUID releaseId, PageRequest page, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_READ, request);
         // 运营、发布、只读角色可查看全部领取记录；其他角色限定为本人消费的领取
-        UUID consumerId = context.membership().hasBroadReadRole() ? null : actorId;
+        UUID consumerId = context.membership().broadRead(WorkspacePermission.CLAIM_READ) ? null : actorId;
         List<Claim> fetched =
                 distribution.listClaims(workspaceId, consumerId, releaseId, page.offset(), page.fetchSize());
         PageResult<Claim> pageResult = PageResult.fromFetched(fetched, page);
@@ -427,7 +427,8 @@ public class ClaimApplicationService {
      */
     private void requireClaimVisible(WorkspaceContext context, Claim claim) {
         // 不可见时按记录不存在处理，避免泄露他人领取信息
-        if (!context.membership().hasBroadReadRole() && !claim.consumerId().equals(context.actorId())) {
+        if (!context.membership().broadRead(WorkspacePermission.CLAIM_READ)
+                && !claim.consumerId().equals(context.actorId())) {
             throw new ApplicationExceptions.NotFound("领取记录不存在");
         }
     }

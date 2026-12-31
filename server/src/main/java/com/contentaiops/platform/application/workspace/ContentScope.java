@@ -2,7 +2,6 @@ package com.contentaiops.platform.application.workspace;
 
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
-import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -14,13 +13,22 @@ public final class ContentScope {
 
     /** 返回内容读取范围受限的操作人 ID；运营/发布/查看角色可读全部内容并返回 null。 */
     public static UUID restrictedActor(WorkspaceContext context) {
-        return context.membership().hasBroadReadRole() ? null : context.actorId();
+        return restrictedReader(context, WorkspacePermission.ASSET_READ);
+    }
+
+    /** 将范围绑定到具体读取动作，避免不同角色叠加后扩张其他资源的权限。 */
+    public static UUID restrictedReader(WorkspaceContext context, WorkspacePermission permission) {
+        return context.membership().broadRead(permission) ? null : context.actorId();
+    }
+
+    /** 文件写入范围与内容标题、版本写入权限分别计算。 */
+    public static UUID restrictedFileWriter(WorkspaceContext context) {
+        return context.membership().broadWrite(WorkspacePermission.FILE_WRITE) ? null : context.actorId();
     }
 
     /** 根据角色与权限汇总制作单列表读取范围标识（ALL 或逗号分隔的角色范围）。 */
     public static String workOrderScope(WorkspaceMembership membership) {
-        if (membership.roles().contains(WorkspaceRole.OPERATOR)
-                || membership.roles().contains(WorkspaceRole.VIEWER)) {
+        if (membership.allOrders()) {
             return "ALL";
         }
         List<String> scopes = new ArrayList<>();
@@ -30,8 +38,8 @@ public final class ContentScope {
         return String.join(",", scopes);
     }
 
-    /** 返回制作写入范围受限的操作人 ID；仅运营角色可写全部资产，其余角色返回本人 ID。 */
+    /** 返回制作写入范围受限的操作人 ID；运营角色或具有空间资产写授权者可写全部资产，其余角色返回本人 ID。 */
     public static UUID restrictedWriter(WorkspaceContext context) {
-        return context.membership().roles().contains(WorkspaceRole.OPERATOR) ? null : context.actorId();
+        return context.membership().broadWrite(WorkspacePermission.ASSET_WRITE) ? null : context.actorId();
     }
 }

@@ -72,7 +72,7 @@ public class BusinessExportApplicationService {
                 json.writeArrayFieldStart(section.key());
                 exports.details(
                         context.workspaceId(),
-                        ContentScope.restrictedActor(context),
+                        ContentScope.restrictedReader(context, section.permission()),
                         context.actorId(),
                         ContentScope.workOrderScope(member),
                         section,
@@ -100,30 +100,39 @@ public class BusinessExportApplicationService {
         // 校验导出权限，后续各业务数量按成员拥有的读权限逐项裁剪
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.EXPORT_DATA, request);
         WorkspaceMembership membership = context.membership();
-        WorkspaceDataCounts counts = exports.counts(workspaceId, ContentScope.restrictedActor(context));
+        // 摘要的文件、反馈和资产范围可能不同，同一范围只查一次。
+        var assetActor = ContentScope.restrictedActor(context);
+        var fileActor = ContentScope.restrictedReader(context, WorkspacePermission.FILE_READ);
+        var feedbackActor = ContentScope.restrictedReader(context, WorkspacePermission.FEEDBACK_READ);
+        WorkspaceDataCounts counts = exports.counts(workspaceId, assetActor);
+        WorkspaceDataCounts alternate =
+                java.util.Objects.equals(assetActor, fileActor) && java.util.Objects.equals(assetActor, feedbackActor)
+                        ? counts
+                        : exports.counts(workspaceId, assetActor == null ? actorId : null);
+        var fileCounts = java.util.Objects.equals(assetActor, fileActor) ? counts : alternate;
+        var feedbackCounts = java.util.Objects.equals(assetActor, feedbackActor) ? counts : alternate;
         Map<String, Long> visible = new LinkedHashMap<>();
         if (membership.allows(WorkspacePermission.WORKSPACE_VIEW_AUDIT)) visible.put("members", counts.members());
         if (membership.allows(WorkspacePermission.ASSET_READ)) {
             visible.put("assets", counts.assets());
             visible.put("assetVersions", counts.assetVersions());
         }
-        if (membership.allows(WorkspacePermission.FILE_READ)) visible.put("contentFiles", counts.contentFiles());
+        if (membership.allows(WorkspacePermission.FILE_READ)) visible.put("contentFiles", fileCounts.contentFiles());
         if (membership.allows(WorkspacePermission.PLAN_READ)) visible.put("plans", counts.plans());
         if (membership.allows(WorkspacePermission.RELEASE_READ)) visible.put("releases", counts.releases());
         // 领取数量仅对具备领取读权限且属于运营/发布/查看角色的成员可见
-        if (membership.allows(WorkspacePermission.CLAIM_READ) && membership.hasBroadReadRole()) {
+        if (membership.allows(WorkspacePermission.CLAIM_READ) && membership.broadRead(WorkspacePermission.CLAIM_READ)) {
             visible.put("claims", counts.claims());
         }
-        if (membership.allows(WorkspacePermission.FEEDBACK_READ)) visible.put("feedbacks", counts.feedbacks());
+        if (membership.allows(WorkspacePermission.FEEDBACK_READ)) visible.put("feedbacks", feedbackCounts.feedbacks());
         if (membership.allows(WorkspacePermission.WORKSPACE_VIEW_AUDIT)) {
             visible.put("auditEvents", counts.auditEvents());
         }
         // 无文件读权限时不返回文件清单；受清单上限截断或数量不一致时标记不完整
         boolean fileReadable = membership.allows(WorkspacePermission.FILE_READ);
-        List<FileManifestEntry> manifest = fileReadable
-                ? exports.fileManifest(workspaceId, ContentScope.restrictedActor(context), 0, MANIFEST_LIMIT)
-                : List.of();
-        boolean complete = fileReadable && manifest.size() == counts.contentFiles();
+        List<FileManifestEntry> manifest =
+                fileReadable ? exports.fileManifest(workspaceId, fileActor, 0, MANIFEST_LIMIT) : List.of();
+        boolean complete = fileReadable && manifest.size() == fileCounts.contentFiles();
         BusinessExport result =
                 new BusinessExport(workspaceId, OffsetDateTime.now(clock), Map.copyOf(visible), manifest, complete);
         // 导出预览属于读取行为，记录读取成功审计

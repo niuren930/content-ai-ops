@@ -1,5 +1,6 @@
 package com.contentaiops.platform.application.port.out.workspace;
 
+import com.contentaiops.platform.domain.workspace.CustomRole;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
 import com.contentaiops.platform.domain.workspace.WorkspaceFeature;
@@ -19,6 +20,13 @@ import java.util.UUID;
  * <p>多租户约束：按 ID 定位成员关系时必须同时携带 workspaceId 与 userId。
  */
 public interface WorkspaceRepository {
+    /** 读取同空间定义供权限计算和角色管理。 */
+    List<CustomRole> customRoles(UUID workspaceId);
+    /** 预期版本为空时新建，否则按乐观锁修改。 */
+    void saveRole(CustomRole role, Long expectedVersion);
+    /** 仅移除未被使用的角色。 */
+    void deleteRole(UUID workspaceId, UUID roleId, long version);
+
     /** 创建工作空间并建立创建者的所有者成员关系。 */
     default Workspace create(String name, String timezone, UUID actorUserId) {
         return create(name, timezone, actorUserId, WorkspaceMode.ENTERPRISE, false);

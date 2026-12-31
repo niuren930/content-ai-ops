@@ -95,7 +95,7 @@ public class InvitationService {
                     user.id(),
                     user.username(),
                     actorId,
-                    WorkspaceApplicationService.parseRoles(roles),
+                    WorkspaceApplicationService.parseRoles(workspaces, workspaceId, roles, Set.of()),
                     audiences,
                     OffsetDateTime.now(clock));
         } catch (IllegalArgumentException e) {
@@ -110,6 +110,10 @@ public class InvitationService {
         var context = lockManager(workspaceId, actorId, request);
         var old = invitations.find(context.workspaceId(), id).orElseThrow(InvitationService::missing);
         requireNonMember(workspaceId, old.recipientId());
+        if (old.roles().stream()
+                .anyMatch(
+                        role -> role.definition() != null && !role.definition().enabled()))
+            throw new ApplicationExceptions.Conflict("角色已停用，请撤销邀请并重新分配");
         invitations.remove(workspaceId, id);
         var replacement = MemberInvitation.issue(
                 workspaceId,
@@ -150,6 +154,10 @@ public class InvitationService {
             throw missing();
         }
         if (invitation.expiredAt(OffsetDateTime.now(clock))
+                || invitation.roles().stream()
+                        .anyMatch(role -> role.definition() != null
+                                && (!role.definition().enabled()
+                                        || role.definition().updatedAt().isAfter(invitation.issuedAt())))
                 || access.findMembership(workspaceId, invitation.issuerId())
                         .filter(WorkspaceMembership::isAdministrator)
                         .isEmpty()) {

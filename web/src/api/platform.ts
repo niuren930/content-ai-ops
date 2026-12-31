@@ -9,6 +9,7 @@ import type {
   MemberInvitation,
   WorkspaceMetrics,
   WorkspaceRole,
+  CustomRole, RoleDraft, RoleCatalog,
   AssetVersion,
   VersionContent,
   VersionDecision,
@@ -384,6 +385,23 @@ export class PlatformApi {
     return this.client.request<PageResult<Member>>(
       `/workspaces/${workspaceId}/members?page=${page}&size=${size}`,
     )
+  }
+
+  /** 读取当前空间角色目录，服务端复核成员管理权限。 */
+  roleCatalog(workspaceId: string) {
+    return this.client.request<RoleCatalog>(`/workspaces/${workspaceId}/roles`)
+  }
+
+  /** 新建或按角色版本更新，不重试未知的写入结果。 */
+  saveRole(workspaceId: string, draft: RoleDraft, id?: string) {
+    return this.client.request<CustomRole>(`/workspaces/${workspaceId}/roles${id ? '/' + id : ''}`, {
+      method: id ? 'PUT' : 'POST', body: JSON.stringify(draft),
+    })
+  }
+
+  /** 服务端拒绝移除仍在使用的角色。 */
+  deleteRole(workspaceId: string, role: CustomRole) {
+    return this.client.request<void>(`/workspaces/${workspaceId}/roles/${role.id}?lockVersion=${role.lockVersion}`, { method: 'DELETE' })
   }
 
   currentMembership(workspaceId: string) {

@@ -1,7 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import type { AdminListState, Member, MemberAudienceUpdate, MemberUpdate, WorkspaceRole } from '../types/api'
-import { roleOptions, roleLabel } from '../constants/memberRoles'
+import { roleOptions as builtIns } from '../constants/memberRoles'
+import { useRoleOptions, catalogKey } from '../composables/useRoleOptions'
+import type { PlatformApi } from '../api/platform'
+import type { RoleCatalog } from '../types/api'
+import { errorMessageOf } from '../api/feedback'
+import RoleManager from './RoleManager.vue'
 import { matchesText } from './distribution'
 import MemberEditor from './MemberEditor.vue'
 import MemberRoles from './MemberRoles.vue'
@@ -12,6 +17,10 @@ import UiIcon from './UiIcon.vue'
 const props = defineProps<{
   /** 当前空间完整可见名单。 */
   members: Member[]
+  /** 同一空间的管理目录接口。 */
+  api?: PlatformApi
+  /** 所属空间，切换时废弃旧查询。 */
+  workspaceId?: string
   /** 无管理权限时不渲染名单与表单。 */
   denied: boolean
   /** 成员写入互斥。 */
@@ -30,8 +39,58 @@ const emit = defineEmits<{
   updateMember: [userId: string, update: MemberUpdate]
   updateMemberAudiences: [userId: string, update: MemberAudienceUpdate]
   refresh: []
+  refreshSelf: []
 }>()
-/** 角色页与成员操作分开，后续可在此接入空间级角色配置。 */
+/** 角色定义按当前空间注入，表单和成员筛选共享同一快照。 */
+const catalog = ref<RoleCatalog>()
+provide(catalogKey, catalog)
+const { roleOptions, roleLabel } = useRoleOptions(catalog)
+const roleError = ref('')
+const roleBusy = ref(false)
+const readingRoles = ref(false)
+let sequence = 0
+onBeforeUnmount(() => { sequence++ })
+
+/** 只刷新授权目录，不用迟到的响应覆盖其他空间。 */
+async function loadRoles() {
+  const request = ++sequence
+  const { api, workspaceId } = props
+  roleError.value = ''
+  readingRoles.value = false
+  if (!api || !workspaceId || props.denied) return
+  readingRoles.value = true
+  try {
+    const value = await api.roleCatalog(workspaceId)
+    if (request === sequence) catalog.value = value
+  } catch (cause) {
+    if (request === sequence) roleError.value = errorMessageOf(cause, '角色目录读取失败')
+  } finally {
+    if (request === sequence) readingRoles.value = false
+  }
+}
+watch(() => [props.workspaceId, props.denied, props.api], () => {
+  catalog.value = undefined
+  void loadRoles()
+}, { immediate: true })
+
+/** 本人受到角色变更影响时同步刷新入口和内容，避免沿用过期范围。 */
+function roleChanged(code: WorkspaceRole) {
+  if (props.members.some(member => member.userId === props.userId && member.roles.includes(code))) {
+    emit('refreshSelf')
+    return
+  }
+  void loadRoles()
+  emit('refresh')
+}
+
+/** 从角色列表查看并编辑关联成员。 */
+function showAssignments(code: WorkspaceRole) {
+  clear()
+  role.value = code
+  tab.value = 'list'
+}
+
+/** 成员和角色视图共用当前空间管理上下文。 */
 const tab = ref<'list' | 'invite' | 'add' | 'roles'>(props.initialInvite ? 'invite' : 'list')
 const username = ref('')
 const newRoles = ref<WorkspaceRole[]>(['CONSUMER'])
@@ -82,6 +141,7 @@ function add() {
 /** 显式重读时退出旧版本编辑，避免错误地把原草稿绑定到新版本。 */
 function refresh() {
   editing.value = undefined
+  void loadRoles()
   emit('refresh')
 }
 </script>
@@ -94,19 +154,23 @@ function refresh() {
     </div>
     <p v-if="denied" class="notice">当前角色无权管理成员。</p>
     <template v-else>
+      <RequestFeedback v-if="roleError" :error="roleError" reload-label="重新读取角色" @reload="loadRoles" />
       <nav v-if="!editing" class="subnav-tabs" aria-label="团队管理">
-        <button :class="{ active: tab === 'list' }" :aria-pressed="tab === 'list'" :disabled="busy" @click="tab = 'list'">成员列表</button>
-        <button v-if="$slots.default" :class="{ active: tab === 'invite' }" :aria-pressed="tab === 'invite'" :disabled="busy" @click="tab = 'invite'">邀请管理</button>
-        <button :class="{ active: tab === 'roles' }" :aria-pressed="tab === 'roles'" :disabled="busy" @click="tab = 'roles'">角色说明</button>
+        <button :class="{ active: tab === 'list' }" :aria-pressed="tab === 'list'" :disabled="busy || roleBusy" @click="tab = 'list'">成员列表</button>
+        <button v-if="$slots.default" :class="{ active: tab === 'invite' }" :aria-pressed="tab === 'invite'" :disabled="busy || roleBusy" @click="tab = 'invite'">邀请管理</button>
+        <button :class="{ active: tab === 'roles' }" :aria-pressed="tab === 'roles'" :disabled="busy || roleBusy" @click="tab = 'roles'">角色管理</button>
         <button v-if="tab === 'add'" class="active" aria-pressed="true">直接添加</button>
       </nav>
       <slot v-if="tab === 'invite'" />
       <section v-else-if="tab === 'roles'" class="role-guide">
+        <p v-if="readingRoles" role="status">正在读取角色…</p>
+        <RoleManager v-if="catalog && workspaceId && api" :catalog="catalog" :members="members" :workspace-id="workspaceId" :api="api"
+          :pending="!!loading || readingRoles || !!state?.error || !!roleError" @refresh="refresh" @busy="roleBusy = $event" @members="showAssignments" @changed="roleChanged" />
         <h2>内置角色</h2>
         <p class="muted">可为同一成员选择多个角色。空间关闭的功能和个人禁止项仍然生效。</p>
         <dl>
           <div><dt>空间所有者</dt><dd>创建空间时获得，管理成员和设置。不能通过成员表单转让。</dd></div>
-          <div v-for="item in roleOptions" :key="item.value"><dt>{{ item.label }}</dt><dd>{{ item.impact }}</dd></div>
+          <div v-for="item in builtIns" :key="item.value"><dt>{{ item.label }}</dt><dd>{{ item.impact }}</dd></div>
         </dl>
       </section>
       <template v-else>
@@ -121,7 +185,7 @@ function refresh() {
           <fieldset :disabled="busy"><legend>分配角色</legend><MemberRoles v-model="newRoles" /></fieldset>
           <div class="inline-form">
             <button class="primary" type="submit" :disabled="busy || !username.trim() || !newRoles.length">添加成员</button>
-            <button type="button" class="secondary" :disabled="busy" @click="tab = 'list'">取消</button>
+            <button type="button" class="secondary" :disabled="busy || roleBusy" @click="tab = 'list'">取消</button>
           </div>
         </form>
         <div v-else-if="!state?.error || members.length" class="form-stack">

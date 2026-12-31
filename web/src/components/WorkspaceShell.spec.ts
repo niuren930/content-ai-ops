@@ -38,7 +38,7 @@ describe('WorkspaceShell context', () => {
     expect(wrapper.emitted('setPage')).toEqual([['settings']])
     await wrapper.setProps({ page: 'members' })
     expect(wrapper.findAll('.settings-sections button').map(button => button.text())).toEqual(['系统设置', '成员与权限', '审计记录'])
-    await wrapper.findAll('button').find(button => button.text() === '角色说明')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '角色管理')!.trigger('click')
     expect(wrapper.get('.role-guide').text()).toContain('空间所有者')
     expect(wrapper.get('.role-guide').text()).toContain('制作人')
     expect(wrapper.findAll('.role-guide dt')).toHaveLength(8)

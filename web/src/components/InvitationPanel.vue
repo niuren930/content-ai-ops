@@ -2,8 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import { errorMessageOf } from '../api/feedback'
-import { audienceError, audienceGroups, roleOptions } from '../constants/memberRoles'
+import { audienceError, audienceGroups } from '../constants/memberRoles'
 import UiIcon from './UiIcon.vue'
+import { useRoleOptions } from '../composables/useRoleOptions'
 import MemberRoles from './MemberRoles.vue'
 import { distributionTime } from './distribution'
 import type { MemberInvitation, WorkspaceRole } from '../types/api'
@@ -25,6 +26,7 @@ const emit = defineEmits<{ (event: 'joined', workspaceId: string): void }>()
 /** 受邀人的现有登录名，提交后不保留。 */
 const username = ref('')
 /** 默认仅作为内容使用者加入。 */
+const { roleLabel } = useRoleOptions()
 const roles = ref<WorkspaceRole[]>(['CONSUMER'])
 /** 受众组留空时不额外授予领取范围。 */
 const audiences = ref('')
@@ -52,8 +54,8 @@ let live = true
 onBeforeUnmount(() => { live = false })
 
 /** 预览和接受前均显示与角色配置页相同的中文说明。 */
-function labels(values: WorkspaceRole[]) {
-  return roleOptions.filter(role => values.includes(role.value)).map(role => role.label).join('、')
+function labels(values: WorkspaceRole[], names?: Record<string, string>) {
+  return values.map(value => names?.[value] || roleLabel(value)).join('、')
 }
 
 /** 仅允许串行操作；失败后只提供重新读取入口，不重放写入。 */
@@ -128,11 +130,11 @@ onMounted(() => run(() => read(0)))
         <button class="secondary" type="button" :disabled="busy" @click="run(() => read(page))">刷新邀请</button>
       </div>
       <form v-if="workspaceId" class="form-stack member-form" @submit.prevent="issue">
-        <p class="muted">站内邀请有效期为 7 天，对方接受后才会加入。重发沿用原权限，更改权限请先撤销。</p>
+        <p class="muted">站内邀请有效期为 7 天，对方接受后才会加入。重发时按原角色的最新权限签发，如需更换角色请先撤销。</p>
         <label>受邀用户名<input v-model.trim="username" required maxlength="160" autocomplete="off" :disabled="busy" /></label>
         <fieldset :disabled="busy">
           <legend>邀请角色</legend>
-          <MemberRoles v-model="roles" />
+          <MemberRoles v-model="roles" :limit="7" />
         </fieldset>
         <label>邀请受众组<input v-model="audiences" :disabled="busy" placeholder="可选，多个组用英文逗号分隔" /></label>
         <p v-if="groupError" class="notice" role="alert">{{ groupError }}</p>
@@ -143,7 +145,7 @@ onMounted(() => run(() => read(0)))
       <p v-if="!busy && !error && !invitations.length" class="muted">暂无待处理邀请。<template v-if="!workspaceId">请让管理员用你的用户名发出邀请，然后刷新。</template></p>
       <article v-for="item in invitations" :key="item.id">
         <strong>{{ workspaceId ? item.username : item.workspaceName }}</strong>
-        <p>角色为 {{ labels(item.roles) }}，受众组为 {{ item.audienceGroups.join('、') || '未分配' }}。</p>
+        <p>角色为 {{ labels(item.roles, item.customRoleNames) }}，受众组为 {{ item.audienceGroups.join('、') || '未分配' }}。</p>
         <p class="muted">{{ Date.parse(item.expiresAt) <= Date.now() ? '已过期' : '有效期至' }} {{ timezone ? distributionTime(item.expiresAt, timezone) + ' · ' + timezone : new Date(item.expiresAt).toLocaleString() }}</p>
         <div class="inline-form">
           <template v-if="workspaceId">

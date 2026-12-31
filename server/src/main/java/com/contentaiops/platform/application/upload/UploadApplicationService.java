@@ -117,7 +117,8 @@ public class UploadApplicationService {
         var batch = uploadJobs
                 .findBatch(workspaceId, id)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
-        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId))
+        if (ContentScope.restrictedFileWriter(context) != null
+                && !batch.createdBy().equals(actorId))
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
         return batch;
     }
@@ -325,7 +326,7 @@ public class UploadApplicationService {
     public PageResult<UploadBatch> listBatches(
             UUID workspaceId, PageRequest page, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
-        UUID createdBy = ContentScope.restrictedActor(context);
+        UUID createdBy = ContentScope.restrictedReader(context, WorkspacePermission.FILE_WRITE);
         return PageResult.fromFetched(
                 uploadJobs.listBatches(context.workspaceId(), createdBy, page.offset(), page.fetchSize()), page);
     }
@@ -335,7 +336,7 @@ public class UploadApplicationService {
     public UploadBatchDetail batchDetail(UUID workspaceId, UUID batchId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
         UploadBatch batch = requireVisibleBatch(context, batchId);
-        UUID createdByFilter = ContentScope.restrictedActor(context);
+        UUID createdByFilter = ContentScope.restrictedReader(context, WorkspacePermission.FILE_WRITE);
         List<UploadJob> jobs = uploadJobs.listByBatch(context.workspaceId(), batchId, createdByFilter);
         return UploadBatchDetail.from(batch, jobs);
     }
@@ -345,9 +346,10 @@ public class UploadApplicationService {
     public UploadBatchCancelResult cancelBatch(UUID workspaceId, UUID batchId, UUID actorId, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
         UploadBatch batch = requireVisibleBatch(context, batchId);
-        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId))
+        if (ContentScope.restrictedFileWriter(context) != null
+                && !batch.createdBy().equals(actorId))
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
-        UUID createdByFilter = ContentScope.restrictedWriter(context);
+        UUID createdByFilter = ContentScope.restrictedFileWriter(context);
         uploadJobs.lockBatch(workspaceId, batchId);
         uploadJobs.closeBatch(workspaceId, batchId);
         // 按固定顺序逐个锁定批次任务，与单项确认、取消和重试串行化，避免重复取消或状态覆盖。
@@ -392,7 +394,7 @@ public class UploadApplicationService {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FILE_WRITE, request);
         UploadJobFilter requested =
                 filter == null ? new UploadJobFilter(null, null, null, null, null, null, null) : filter;
-        UUID restrictedActor = ContentScope.restrictedActor(context);
+        UUID restrictedActor = ContentScope.restrictedReader(context, WorkspacePermission.FILE_WRITE);
         UUID createdBy;
         if (restrictedActor != null) {
             // 受派范围成员只能查看本人上传任务；指定其他上传人时返回空页，避免泄露存在性。
@@ -455,7 +457,8 @@ public class UploadApplicationService {
         UploadBatch batch = uploadJobs
                 .findBatch(context.workspaceId(), batchId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
-        if (ContentScope.restrictedActor(context) != null && !batch.createdBy().equals(context.actorId())) {
+        if (ContentScope.restrictedReader(context, WorkspacePermission.FILE_WRITE) != null
+                && !batch.createdBy().equals(context.actorId())) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
         }
         return batch;
@@ -496,7 +499,8 @@ public class UploadApplicationService {
         UploadBatch batch = uploadJobs
                 .findBatch(context.workspaceId(), original.batchId())
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
-        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId)) {
+        if (ContentScope.restrictedFileWriter(context) != null
+                && !batch.createdBy().equals(actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
         }
         OffsetDateTime now = OffsetDateTime.now(clock);
@@ -551,7 +555,8 @@ public class UploadApplicationService {
         UploadBatch batch = uploadJobs
                 .findBatch(context.workspaceId(), batchId)
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND));
-        if (ContentScope.restrictedWriter(context) != null && !batch.createdBy().equals(actorId)) {
+        if (ContentScope.restrictedFileWriter(context) != null
+                && !batch.createdBy().equals(actorId)) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_BATCH_NOT_FOUND);
         }
         uploadJobs.lockBatch(context.workspaceId(), batch.id());
@@ -572,7 +577,10 @@ public class UploadApplicationService {
                         ? uploadJobs.lockById(context.workspaceId(), jobId)
                         : uploadJobs.findById(context.workspaceId(), jobId))
                 .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_JOB_NOT_FOUND));
-        if ((lock ? ContentScope.restrictedWriter(context) : ContentScope.restrictedActor(context)) != null
+        if ((lock
+                                ? ContentScope.restrictedFileWriter(context)
+                                : ContentScope.restrictedReader(context, WorkspacePermission.FILE_WRITE))
+                        != null
                 && !job.createdBy().equals(context.actorId())) {
             throw new ApplicationExceptions.NotFound(ErrorMessages.UPLOAD_JOB_NOT_FOUND);
         }
@@ -587,10 +595,12 @@ public class UploadApplicationService {
                     .map(file -> file.securityStatus().name())
                     .orElse(null);
         }
-        List<DuplicateAsset> duplicates = job.duplicateFileId() == null
-                ? List.of()
-                : uploadJobs.findLinkedAssets(
-                        job.workspaceId(), job.duplicateFileId(), ContentScope.restrictedActor(context));
+        // 上传权限不包含资产读取权，未获授权时不返回关联标题和标识。
+        List<DuplicateAsset> duplicates =
+                job.duplicateFileId() == null || !context.membership().allows(WorkspacePermission.ASSET_READ)
+                        ? List.of()
+                        : uploadJobs.findLinkedAssets(
+                                job.workspaceId(), job.duplicateFileId(), ContentScope.restrictedActor(context));
         return new UploadJobDetail(job, securityStatus, duplicates);
     }
 }

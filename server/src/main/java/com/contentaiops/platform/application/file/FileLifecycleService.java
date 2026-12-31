@@ -10,6 +10,7 @@ import com.contentaiops.platform.application.workspace.*;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.file.*;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
+import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.io.IOException;
 import java.time.*;
 import java.util.*;
@@ -149,7 +150,7 @@ public class FileLifecycleService {
     /** 写入归属独立于读取范围；共享文件不能由受限制作人全局改动。 */
     private ContentFile managed(WorkspaceContext context, UUID fileId, RequestMetadata request, AuditAction action) {
         var file = find(context.workspaceId(), fileId);
-        if (ContentScope.restrictedWriter(context) != null
+        if (ContentScope.restrictedFileWriter(context) != null
                 && !lifecycle.exclusivelyOwnedBy(context.workspaceId(), fileId, context.actorId())) {
             audit.recordDenied(
                     AuditContext.actor(context.workspaceId(), context.actorId(), request),
@@ -169,7 +170,7 @@ public class FileLifecycleService {
         var since = archived != null && archived.isAfter(file.createdAt()) ? archived : file.createdAt();
         var until = since.plusDays(policy.minimumRetentionDays());
         boolean manage = context.membership().allows(WorkspacePermission.FILE_WRITE)
-                && (ContentScope.restrictedWriter(context) == null
+                && (ContentScope.restrictedFileWriter(context) == null
                         || lifecycle.exclusivelyOwnedBy(ws, file.id(), context.actorId()));
         var blockers = new ArrayList<>(lifecycle.references(ws, file.id(), true));
         if (!policy.physicalDeletionEnabled()) blockers.add("PHYSICAL_DELETION_DISABLED");
@@ -200,8 +201,8 @@ public class FileLifecycleService {
     private FileReadScope readScope(WorkspaceContext context) {
         return new FileReadScope(
                 context.actorId(),
-                ContentScope.restrictedActor(context) == null,
-                ContentScope.restrictedWriter(context) == null);
+                ContentScope.restrictedReader(context, WorkspacePermission.FILE_READ) == null,
+                context.membership().roles().contains(WorkspaceRole.OPERATOR));
     }
     /** 按空间读取对象，跨空间与不存在均不泄露对象身份。 */
     private ContentFile find(UUID ws, UUID fileId) {
