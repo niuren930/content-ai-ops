@@ -6,6 +6,9 @@ import java.nio.file.Path;
 
 /** 文件内容存储端口，屏蔽本地磁盘与对象存储的差异。 */
 public interface FileStorage {
+    /** 判断原件存储整体能否读取，避免卷失联时领取任务，单个对象仍须在打开时核验。 */
+    boolean readable();
+
     /** 将临时文件内容写入指定对象键。 */
     void put(String objectKey, Path source) throws IOException;
 

@@ -62,7 +62,9 @@ public class FileStorageConfiguration {
 
     /** 创建本地文件系统存储，根目录来自运行配置。 */
     @Bean
-    public FileStorage fileStorage(@Value("${content-ai-ops.storage.root:./data/files}") String storageRoot) {
-        return new LocalFileStorage(Path.of(storageRoot));
+    public FileStorage fileStorage(
+            @Value("${content-ai-ops.storage.root:./data/files}") String storageRoot,
+            org.springframework.core.env.Environment environment) {
+        return new LocalFileStorage(Path.of(storageRoot), !environment.matchesProfiles("prod", "production"));
     }
 }

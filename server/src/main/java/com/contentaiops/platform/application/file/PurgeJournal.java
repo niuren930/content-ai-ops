@@ -22,7 +22,12 @@ public final class PurgeJournal {
 
     /** 只允许在写入完成、落盘并核验摘要后移除原件。中断复制时原件仍在。 */
     public Path stage(ContentFile file, FileStorage storage) throws IOException {
-        Files.createDirectories(directory);
+        // 清理副本只能写在已挂载的原件卷，不允许递归补建丢失的父目录。
+        try {
+            Files.createDirectory(directory);
+        } catch (FileAlreadyExistsException existing) {
+            // 并发创建或此前已存在时，仍由下方检查拒绝符号链接和普通文件。
+        }
         requireDirectory();
         Path copy = Files.createTempFile(directory, file.workspaceId() + "." + file.id() + ".", ".pending");
         try {

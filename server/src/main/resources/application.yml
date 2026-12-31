@@ -36,8 +36,10 @@ spring:
 # 平台自有存储、安全扫描和异步任务参数。
 content-ai-ops:
   monitoring:
-    # 通过 CONTENT_AI_OPS_METRICS_SUMMARY_ENABLED 覆盖，默认 true，每 60 秒记录进程累计计数与存储卷字节，false 关闭该摘要及卷采样，不影响空间查询。
+    # 通过 CONTENT_AI_OPS_METRICS_SUMMARY_ENABLED 覆盖，默认 true，每 60 秒记录进程累计计数与存储卷字节，false 关闭实例、队列、演练日期摘要及容量采样，不关闭就绪和扫描探测。
     summary-enabled: ${CONTENT_AI_OPS_METRICS_SUMMARY_ENABLED:true}
+    # 最近一次通过验收的恢复演练 UTC 日期，CONTENT_AI_OPS_LAST_RESTORE_DRILL 按 YYYY-MM-DD 覆盖。默认空值提示缺失，满 90 天提醒复验，不影响接入。
+    last-restore-drill: ${CONTENT_AI_OPS_LAST_RESTORE_DRILL:}
   storage:
     # 本地文件存储根目录，相对路径以进程工作目录为基准；容器中应指向持久卷。
     root: ${CONTENT_AI_OPS_STORAGE_ROOT:./data/files}
@@ -90,6 +92,15 @@ server:
   port: ${SERVER_PORT:8080}
 # Actuator 仅暴露健康与版本信息。
 management:
+  metrics:
+    web:
+      server:
+        # 服务端 URI 模板上限默认 200 个，含管理探针和未匹配路由，禁止按业务 ID 分组。可通过 MANAGEMENT_METRICS_WEB_SERVER_MAX_URI_TAGS 覆盖为正整数。
+        max-uri-tags: 200
+  health:
+    db:
+      # 默认关闭按请求执行的数据库检查，改由 admission 在后台限时采样，避免公开探针占用连接。MANAGEMENT_HEALTH_DB_ENABLED 可恢复框架检查。
+      enabled: false
   endpoints:
     web:
       exposure:
@@ -97,6 +108,16 @@ management:
         include: health,info
   endpoint:
     health:
+      # 匿名探针固定只返回汇总状态，禁止公开依赖地址、异常或文件路径。生产环境保持默认 never。
+      show-details: never
+      show-components: never
+      group:
+        liveness:
+          # 仅进程存活状态，外部依赖中断不能触发重启。默认 livenessState，可通过 MANAGEMENT_ENDPOINT_HEALTH_GROUP_LIVENESS_INCLUDE 覆盖。
+          include: livenessState
+        readiness:
+          # 默认同时要求可接流量、数据库和文件卷正常。通过 MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE 覆盖时必须保留 admission。
+          include: readinessState,admission
       probes:
         # 启用存活与就绪探针端点。
         enabled: true

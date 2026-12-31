@@ -416,6 +416,240 @@ class PlatformFlowIT {
         assertThatThrownBy(() -> assets.update(crossWorkspace)).isInstanceOf(ApplicationExceptions.Conflict.class);
     }
 
+    /** 真实 PostgreSQL 下核对到期、退避、尝试耗尽和租约边界。测试事务回滚，不留下可领取任务。 */
+    @Test
+    void instanceQueueCountsOnlyActionableWork(
+            @Autowired com.contentaiops.platform.infrastructure.mapper.InstanceQueueMapper queues) throws Exception {
+        String owner = registerAndLogin("monitor-queue");
+        String ws = createWorkspace(owner, "队列边界");
+        String asset = createAsset(owner, ws, "监控样本");
+        String file = dataValue(
+                uploadFile(owner, ws, asset, "queue.txt", "text/plain", "queue".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        processing.runBatch(100);
+        var space = UUID.fromString(ws);
+        var fileId = UUID.fromString(file);
+        // 以早于其他测试数据的固定时刻观察，避免依赖执行顺序及数据库时钟。
+        var now = OffsetDateTime.parse("2001-01-01T00:00:00Z");
+        var lease = now.minusMinutes(5);
+        var tx = lifecycleTransactions.getTransaction(null);
+        try {
+            jdbcTemplate.update(
+                    """
+                    INSERT INTO outbox_event(workspace_id,aggregate_type,aggregate_id,event_type,status,attempts,available_at,locked_at)
+                    SELECT ?, 'FileObject', gen_random_uuid(), 'FILE_UPLOADED', state, tries,
+                        CAST(? AS timestamptz) + delta * interval '1 second', CAST(? AS timestamptz) + delta * interval '1 second'
+                    FROM (VALUES ('PENDING',0,-60),('PENDING',1,0),('PENDING',1,5),
+                         ('PENDING',5,-90),('PROCESSING',1,-1),('PROCESSING',1,0),('FAILED',5,-200)) data(state,tries,delta)
+                    """,
+                    space,
+                    now,
+                    lease);
+            jdbcTemplate.update(
+                    """
+                    UPDATE file_processing_task SET status='PENDING', attempts=1, available_at=?
+                    WHERE workspace_id=? AND file_object_id=?
+                    """,
+                    now.minusSeconds(65),
+                    space,
+                    fileId);
+            var samples = queues.sample(now, lease, 5);
+            assertThat(samples)
+                    .containsExactlyInAnyOrder(
+                            new com.contentaiops.platform.infrastructure.mapper.InstanceQueueMapper.Sample(
+                                    "OUTBOX", 2, 60, 1),
+                            new com.contentaiops.platform.infrastructure.mapper.InstanceQueueMapper.Sample(
+                                    "SCAN", 1, 65, 0));
+            jdbcTemplate.update(
+                    """
+                    UPDATE file_processing_task SET status='PROCESSING', attempts=max_attempts, started_at=?
+                    WHERE workspace_id=? AND file_object_id=?
+                    """,
+                    lease.minusSeconds(1),
+                    space,
+                    fileId);
+            assertThat(queues.sample(now, lease, 5))
+                    .contains(new com.contentaiops.platform.infrastructure.mapper.InstanceQueueMapper.Sample(
+                            "SCAN", 0, 0, 1));
+        } finally {
+            lifecycleTransactions.rollback(tx);
+        }
+    }
+
+    /** 仅在本用例中模拟连接池拒绝借用，测试完成后恢复真实的容器连接。 */
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private com.zaxxer.hikari.HikariDataSource probeDatabase;
+
+    /** 外部引擎拒绝探测时事件照常中继，扫描任务不消耗尝试，恢复后用真实协议完成首次扫描。 */
+    @Test
+    void unavailableScannerPreservesPendingWorkAndRecovers(
+            @Autowired com.contentaiops.platform.application.processing.OutboxRelayService relay,
+            @Autowired com.contentaiops.platform.application.processing.ProcessingTaskClaimService claims,
+            @Autowired com.contentaiops.platform.application.processing.ProcessingCompletionService completions)
+            throws Exception {
+        processing.runBatch(100);
+        String owner = registerAndLogin("probe-owner");
+        String ws = createWorkspace(owner, "扫描恢复");
+        String asset = createAsset(owner, ws, "扫描恢复样本");
+        byte[] body = "probe-file".getBytes(StandardCharsets.UTF_8);
+        String id = dataValue(
+                uploadFile(owner, ws, asset, "sample.txt", "text/plain", body)
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        String path = "/api/v1/workspaces/" + ws + "/files/" + id + "/content";
+        try (var server = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"));
+                var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            server.setSoTimeout(8000);
+            var scanner = new com.contentaiops.platform.infrastructure.security.ClamAvMalwareScanner(
+                    "127.0.0.1", server.getLocalPort(), 1500);
+            var worker = new FileProcessingCoordinator(relay, claims, completions, lifecycleStorage, scanner);
+            var responses = executor.submit(() -> {
+                for (String reply : List.of("FAIL", "PONG")) {
+                    try (var socket = server.accept()) {
+                        socket.setSoTimeout(3000);
+                        assertThat(socket.getInputStream().readNBytes(6))
+                                .isEqualTo("zPING\0".getBytes(StandardCharsets.US_ASCII));
+                        socket.getOutputStream().write((reply + "\0").getBytes(StandardCharsets.US_ASCII));
+                    }
+                }
+                try (var socket = server.accept()) {
+                    socket.setSoTimeout(3000);
+                    var input = new java.io.DataInputStream(socket.getInputStream());
+                    assertThat(input.readNBytes(10)).isEqualTo("zINSTREAM\0".getBytes(StandardCharsets.US_ASCII));
+                    assertThat(input.readInt()).isEqualTo(body.length);
+                    assertThat(input.readNBytes(body.length)).isEqualTo(body);
+                    assertThat(input.readInt()).isZero();
+                    socket.getOutputStream().write("stream: OK\0".getBytes(StandardCharsets.US_ASCII));
+                }
+                return null;
+            });
+            assertThat(scanner.ready()).isFalse();
+            scanner.probe();
+            assertThat(scanner.ready()).isFalse();
+            for (int i = 0; i < 5; i++) worker.runBatch(20);
+            assertThat(jdbcTemplate.queryForMap(
+                            "SELECT status,attempts FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
+                            UUID.fromString(ws),
+                            UUID.fromString(id)))
+                    .containsEntry("status", "PENDING")
+                    .containsEntry("attempts", 0);
+            mockMvc.perform(get(path).header("satoken", owner)).andExpect(status().isConflict());
+            scanner.probe();
+            assertThat(scanner.ready()).isTrue();
+            // 扫描器已恢复但原件卷仍不可用时，任务仍不应被领取。
+            var offline = new com.contentaiops.platform.infrastructure.storage.LocalFileStorage(
+                    STORAGE_ROOT.resolve(UUID.randomUUID().toString()), false);
+            assertThat(new FileProcessingCoordinator(relay, claims, completions, offline, scanner).runBatch(20))
+                    .isZero();
+            worker.runBatch(20);
+            responses.get(8, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(jdbcTemplate.queryForMap(
+                            "SELECT status,attempts FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
+                            UUID.fromString(ws),
+                            UUID.fromString(id)))
+                    .containsEntry("status", "COMPLETED")
+                    .containsEntry("attempts", 1);
+            mockMvc.perform(get(path).header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(content().bytes(body));
+        }
+    }
+
+    /** 数据库故障摘除流量，存活探针与配置查询仍可用，恢复后无需重启。 */
+    @Test
+    void databaseFailureRemovesTrafficWithoutRestart(
+            @Autowired com.contentaiops.platform.infrastructure.monitoring.AdmissionHealthIndicator admission)
+            throws Exception {
+        String live = "/actuator/health/liveness";
+        String ready = "/actuator/health/readiness";
+        admission.sample();
+        mockMvc.perform(get(ready))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"status\":\"UP\"}", true));
+        org.mockito.Mockito.doThrow(new java.sql.SQLException("private-database-marker"))
+                .when(probeDatabase)
+                .getConnection();
+        try {
+            admission.sample();
+            mockMvc.perform(get(ready))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(content().json("{\"status\":\"DOWN\"}", true));
+            mockMvc.perform(get(live))
+                    .andExpect(status().isOk())
+                    .andExpect(content().json("{\"status\":\"UP\"}", true));
+            mockMvc.perform(get("/api/v1/health"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.status").value("UP"));
+        } finally {
+            org.mockito.Mockito.doCallRealMethod().when(probeDatabase).getConnection();
+            admission.sample();
+        }
+        mockMvc.perform(get(ready))
+                .andExpect(status().isOk())
+                .andExpect(content().json("{\"status\":\"UP\"}", true));
+        mockMvc.perform(get("/actuator/metrics")).andExpect(status().isNotFound());
+    }
+
+    /** 两个实际空间的成功请求应共用路由模板，避免业务标识消耗指标容量。 */
+    @Test
+    void httpMetricsKeepWorkspaceIdsOutOfTags(@Autowired io.micrometer.core.instrument.MeterRegistry registry)
+            throws Exception {
+        String owner = registerAndLogin("http-metrics");
+        String first = createWorkspace(owner, "指标一");
+        String second = createWorkspace(owner, "指标二");
+        String template = "/api/v1/workspaces/{workspaceId}/members/me";
+        var timers = registry.find("http.server.requests").tags("uri", template, "status", "200");
+        long before = timers.timers().stream()
+                .mapToLong(io.micrometer.core.instrument.Timer::count)
+                .sum();
+        for (String id : List.of(first, second)) {
+            mockMvc.perform(get(template, id).header("satoken", owner)).andExpect(status().isOk());
+        }
+        assertThat(timers.timers().stream()
+                        .mapToLong(io.micrometer.core.instrument.Timer::count)
+                        .sum())
+                .isEqualTo(before + 2);
+        assertThat(registry.find("http.server.requests").timers())
+                .allSatisfy(
+                        timer -> assertThat(timer.getId().getTags().toString()).doesNotContain(first, second));
+    }
+
+    /** 注册所有真实的 MVC 路由模板，保证后注册的路由不会因框架默认上限丢失。 */
+    @Test
+    void httpMetricsCoverRegisteredRoutes(
+            @Autowired @org.springframework.beans.factory.annotation.Qualifier("requestMappingHandlerMapping")
+                    org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping mappings,
+            @Autowired io.micrometer.core.instrument.MeterRegistry registry) {
+        var paths = mappings.getHandlerMethods().keySet().stream()
+                .flatMap(mapping -> mapping.getPatternValues().stream())
+                .filter(path -> path.startsWith("/api/v1/"))
+                .distinct()
+                .sorted()
+                .toList();
+        var missing = new java.util.ArrayList<String>();
+        for (String path : paths) {
+            registry.timer(
+                    "http.server.requests",
+                    "uri",
+                    path,
+                    "method",
+                    "GET",
+                    "status",
+                    "200",
+                    "outcome",
+                    "SUCCESS",
+                    "exception",
+                    "none");
+            if (registry.find("http.server.requests").tag("uri", path).timer() == null) missing.add(path);
+        }
+        System.out.printf("http-route-coverage mapped=%d missing=%d%n", paths.size(), missing.size());
+        assertThat(paths).isNotEmpty();
+        assertThat(missing).isEmpty();
+    }
+
     /** 缩略图和在线预览必须同时满足内容读取、附件读取和实时扫描要求。 */
     @Test
     void previewOnlyShowsCleanVisibleAttachments() throws Exception {

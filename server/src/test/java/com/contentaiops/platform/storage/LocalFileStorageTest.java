@@ -40,6 +40,26 @@ class LocalFileStorageTest {
         assertFalse(storage.exists(key));
     }
 
+    /** 写入和清理都不能在卷消失后把原件重新落到父卷。 */
+    @Test
+    void missingRootMustBeRestoredBeforeWriting() throws Exception {
+        var root = temporaryDirectory.resolve("managed");
+        var storage = new LocalFileStorage(root);
+        var source = Files.writeString(temporaryDirectory.resolve("incoming"), "sample");
+        var journal = new com.contentaiops.platform.application.file.PurgeJournal(root.resolve(".pending-purge"));
+        Files.delete(root);
+        assertFalse(storage.readable());
+        assertThrows(java.nio.file.NoSuchFileException.class, () -> storage.put("space/object", source));
+        assertThrows(java.nio.file.NoSuchFileException.class, () -> storage.put("object", source));
+        var file = org.mockito.Mockito.mock(com.contentaiops.platform.domain.file.ContentFile.class);
+        assertThrows(java.nio.file.NoSuchFileException.class, () -> journal.stage(file, storage));
+        assertFalse(Files.exists(root));
+        Files.createDirectory(root);
+        assertTrue(storage.readable());
+        storage.put("space/object", source);
+        assertTrue(storage.exists("space/object"));
+    }
+
     @Test
     void rejectsKeysEscapingStorageRoot() throws Exception {
         Path source = temporaryDirectory.resolve("source.txt");

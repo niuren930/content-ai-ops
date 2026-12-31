@@ -56,7 +56,7 @@ infrastructure   → common.context
 
 `OperationsService` 先校验当前成员的 `WORKSPACE_VIEW_AUDIT`，再通过只读端口在同一可重复读快照中汇总任务、容量和审计。`OperationsMapper` 所有任务来源单独绑定空间，追踪过滤仅收窄明细。配额计量直接复用上传入口的 `effective` 与 `sumStoredBytes`。实例存储卷信息仅进入进程指标与运维日志。
 
-持久化适配器在领取或迁移实际命中时登记提交回调。`OperationalMetrics` 在事务成功后发布固定标签计数和任务日志。`InstanceMetrics` 单独采样本地文件卷并输出进程累计值，不读取文件内容。参见[监控操作与实测基线](performance-and-monitoring.md)。
+持久化适配器在领取或迁移实际命中时登记提交回调。`OperationalMetrics` 在事务成功后发布固定标签计数和任务日志。`InstanceMetrics` 采样本地卷容量并提醒恢复演练日期。`QueueMetrics` 仅在实例内读取两类队列的数值汇总，不向空间接口提供跨空间数据。`AdmissionHealthIndicator` 在独立调度器上验证数据库连接与原件卷读写，公开就绪请求只读有时限的汇总结果。外部扫描引擎独立探测，应用层在引擎离线或原件目录不可读时继续中继事件并暂停领取扫描任务。参见[监控操作与实测基线](performance-and-monitoring.md)。
 
 ## 事务、审计与并发
 

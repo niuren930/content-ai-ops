@@ -57,6 +57,8 @@ public class FileProcessingCoordinator {
     /** 执行一次“中继一条事件 + 处理一条任务”的循环。 */
     public ProcessingRun runOnce() {
         boolean relayed = outboxRelay.relayNext(workerId);
+        // 引擎或原件卷离线仍可将上传事件转为待扫描任务，禁止在不可用期间领取并消耗重试次数。
+        if (!scanner.ready() || !storage.readable()) return new ProcessingRun(relayed, false);
         Optional<ScanWork> claimed = taskClaims.claimAndStart();
         if (claimed.isEmpty()) {
             return new ProcessingRun(relayed, false);

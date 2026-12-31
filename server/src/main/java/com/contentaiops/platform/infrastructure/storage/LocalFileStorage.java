@@ -10,11 +10,34 @@ import java.nio.file.StandardCopyOption;
 
 /** 本地文件系统存储适配器，通过临时文件原子替换避免读到半写内容。 */
 public final class LocalFileStorage implements FileStorage {
+    /** 唯一的原件根目录，运行中丢失后须由运维恢复，不能在父卷上重建。 */
     private final Path root;
 
     /** 使用绝对规范化根目录初始化存储，防止相对路径穿越到工作目录外。 */
     public LocalFileStorage(Path root) {
+        this(root, true);
+    }
+
+    /** 本地开发时仅在初始化阶段创建根目录，生产环境要求事先完成挂载。 */
+    public LocalFileStorage(Path root, boolean initialize) {
         this.root = root.toAbsolutePath().normalize();
+        if (initialize) {
+            try {
+                Files.createDirectories(this.root);
+            } catch (IOException | SecurityException failure) {
+                // 就绪探针会持续检查，允许修复挂载后直接恢复。
+                org.slf4j.LoggerFactory.getLogger(LocalFileStorage.class)
+                        .warn(
+                                "event=storage_init state=DOWN error_type={}",
+                                failure.getClass().getSimpleName());
+            }
+        }
+    }
+
+    /** 检查根目录是否可读，避免把整卷丢失误判成多次单文件故障。 */
+    @Override
+    public boolean readable() {
+        return Files.isDirectory(root) && Files.isReadable(root);
     }
 
     /** 将源临时文件复制到根目录内的目标对象键。 */
@@ -22,7 +45,18 @@ public final class LocalFileStorage implements FileStorage {
     public void put(String objectKey, Path source) throws IOException {
         Path target = resolve(objectKey);
         Path parent = target.getParent();
-        Files.createDirectories(parent);
+        // 仅逐层创建根目录以下的目录，挂载在检查后消失也不会递归补建根目录。
+        Path current = root;
+        for (Path part : root.relativize(parent)) {
+            if (part.toString().isEmpty()) continue;
+            current = current.resolve(part);
+            if (Files.isDirectory(current)) continue;
+            try {
+                Files.createDirectory(current);
+            } catch (java.nio.file.FileAlreadyExistsException concurrent) {
+                if (!Files.isDirectory(current)) throw concurrent;
+            }
+        }
         Path temporary = Files.createTempFile(parent, "object-", ".tmp");
         try {
             try (InputStream input = Files.newInputStream(source)) {

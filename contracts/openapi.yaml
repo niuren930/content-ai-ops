@@ -35,9 +35,45 @@ tags:
     name: "反馈与导出"
 # 路径、鉴权、请求与响应定义；接口实现变更时同步维护。
 paths:
+  /actuator/health/liveness:
+    get:
+      summary: "检查进程存活状态"
+      description: "只判断进程是否存活，数据库、文件卷和扫描服务中断不触发存活失败。由部署侧直连 API 端口，不返回依赖详情。"
+      security: []
+      tags: ["系统健康"]
+      operationId: getProcessLiveness
+      responses:
+        '200':
+          description: "探针通过。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProbeStatus' }
+        '503':
+          description: "探针未通过，运维系统按探针用途处理。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProbeStatus' }
+  /actuator/health/readiness:
+    get:
+      summary: "检查实例接流量状态"
+      description: "在应用接受流量且数据库和文件卷最近一次采样正常时通过。启动未采样或采样已达 30 秒时拒绝接入，扫描服务独立降级。"
+      security: []
+      tags: ["系统健康"]
+      operationId: getInstanceReadiness
+      responses:
+        '200':
+          description: "探针通过。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProbeStatus' }
+        '503':
+          description: "探针未通过，运维系统按探针用途处理。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProbeStatus' }
   /api/v1/health:
     get:
-      description: "无需登录，返回服务标识、健康状态、版本、响应时间、扫描方式与调度开关。引擎配置不代表实际连通性或文件检查结果。"
+      description: "无需登录，返回服务标识、健康状态、版本、响应时间、扫描方式与调度开关。此处 UP 仅表示 HTTP 服务可响应，接流量请使用 /actuator/health/readiness。引擎配置不代表实际连通性或文件检查结果。"
       summary: "查询服务健康状态"
       security: []
       tags: ["系统健康"]
@@ -3736,6 +3772,13 @@ components:
         instance: { type: string, format: uri-reference , description: "发生错误的请求路径或资源标识。"}
         requestId: { type: string , description: "本次请求标识，用于关联服务端日志与审计。"}
         code: { type: string, example: BAD_REQUEST , description: "稳定的业务错误码，例如 BAD_REQUEST。"}
+    ProbeStatus:
+      title: "实例探针结果"
+      description: "仅公开汇总状态，不返回底层依赖或异常内容。"
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [UP, DOWN, OUT_OF_SERVICE], description: "UP 表示通过，DOWN 表示失败，OUT_OF_SERVICE 表示暂停接流量。" }
     HealthResponse:
       title: "服务健康信息"
       description: "服务健康信息，字段约束与业务含义见各属性说明。"

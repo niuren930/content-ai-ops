@@ -22,8 +22,8 @@ class OperationalMetricsTest {
             throws Exception {
         var registry = new SimpleMeterRegistry();
         var root = directory.resolve("secret-storage-marker");
-        var sampler =
-                new com.contentaiops.platform.infrastructure.monitoring.InstanceMetrics(registry, root.toString());
+        var sampler = new com.contentaiops.platform.infrastructure.monitoring.InstanceMetrics(
+                registry, root.toString(), "", java.time.Clock.systemUTC());
         sampler.report();
         assertThat(registry.get("content.storage.usable.bytes").gauge().value()).isNaN();
         java.nio.file.Files.createDirectory(root);

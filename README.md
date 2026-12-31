@@ -132,7 +132,8 @@ docker compose up --build
 
 启动后：
 
-- API 健康检查：`http://localhost:8080/api/v1/health`
+- API 配置与版本见 `http://localhost:8080/api/v1/health`。
+- 部署入口通过 API 端口检查 `/actuator/health/readiness` 决定是否接入流量，通过 `/actuator/health/liveness` 检查进程存活。详见[实例接入与故障恢复](docs/performance-and-monitoring.md#实例接入与故障恢复)。
 - API Actuator：`http://localhost:8080/actuator/health`
 - Web：`http://localhost:5173`
 - PostgreSQL：`localhost:5432`
@@ -223,7 +224,7 @@ mvn spring-boot:run
 - 文件安全状态按 `NOT_SCANNED → SCANNING → CLEAN/INFECTED` 流转，扫描异常进入 `SCAN_FAILED` 并按退避策略重试，最多 3 次；
 - 默认 `signature` 只用于开发和测试。生产请复制[生产环境示例](deploy/production.env.example)到仓库外的私有文件，替换数据库口令和外部 clamd 地址。确认宿主机变量没有覆盖预期值，使用 `docker compose --env-file <私有文件> config -q` 校验配置。示例仅映射回环地址。运维需配置 TLS、注册入口策略、病毒库更新及 `api-data` 和 `postgres-data` 的持久化与备份。Compose 不提供 clamd。
 - 先停旧实例和备份，升级至 V28 后再启动 API 和 Web。启用 `clamav` 会把非墓碑、缺少可信引擎或时间的 `CLEAN` 文件重置为待扫描。复扫完成前禁止读取正文。不能混跑新旧引擎。为首次批量更新和复扫预留停机窗口与队列容量。
-- `/api/v1/health` 只显示配置，不探测病毒库。通过任务监控查看空间最近扫描时间、积压和失败。发现终态失败时先恢复扫描服务，再由有权限的成员重新上传同一文件触发重试，确认状态与审计。上线前按[优化任务清单](docs/optimization-plan.md)验收。
+- 生产启动前确认原件根目录已挂载且应用可读写。数据库或原件卷异常时实例停止就绪，运行中的流量摘除须由部署入口执行。外部扫描引擎离线时暂停领取，恢复后继续处理待扫描任务。`/api/v1/health` 只显示配置，不探测病毒库。通过任务监控查看空间最近扫描时间、积压和失败。发现终态失败时先恢复扫描服务，再由有权限的成员重新上传同一文件触发重试，确认状态与审计。上线前按[优化任务清单](docs/optimization-plan.md)验收。
 - 扫描结果写入系统审计 `FILE_SECURITY_SCAN`；仅 `CLEAN` 文件允许下载，扫描中返回 `409`，`INFECTED`/`SCAN_FAILED` 返回 `403`；
 - 因扫描器故障进入终态失败的任务，在新上传事件到达时会重置并以新配置重新入队扫描；
 - 前端文件表展示安全状态，并提供“刷新状态”按钮获取 Worker 处理后的最新结果。
