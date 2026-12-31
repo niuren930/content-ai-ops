@@ -174,6 +174,19 @@ describe('PlatformApi', () => {
     expect(status).toHaveBeenCalledWith(failed)
   })
 
+  it('封面和正文均绑定空间与资产，切换内容时可取消请求', async () => {
+    const request = vi.fn().mockResolvedValue([])
+    const download = vi.fn().mockResolvedValue(new Blob(['正文']))
+    const api = new PlatformApi({ request, download } as unknown as ApiClient)
+    const { signal } = new AbortController()
+    await api.assetPreviews('ws', ['one', 'two'], signal)
+    expect(request).toHaveBeenCalledWith('/workspaces/ws/library/previews?assetIds=one&assetIds=two', { signal })
+    await api.previewAssetFile('ws', 'one', 'f', true, signal)
+    await api.previewAssetFile('ws', 'one', 'f', false, signal)
+    expect(download).toHaveBeenNthCalledWith(1, '/workspaces/ws/assets/one/files/f/preview?thumbnail=true', signal)
+    expect(download).toHaveBeenNthCalledWith(2, '/workspaces/ws/assets/one/files/f/preview', signal)
+  })
+
   it('uses multipart upload and binary download routes for asset files', async () => {
     const request = vi.fn().mockResolvedValue({ fileId: 'file-1' })
     const download = vi.fn().mockResolvedValue(new Blob(['hello']))

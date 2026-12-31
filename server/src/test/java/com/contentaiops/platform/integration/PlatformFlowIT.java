@@ -414,6 +414,83 @@ class PlatformFlowIT {
         assertThatThrownBy(() -> assets.update(crossWorkspace)).isInstanceOf(ApplicationExceptions.Conflict.class);
     }
 
+    /** 缩略图和在线预览必须同时满足内容读取、附件读取和实时扫描要求。 */
+    @Test
+    void previewOnlyShowsCleanVisibleAttachments() throws Exception {
+        String owner = registerAndLogin("preview-owner");
+        String author = registerAndLogin("preview-maker");
+        String admin = registerAndLogin("preview-admin");
+        String ws = createWorkspace(owner, "在线预览");
+        addMember(owner, ws, author, List.of("PRODUCER"));
+        addMember(owner, ws, admin, List.of("ADMIN"));
+        String id = createAsset(author, ws, "相册");
+        String other = createAsset(owner, ws, "其他内容");
+        var output = new java.io.ByteArrayOutputStream();
+        var image = new java.awt.image.BufferedImage(1200, 800, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        javax.imageio.ImageIO.write(image, "png", output);
+        String file = dataValue(
+                uploadFile(owner, ws, id, "banner.png", "image/png", output.toByteArray())
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        String root = "/api/v1/workspaces/" + ws;
+        String page = root + "/library/previews";
+        String url = root + "/assets/" + id + "/files/" + file + "/preview";
+        mockMvc.perform(get(page).param("assetIds", id).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        mockMvc.perform(get(url).param("thumbnail", "true").header("satoken", owner))
+                .andExpect(status().isNotFound());
+        processing.runBatch(100);
+        mockMvc.perform(get(page).param("assetIds", id, other).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].fileId").value(file))
+                .andExpect(jsonPath("$.data[0].objectKey").doesNotExist());
+        mockMvc.perform(get(page).param("assetIds", id).header("satoken", author))
+                .andExpect(jsonPath("$.data").isEmpty());
+        mockMvc.perform(get(page).param("assetIds", id).header("satoken", admin))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(url).header("satoken", author)).andExpect(status().isNotFound());
+        mockMvc.perform(get(url.replace(id, other)).header("satoken", owner)).andExpect(status().isNotFound());
+        String otherWs = createWorkspace(owner, "其他预览空间");
+        mockMvc.perform(get(url.replace(ws, otherWs)).header("satoken", owner)).andExpect(status().isNotFound());
+        var response = mockMvc.perform(get(url).param("thumbnail", "true").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .contentType("image/jpeg"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", "no-store"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("X-Content-Type-Options", "nosniff"))
+                .andReturn()
+                .getResponse();
+        var thumb = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(response.getContentAsByteArray()));
+        assertThat(thumb.getWidth()).isEqualTo(480);
+        assertThat(thumb.getHeight()).isEqualTo(320);
+        mockMvc.perform(get(url).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .bytes(output.toByteArray()));
+        jdbcTemplate.update(
+                "UPDATE file_object SET security_status='SCANNING' WHERE workspace_id=? AND id=?",
+                UUID.fromString(ws),
+                UUID.fromString(file));
+        mockMvc.perform(get(url).header("satoken", owner)).andExpect(status().isNotFound());
+        String text = dataValue(
+                uploadFile(author, ws, id, "note.txt", "text/plain", "说明".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        processing.runBatch(100);
+        mockMvc.perform(get(url.replace(file, text)).header("satoken", author))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .bytes("说明".getBytes(StandardCharsets.UTF_8)));
+        mockMvc.perform(get(url.replace(file, text)).param("thumbnail", "true").header("satoken", author))
+                .andExpect(status().isBadRequest());
+    }
+
     @Test
     void assetFilesUploadDeduplicateListAndDownload() throws Exception {
         String token = registerAndLogin("files");

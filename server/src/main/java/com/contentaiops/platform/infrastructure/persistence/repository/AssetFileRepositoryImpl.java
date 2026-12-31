@@ -22,6 +22,20 @@ import org.springframework.stereotype.Repository;
 public class AssetFileRepositoryImpl implements AssetFileRepository {
     private final AssetFileMapper mapper;
 
+    /** 将已按资产和附件分别校验的当前候选还原为领域对象。 */
+    @Override
+    public List<AssetFile> previews(
+            UUID workspaceId,
+            List<UUID> ids,
+            UUID fileId,
+            UUID actorId,
+            boolean restrictedAssets,
+            boolean restrictedFiles) {
+        return mapper.previews(workspaceId, ids, fileId, actorId, restrictedAssets, restrictedFiles).stream()
+                .map(this::toDomain)
+                .toList();
+    }
+
     /** 判断操作人是否可通过未撤回资产或其有效版本访问指定文件对象。 */
     public boolean hasAccessibleAsset(UUID workspaceId, UUID fileId, UUID actorId) {
         return mapper.hasAccessibleAsset(workspaceId, fileId, actorId);

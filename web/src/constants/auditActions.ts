@@ -9,7 +9,7 @@ export const auditActions: Record<string, string> = {
   INVITATION_ISSUE: '发送邀请', INVITATION_REISSUE: '重发邀请', INVITATION_REVOKE: '撤销邀请', INVITATION_ACCEPT: '接受邀请',
   FILE_LIFECYCLE_READ: '查看文件生命周期', FILE_ARCHIVE: '归档文件', FILE_RESTORE: '恢复文件', FILE_PURGE: '物理清理文件',
   FILE_RETENTION_UPDATE: '更新保留策略', UPLOAD_POLICY_UPDATE: '更新上传限制',
-  FILE_UPLOAD: '上传文件', FILE_LIST: '查看文件列表', FILE_DOWNLOAD: '下载文件',
+  FILE_UPLOAD: '上传文件', FILE_LIST: '查看文件列表', FILE_DOWNLOAD: '下载文件', FILE_PREVIEW: '在线预览', FILE_THUMBNAIL: '读取缩略图',
   FILE_SECURITY_SCAN: '安全扫描', FILE_SECURITY_SCAN_FAILED: '安全扫描失败',
   UPLOAD_JOB_CREATE: '创建上传任务', UPLOAD_JOB_CONFIRM: '确认上传', UPLOAD_JOB_RETRY: '重试上传', UPLOAD_JOB_CANCEL: '取消上传',
   UPLOAD_JOB_INTERRUPTED: '上传中断', UPLOAD_BATCH_CANCEL: '取消上传批次',

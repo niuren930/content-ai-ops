@@ -138,13 +138,13 @@ export class ApiClient {
   }
 
   /** 下载二进制响应并复用统一的认证、错误与会话失效处理。 */
-  async download(path: string): Promise<Blob> {
+  async download(path: string, signal?: AbortSignal): Promise<Blob> {
     const requestToken = this.token
     const headers = this.tracedHeaders()
     if (this.token) {
       headers.set('satoken', this.token)
     }
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, { headers })
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, { headers, ...(signal ? { signal } : {}) })
     if (response.status === 401 && this.token === requestToken) {
       this.unauthorizedHandler?.()
     }

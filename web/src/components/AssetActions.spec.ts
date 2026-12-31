@@ -73,10 +73,10 @@ describe('轻量资产操作', () => {
   })
 
   it('简洁模式按需展开技术信息，只有可用且扫描通过的当前资产文件可主动预览', async () => {
-    const downloadAssetFile = vi.fn().mockResolvedValue(new Blob(['课程内容'], { type: 'text/plain' }))
+    const previewAssetFile = vi.fn().mockResolvedValue(new Blob(['课程内容'], { type: 'text/plain' }))
     const file = { workspaceId: 'studio', assetId: 'd1', fileId: 'f', originalName: '课程.png',
       mimeType: 'text/plain', sizeBytes: 12, securityStatus: 'CLEAN', lifecycleStatus: 'ACTIVE' } as AssetFile
-    const wrapper = mount(AssetDetailPanel, { props: { api: { downloadAssetFile } as unknown as PlatformApi, workspaceId: 'studio',
+    const wrapper = mount(AssetDetailPanel, { props: { api: { previewAssetFile } as unknown as PlatformApi, workspaceId: 'studio',
       simple: true, asset, fileBusy: false, canReadFiles: true, assetFilesHasMore: false, assetFiles: [
         file, { ...file, fileId: 'g', securityStatus: 'SCANNING' }, { ...file, fileId: 'h', lifecycleStatus: 'ARCHIVED' },
         { ...file, fileId: 'i', assetId: 'other' },
@@ -85,11 +85,11 @@ describe('轻量资产操作', () => {
     await wrapper.get('.file-upload .quiet').trigger('click')
     expect(wrapper.find('[data-label="关联时间"]').exists()).toBe(true)
     expect(wrapper.findAll('.preview-link')).toHaveLength(1)
-    expect(downloadAssetFile).not.toHaveBeenCalled()
+    expect(previewAssetFile).not.toHaveBeenCalled()
     dialogStub(wrapper.get('.preview-dialog').element)
     await wrapper.get('.preview-link').trigger('click')
     await vi.waitFor(() => expect(wrapper.get('pre').text()).toBe('课程内容'))
-    expect(downloadAssetFile).toHaveBeenCalledWith('studio','f')
+    expect(previewAssetFile).toHaveBeenCalledWith('studio', 'd1', 'f', false, expect.any(AbortSignal))
     wrapper.unmount()
   })
 })

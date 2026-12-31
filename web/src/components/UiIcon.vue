@@ -1,6 +1,13 @@
 <script setup lang="ts">
 /** 统一 24 像素线框图标。图标仅作提示，可访问名称由外层文字或按钮提供。 */
 const paths = {
+  close: 'M6 6l12 12M18 6 6 18',
+  left: 'm15 5-7 7 7 7',
+  right: 'm9 5 7 7-7 7',
+  minus: 'M5 12h14',
+  fit: 'M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5',
+  rotate: 'M3 11a9 9 0 1 1 2.7 7M3 4v7h7',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
   star: 'm12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3L12 17.5l-5.6 2.9 1.1-6.3-4.6-4.5 6.3-.9Z',
   overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   assets: 'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18',

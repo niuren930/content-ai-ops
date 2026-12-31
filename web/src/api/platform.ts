@@ -463,6 +463,18 @@ export class PlatformApi {
     return this.client.request<FileRetentionPolicy>(`/workspaces/${workspaceId}/file-retention-policy`, { method: 'PUT', body: JSON.stringify(policy) })
   }
 
+  /** 每页批量选择一次封面，未授权的附件不返回元数据。 */
+  assetPreviews(workspaceId: string, ids: string[], signal: AbortSignal) {
+    const params = new URLSearchParams()
+    ids.forEach(id => params.append('assetIds', id))
+    return this.client.request<AssetFile[]>(`/workspaces/${workspaceId}/library/previews?${params}`, { signal })
+  }
+
+  /** 直接按空间、资产和文件核验预览；切换或关闭时取消响应流。 */
+  previewAssetFile(workspaceId: string, assetId: string, fileId: string, thumbnail: boolean, signal: AbortSignal) {
+    return this.client.download(`/workspaces/${workspaceId}/assets/${assetId}/files/${fileId}/preview${thumbnail ? '?thumbnail=true' : ''}`, signal)
+  }
+
   /** 分页查询指定资产关联的文件。 */
   listAssetFiles(workspaceId: string, assetId: string, page = 0, size = 50) {
     return this.client.request<PageResult<AssetFile>>(

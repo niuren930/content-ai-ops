@@ -86,6 +86,10 @@ public enum AuditAction {
     FILE_LIST,
     /** 下载文件内容。 */
     FILE_DOWNLOAD,
+    /** 在线读取受保护的文件。 */
+    FILE_PREVIEW,
+    /** 读取小尺寸图片封面。 */
+    FILE_THUMBNAIL,
     /** 创建独立上传任务并完成服务端预检。 */
     UPLOAD_JOB_CREATE,
     /** 确认上传任务并登记为资产、版本关联或跳过。 */

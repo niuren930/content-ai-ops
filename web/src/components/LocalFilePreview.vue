@@ -11,8 +11,6 @@ const props = defineProps<{
   loadFile?: () => Promise<File>
   /** 读取远程文件之前展示的稿件附件名称。 */
   label?: string
-  /** 区分资产文件与制作稿件，复用同一受控预览。 */
-  assetFile?: boolean
 }>()
 
 /** 仅允许被动媒体格式，富文本和标记语言始终作为纯文本显示。 */
@@ -94,17 +92,17 @@ onBeforeUnmount(release)
   <button type="button" class="quiet preview-link" :aria-label="'预览 ' + (label || file?.name)" @click="open">
     <UiIcon name="eye" />预览
   </button>
-  <dialog ref="dialog" class="preview-dialog" :aria-label="assetFile ? '资产文件预览' : loadFile ? '稿件文件预览' : '本地文件预览'" @close="release">
+  <dialog ref="dialog" class="preview-dialog" :aria-label="loadFile ? '稿件文件预览' : '本地文件预览'" @close="release">
     <header>
       <div>
         <h2>{{ label || file?.name }}</h2>
-        <span v-if="file" class="muted">{{ assetFile ? '资产预览' : loadFile ? '稿件预览' : '本地预览' }} · {{ formatBytes(file.size) }} · {{ file.type || extension.toUpperCase() || '未知格式' }}</span>
+        <span v-if="file" class="muted">{{ loadFile ? '稿件预览' : '本地预览' }} · {{ formatBytes(file.size) }} · {{ file.type || extension.toUpperCase() || '未知格式' }}</span>
       </div>
       <button type="button" class="secondary" autofocus @click="dialog?.close()">关闭</button>
     </header>
     <div class="preview-body">
       <p v-if="requestError" role="alert">{{ requestError }}</p>
-      <p v-else-if="!file" role="status">{{ assetFile ? '正在读取文件…' : '正在读取稿件…' }}</p>
+      <p v-else-if="!file" role="status">正在读取稿件…</p>
       <p v-else-if="!file.size">文件为空，请重新选择。</p>
       <p v-else-if="failed" role="alert">无法读取预览，请检查文件是否完整或使用本地应用打开。</p>
       <template v-else-if="plain">

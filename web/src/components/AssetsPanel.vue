@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import AssetViewer from './AssetViewer.vue'
+import { useAssetPreviews } from '../composables/useAssetPreviews'
+import { fileExtension } from './uploadFiles'
 import UiIcon from './UiIcon.vue'
 import UiPager from './UiPager.vue'
 import AssetActions from './AssetActions.vue'
@@ -53,6 +56,21 @@ const emit = defineEmits<{
 }>()
 
 const { marks, markError, changing, favorite, extension, label, query, filter, scope, sort, items, page, size, hasMore, loading, error, retry, clearFilters } = useAssetCatalog(props)
+const { covers, thumbs, slides, failure: previewError, attempt: previewAttempt } = useAssetPreviews(props, items, computed(() => loading.value || !!error.value))
+/** 内容库只挂一个阅读器，翻页时沿用当前筛选顺序。 */
+const viewer = ref<InstanceType<typeof AssetViewer>>()
+
+/** 未生成缩略图时，以文件类型区分文档与空白草稿。 */
+function formatTag(id: string) {
+  return fileExtension(covers.value.get(id)?.originalName ?? '').toUpperCase().slice(0, 5) || '文件'
+}
+
+/** 封面和标题分别用于快速预览和管理内容。 */
+function openPreview(id: string) {
+  const file = covers.value.get(id)
+  if (file) viewer.value?.open(file)
+}
+
 const grid = ref(false)
 /** 个人文件夹与详情路由分离，返回列表时保留目录和选择。 */
 const folder = ref<AssetFolder>()
@@ -188,6 +206,10 @@ function submitAsset() {
       </div>
     </div>
     <div v-if="label" class="labels active-label"><button type="button" @click="label = ''">标签 · {{ label }} ×</button></div>
+    <AssetViewer v-if="api && workspaceId && canReadFiles && !selectedAssetId && slides.length" ref="viewer"
+      :api="api" :workspace-id="workspaceId" :files="slides" :thumbs="thumbs" catalog :busy="fileBusy"
+      @detail="emit('selectAsset', $event)" @download="emit('downloadAssetFile', $event)" />
+    <p v-if="previewError" role="status">{{ previewError }} <button type="button" class="quiet" @click="previewAttempt++">重试预览</button></p>
     <p v-if="markError" role="alert">{{ markError }} <button class="quiet" @click="retry++">重试</button></p>
     <div class="asset-list" :aria-busy="loading">
       <div v-if="loading" class="empty-state panel" role="status">正在读取内容…</div>
@@ -216,7 +238,9 @@ function submitAsset() {
           <button type="button" class="asset-card"
             :disabled="inactive(asset)" @click="activate(asset)">
             <span class="cover" :class="coverTone(asset)" aria-hidden="true">
-              <svg viewBox="0 0 116 88" fill="none">
+              <img v-if="thumbs.has(covers.get(asset.id)?.fileId ?? '')" :src="thumbs.get(covers.get(asset.id)!.fileId)" alt="" />
+              <span v-else-if="covers.has(asset.id)" class="document">{{ formatTag(asset.id) }}</span>
+              <svg v-else viewBox="0 0 116 88" fill="none">
                 <path d="M13 20q0-6 6-6h27l10 9h41q6 0 6 6v44H13Z" fill="currentColor" />
                 <rect x="26" y="13" width="62" height="55" rx="4" transform="rotate(-8 57 40)" fill="white" opacity=".74" />
                 <rect x="26" y="17" width="64" height="54" rx="4" transform="rotate(4 58 44)" fill="white" />
@@ -228,6 +252,10 @@ function submitAsset() {
             </span>
             <strong>{{ asset.title }}</strong>
             <span class="card-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
+          </button>
+          <button v-if="!selecting && covers.has(asset.id)" type="button" class="peek"
+            :aria-label="'预览 ' + asset.title" @click="openPreview(asset.id)">
+            <span><UiIcon name="eye" />预览</span>
           </button>
           <button v-if="!selecting && marks.has(asset.id)" type="button" class="favorite" :aria-pressed="marks.get(asset.id)?.favorite"
                   :aria-label="(marks.get(asset.id)?.favorite ? '取消收藏 ' : '收藏 ') + asset.title" :disabled="!!changing" @click="favorite(asset.id)"><UiIcon name="star" /></button>
@@ -245,8 +273,14 @@ function submitAsset() {
               <td><div class="asset-entry">
                 <input v-if="selecting" type="checkbox" :checked="selectedIds.has(asset.id)" :aria-label="'选择 ' + asset.title"
                   :disabled="saving || (selected.length >= 100 && !selectedIds.has(asset.id))" @change="toggleSelection(asset)" />
+                <button v-if="!selecting && covers.has(asset.id)" class="miniature" type="button"
+                  :aria-label="'预览 ' + asset.title" :title="'预览 ' + asset.title" @click="openPreview(asset.id)">
+                  <img v-if="thumbs.has(covers.get(asset.id)!.fileId)" :src="thumbs.get(covers.get(asset.id)!.fileId)" alt="" />
+                  <span v-else>{{ formatTag(asset.id) }}</span>
+                  <UiIcon name="eye" />
+                </button>
                 <button class="asset-name" type="button" :disabled="inactive(asset)" @click="activate(asset)">
-                  <span class="glyph" :class="coverTone(asset)"><UiIcon name="assets" /></span>
+                  <span v-if="selecting || !covers.has(asset.id)" class="glyph" :class="coverTone(asset)"><UiIcon name="assets" /></span>
                   <span>{{ asset.title }}<time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
                 </button>
                 <button v-if="!selecting && marks.has(asset.id)" type="button" class="favorite" :aria-pressed="marks.get(asset.id)?.favorite"
@@ -371,7 +405,23 @@ tr.picked td { background: var(--tint); }
 .asset-card { display: flex; flex-direction: column; min-width: 0; text-align: left; color: inherit; padding: 0; border-radius: 12px; border: 1px solid var(--line); background: white; overflow: hidden; }
 .asset-card:hover:enabled { border-color: #b2adea; box-shadow: 0 4px 16px #3937780e; }
 .asset-card strong { font-size: 15px; margin: 15px 15px 10px; font-weight: 600; }
-.cover { width: 100%; height: 136px; }
+.card-wrap { --cover-height: 136px; }
+.cover { width: 100%; height: var(--cover-height); overflow: hidden; }
+.cover, .miniature { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.cover img, .miniature img { width: 100%; height: 100%; object-fit: cover; min-height: 0; min-width: 0; }
+.document { width: 62px; padding: 15px 0 24px; text-align: center; border-radius: 5px; color: var(--tone); font-weight: 700; font-size: 14px; background: white; box-shadow: 0 3px 12px #30376414; }
+.document::after { content: ''; display: block; margin: 9px auto 0; width: 60%; height: 3px; background: var(--wash); box-shadow: 0 7px var(--wash); }
+.peek { position: absolute; inset: 1px 1px auto; display: flex; align-items: flex-end; justify-content: flex-end; height: var(--cover-height); border: 0; border-radius: 11px 11px 0 0; background: transparent; padding: 9px; }
+.peek span { display: flex; gap: 4px; align-items: center; padding: 4px 8px; font-size: 12px; border-radius: 6px; background: #202339bb; color: white; }
+.peek .ui-icon { width: 14px; height: 14px; }
+.peek:hover span { background: var(--accent); }
+.peek:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+.miniature { position: relative; display: grid; place-items: center; width: 46px; height: 40px; padding: 0; flex: none; border: 0; background: var(--tint); border-radius: 7px; overflow: hidden; font-size: 11px; font-weight: 650; color: var(--accent); }
+.miniature .ui-icon { position: absolute; inset: 0; padding: 10px; width: 100%; height: 100%; background: #222436a6; color: white; opacity: 0; }
+.miniature:is(:hover, :focus-visible) .ui-icon { opacity: 1; }
+@media (hover: none) {
+  .miniature:has(img) .ui-icon { opacity: 1; padding: 2px; width: 16px; height: 16px; inset: auto 0 0 auto; border-radius: 4px 0 0; }
+}
 .cover svg { width: 98px; }
 .card-meta { margin-top: auto; padding: 0 15px 15px; width: 100%; justify-content: space-between; font-size: 12px; color: var(--muted); }
 @media (max-width: 680px) {
@@ -387,9 +437,12 @@ tr.picked td { background: var(--tint); }
   .glyph, .asset-list .row-tools > .quiet .ui-icon { display: none; }
   .row-tools { flex-direction: column; align-items: flex-end; gap: 0; }
   .card-wrap > :deep(.asset-actions) { top: 3px; right: 3px; }
-  .card-wrap .cover { padding-top: 23px; }
+  .card-wrap .cover:has(svg) { padding-top: 23px; }
   .asset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .cover { height: 96px; }
+  .card-wrap { --cover-height: 102px; }
+  .miniature { width: 36px; height: 36px; font-size: 10px; }
+  .asset-entry { gap: 5px; }
+  .peek { padding: 5px; }
   .cover svg { width: 76px; }
   .asset-card strong { margin: 10px; font-size: 14px; }
   .card-meta { align-items: start; flex-direction: column; gap: 5px; padding: 0 10px 10px; }

@@ -17,7 +17,7 @@ async function openLibrary(permissions: WorkspacePermission[] = ['ASSET_READ', '
   const placeAssets = vi.fn().mockResolvedValue(undefined)
   const labelAssets = vi.fn().mockResolvedValue(undefined)
   const saveTeamFolder = vi.fn().mockResolvedValue({ id: 'root' })
-  const api = { teamFolders, assetMarks, favoriteAsset, visitAsset, placeAssets, labelAssets, saveTeamFolder,
+  const api = { assetPreviews: vi.fn().mockResolvedValue([]), previewAssetFile: vi.fn(), teamFolders, assetMarks, favoriteAsset, visitAsset, placeAssets, labelAssets, saveTeamFolder,
     listAssets, assetFolders: vi.fn().mockResolvedValue([]), moveAssets: vi.fn() }
   const wrapper = mount(AssetsPanel, { props: { api: api as unknown as PlatformApi, workspaceId: 's', assets: [],
     member, members: [member], canReadFiles: permissions.includes('FILE_READ'), canCreate: permissions.includes('ASSET_WRITE'),
@@ -97,12 +97,70 @@ describe('团队共享与快速定位', () => {
   })
 
   it('只读成员可以收藏，不能按不可读附件筛选和修改团队分类', async () => {
-    const { wrapper, click } = await openLibrary(['ASSET_READ'])
+    const { api, wrapper, click } = await openLibrary(['ASSET_READ'])
+    expect(api.assetPreviews).not.toHaveBeenCalled()
+    expect(api.previewAssetFile).not.toHaveBeenCalled()
     expect(wrapper.find('.favorite').exists()).toBe(true)
     expect(wrapper.find('[aria-label="文件类型"]').exists()).toBe(false)
     expect(wrapper.find('[aria-label="新建团队目录"]').exists()).toBe(false)
     await click('批量整理')
     expect(wrapper.find('[aria-label="整理方式"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('切换视图共用小图，只有主动打开才请求正文，批量模式不拦截选择', async () => {
+    const { api, wrapper, click } = await openLibrary()
+    const file = { workspaceId: 's', assetId: 'item', fileId: 'pic', originalName: '封面.png', mimeType: 'image/png',
+      sizeBytes: 256, lifecycleStatus: 'ACTIVE', securityStatus: 'CLEAN' }
+    const revoke = vi.fn()
+    vi.stubGlobal('URL', class extends URL { static override createObjectURL = () => 'blob:thumb'; static override revokeObjectURL = revoke })
+    try {
+      api.assetPreviews.mockResolvedValue([file, { ...file, workspaceId: 'other', fileId: 'private' },
+        { ...file, securityStatus: 'SCANNING', fileId: 'pending' }])
+      api.previewAssetFile.mockResolvedValueOnce(new Blob(['image'], { type: 'image/jpeg' }))
+        .mockResolvedValueOnce(new Blob(['原文'], { type: 'text/plain' }))
+      await wrapper.get('[type=search]').setValue('课')
+      await vi.waitFor(() => expect(wrapper.get('.miniature img').attributes('src')).toBe('blob:thumb'))
+      expect(api.assetPreviews).toHaveBeenLastCalledWith('s', ['item'], expect.any(AbortSignal))
+      expect(api.previewAssetFile).toHaveBeenCalledWith('s', 'item', 'pic', true, expect.any(AbortSignal))
+      await wrapper.get('[aria-label="网格视图"]').trigger('click')
+      expect(wrapper.get('.cover img').attributes('src')).toBe('blob:thumb')
+      expect(api.previewAssetFile).toHaveBeenCalledTimes(1)
+      const dialog = wrapper.get('dialog.preview-dialog').element as HTMLDialogElement
+      dialog.showModal = vi.fn()
+      await wrapper.get('.peek').trigger('click')
+      expect(wrapper.emitted('selectAsset')).toBeUndefined()
+      expect(api.previewAssetFile).toHaveBeenLastCalledWith('s', 'item', 'pic', false, expect.any(AbortSignal))
+      await wrapper.get('.preview-dialog .close').trigger('click')
+      await click('批量整理')
+      expect(wrapper.find('.peek').exists()).toBe(false)
+      await wrapper.get('.asset-card').trigger('click')
+      expect(wrapper.get('.batch').text()).toContain('已选 1')
+      expect(wrapper.emitted('selectAsset')).toBeUndefined()
+      await wrapper.setProps({ canReadFiles: false })
+      expect(wrapper.find('.cover img').exists()).toBe(false)
+      expect(revoke).toHaveBeenCalledWith('blob:thumb')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('目录预览查询失败仍可读取标题，重试文档封面无需加载正文', async () => {
+    const { api, wrapper } = await openLibrary()
+    api.assetPreviews.mockRejectedValueOnce(new Error('封面读取失败')).mockResolvedValueOnce([
+      { workspaceId: 's', assetId: 'item', fileId: 'doc', originalName: '提纲.docx',
+        lifecycleStatus: 'ACTIVE', securityStatus: 'CLEAN' },
+    ])
+    await wrapper.get('[type=search]').setValue('公开')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('封面读取失败'))
+    expect(wrapper.get('.asset-name').text()).toContain('公开课')
+    await wrapper.findAll('button').find(button => button.text() === '重试预览')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.miniature').text()).toBe('DOCX')
+    expect(api.previewAssetFile).not.toHaveBeenCalled()
+    await wrapper.get('.asset-name').trigger('click')
+    expect(wrapper.emitted('selectAsset')).toEqual([['item']])
     wrapper.unmount()
   })
 

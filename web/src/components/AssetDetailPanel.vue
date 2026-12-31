@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import AssetActions from './AssetActions.vue'
-import LocalFilePreview from './LocalFilePreview.vue'
-import { remotePreview } from './remotePreview'
+import AssetViewer from './AssetViewer.vue'
 import UiIcon from './UiIcon.vue'
 import AssetPublication from './AssetPublication.vue'
 import type { Asset, AssetFile } from '../types/api'
@@ -83,15 +82,13 @@ function securityTagClass(status: AssetFile['securityStatus']) {
 
 /** 已归档、风险文件与其他资产附件不能触发预览。 */
 function readable(file: AssetFile) {
-  return props.canReadFiles && props.asset.workspaceId === props.workspaceId && file.workspaceId === props.workspaceId
+  return props.canReadFiles && props.asset.status !== 'WITHDRAWN' && props.asset.workspaceId === props.workspaceId && file.workspaceId === props.workspaceId
     && file.assetId === props.asset.id && file.securityStatus === 'CLEAN' && (file.lifecycleStatus ?? 'ACTIVE') === 'ACTIVE'
 }
 
-/** 只在主动点击时请求文件，下载接口重新核验当前权限与安全扫描状态。 */
-async function preview(file: AssetFile) {
-  if (!props.api || !readable(file)) throw new Error('当前文件不可预览，请刷新资产状态。')
-  return remotePreview(await props.api.downloadAssetFile(file.workspaceId, file.fileId), file.fileId)
-}
+/** 仅在已加载、可访问的附件之间连续浏览。 */
+const available = computed(() => props.assetFiles.filter(readable))
+const viewer = ref<InstanceType<typeof AssetViewer>>()
 
 /** 根据安全状态决定下载按钮文案。 */
 function downloadLabel(status: AssetFile['securityStatus']) {
@@ -151,6 +148,8 @@ function downloadLabel(status: AssetFile['securityStatus']) {
       </div>
     </div>
 
+    <AssetViewer v-if="api && workspaceId && available.length" ref="viewer" :api="api" :workspace-id="workspaceId"
+      :files="available" :busy="fileBusy" @download="emit('downloadAssetFile', $event)" />
     <div class="file-table" tabindex="0" role="region" :aria-label="simple ? '文件，可横向滚动' : '候选文件，可横向滚动'">
       <table>
         <thead>
@@ -172,7 +171,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
             <td v-if="expanded" data-label="处理状态"><span class="status-tag" :class="{ danger: file.contentProcessingStatus === 'FAILED', neutral: file.contentProcessingStatus === 'NOT_STARTED', pending: file.contentProcessingStatus === 'PROCESSING' }">{{ processingLabels[file.contentProcessingStatus] }}</span></td>
             <td v-if="expanded" data-label="关联时间">{{ new Date(file.createdAt).toLocaleString() }}</td>
             <td data-label="操作">
-              <LocalFilePreview v-if="api && readable(file)" asset-file :label="file.originalName" :load-file="() => preview(file)" />
+              <button v-if="api && readable(file)" type="button" class="quiet preview-link" :aria-label="'预览 ' + file.originalName" @click="viewer?.open(file)"><UiIcon name="eye" />预览</button>
               <button
                 class="secondary"
                 type="button"

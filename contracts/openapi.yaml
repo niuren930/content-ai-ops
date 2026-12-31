@@ -697,6 +697,75 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/library/previews:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "按页查询内容库预览封面"
+      description: "需要 ASSET_READ 和 FILE_READ 权限。仅返回当前可访问、扫描通过且许可有效的附件，每份资产最多一项，优先当前正式版，其次为图片和最近关联的文件。未命中时省略该项。"
+      security: [{ SaToken: [] }]
+      tags: ["文件与存储"]
+      operationId: listAssetPreviews
+      parameters:
+        - name: assetIds
+          in: query
+          required: true
+          description: "本页资产标识，重复参数传递。"
+          schema: { type: array, minItems: 1, maxItems: 100, items: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: "可用封面附件的元数据，不含原件内容。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/AssetFile' }, description: "当前可预览的附件。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/assets/{assetId}/files/{fileId}/preview:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/AssetPathId'
+      - $ref: '#/components/parameters/FilePathId'
+    get:
+      summary: "读取指定资产附件的预览或缩略图"
+      description: "每次请求复核资产、文件权限及当前关联、生命周期、许可与安全状态。仅返回允许的媒体或只读纯文本。文本最多读取开头 128 KiB，其他原件不得超过 64 MiB。办公文件仅摘录正文，不还原原始排版。不缓存响应，不提供外部访问地址。"
+      security: [{ SaToken: [] }]
+      tags: ["文件与存储"]
+      operationId: previewAssetFile
+      parameters:
+        - name: thumbnail
+          in: query
+          description: "默认读取预览正文。为真时仅对 PNG、JPEG 返回最长边不超过 480 像素的 JPEG 缩略图。"
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: "二进制预览，以附件形式返回，浏览器按媒体类型安全展示。"
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+            video/mp4:
+              schema: { type: string, format: binary }
+            audio/mpeg:
+              schema: { type: string, format: binary }
+            application/pdf:
+              schema: { type: string, format: binary }
+            text/plain:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/library/folders:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'

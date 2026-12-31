@@ -11,6 +11,15 @@ import java.util.UUID;
  * <p>查询始终同时限定 workspaceId 与 assetId，避免通过文件或资产 ID 跨租户访问。
  */
 public interface AssetFileRepository {
+    /** 按授权范围读取每份资产的封面候选，提供文件标识时只检查该文件。 */
+    List<AssetFile> previews(
+            UUID workspaceId,
+            List<UUID> ids,
+            UUID fileId,
+            UUID actorId,
+            boolean restrictedAssets,
+            boolean restrictedFiles);
+
     /** 幂等建立资产与文件的关联。 */
     AssetFile createOrGet(AssetFile attachment);
 
