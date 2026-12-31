@@ -40,6 +40,20 @@ public class MembershipEntity {
     @TableField(exist = false)
     private String displayName;
 
+    /** 空间已启用的模块，以英文逗号分隔。 */
+    @TableField(exist = false)
+    private String enabledFeatures;
+
+    /** 读取实际功能集。 */
+    public String getEnabledFeatures() {
+        return enabledFeatures;
+    }
+
+    /** 保存实际功能集。 */
+    public void setEnabledFeatures(String enabledFeatures) {
+        this.enabledFeatures = enabledFeatures;
+    }
+
     /** 获取成员关系主键。 */
     public UUID getId() {
         return id;

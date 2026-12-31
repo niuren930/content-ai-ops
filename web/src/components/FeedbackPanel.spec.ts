@@ -185,6 +185,16 @@ describe('反馈统计与记录联动', () => {
 })
 
 describe('登记、处置与权限', () => {
+  it('单独启用反馈时保留版本登记，不展示清单输入或查询领取记录', async () => {
+    const listClaims = vi.fn()
+    const { wrapper, click } = panel([], ['FEEDBACK_READ', 'FEEDBACK_CREATE'], { listClaims })
+    await flushPromises()
+    await click('登记反馈')
+    expect(wrapper.get('form').text()).toContain('版本 ID')
+    expect(wrapper.get('form').text()).not.toContain('清单 ID')
+    expect(listClaims).not.toHaveBeenCalled()
+  })
+
   it('按需加载本人领取，锁定关联版本，失败重试复用键，修改内容后换键', async () => {
     const claim = { id: 'mine', consumerId: 'user-1', assetId: 'a', assetVersionId: 'v', releaseId: 'r', title: '本人的资料', claimedAt: feedback.createdAt }
     const listClaims = vi.fn().mockResolvedValueOnce({ ...page([{ ...claim, id: 'other', consumerId: 'user-2', title: '他人资料' }]), hasMore: true }).mockResolvedValueOnce(page([claim]))

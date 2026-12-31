@@ -21,7 +21,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
     /** 按创建时间分页查询工作空间内有效的审核员成员，聚合角色代码与受众组并关联用户展示信息。 */
     @Select(
             """
-            SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version,
+            SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version, w.enabled_features,
                 (SELECT string_agg(r.role_code, ',' ORDER BY r.role_code) FROM membership_role r
                  WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
                 (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
@@ -30,6 +30,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                     WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
                    u.username, u.display_name
             FROM membership m JOIN user_account u ON u.id = m.user_id
+            JOIN workspace w ON w.id = m.workspace_id
             WHERE m.workspace_id = #{workspaceId} AND m.status = 'ACTIVE' AND u.status = 'ACTIVE'
               AND EXISTS (SELECT 1 FROM membership_role r WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id AND r.role_code = 'REVIEWER')
             ORDER BY m.created_at, m.id LIMIT #{limit} OFFSET #{offset}
@@ -40,7 +41,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
     /** 查询指定用户在工作空间内的成员关系，并补充用户展示信息。 */
     @Select(
             """
-            SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version,
+            SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version, w.enabled_features,
                    (SELECT string_agg(r.role_code, ',' ORDER BY r.role_code) FROM membership_role r
                     WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
                    (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
@@ -49,6 +50,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                     WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
                    u.username, u.display_name
             FROM membership m
+            JOIN workspace w ON w.id = m.workspace_id
             JOIN user_account u ON u.id = m.user_id
             WHERE m.workspace_id = #{workspaceId} AND m.user_id = #{userId} AND u.status = 'ACTIVE'
             """)
@@ -57,7 +59,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
     /** 按创建时间正序分页查询工作空间成员，并关联用户账户信息。 */
     @Select(
             """
-            SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version,
+            SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version, w.enabled_features,
                    (SELECT string_agg(r.role_code, ',' ORDER BY r.role_code) FROM membership_role r
                     WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
                    (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
@@ -66,6 +68,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                     WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
                    u.username, u.display_name
             FROM membership m
+            JOIN workspace w ON w.id = m.workspace_id
             JOIN user_account u ON u.id = m.user_id
             WHERE m.workspace_id = #{workspaceId}
             ORDER BY m.created_at ASC, m.id ASC
@@ -77,7 +80,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
     /** 仅分页有效制作或审核候选角色，保证过滤发生在 LIMIT/OFFSET 之前。 */
     @Select(
             """
-            SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version,
+            SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version, w.enabled_features,
                    (SELECT string_agg(r.role_code, ',' ORDER BY r.role_code) FROM membership_role r
                     WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
                    (SELECT string_agg(a.audience, ',' ORDER BY a.audience) FROM membership_audience a
@@ -86,6 +89,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                     WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
                    u.username, u.display_name
             FROM membership m
+            JOIN workspace w ON w.id = m.workspace_id
             JOIN user_account u ON u.id = m.user_id
             WHERE m.workspace_id = #{workspaceId} AND m.status = 'ACTIVE' AND u.status = 'ACTIVE'
               AND EXISTS (SELECT 1 FROM membership_role r

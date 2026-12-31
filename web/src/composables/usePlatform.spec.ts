@@ -55,6 +55,21 @@ function setup(overrides: Record<string, () => Response | Promise<Response>> = {
 beforeEach(() => { localStorage.clear() })
 
 describe('workspace context', () => {
+  it('空间模式保存后切换空间，旧权限回执不会覆盖新空间', async () => {
+    const pending = deferred()
+    let calls = 0
+    const { platform } = setup({
+      '/workspaces/a/members/me': () => ++calls === 1 ? response(membership('a', ['WORKSPACE_MANAGE_MEMBERS'])) : pending.promise,
+    })
+    await platform.restoreSession()
+    const task = platform.featuresChanged({ id: 'a', name: 'a', timezone: 'UTC', createdAt: '', mode: 'TEAM', lockVersion: 1 })
+    await platform.switchWorkspace('b')
+    pending.resolve(response(membership('a', ['WORK_ORDER_READ'])))
+    await task
+    expect(platform.currentMembership.value?.workspaceId).toBe('b')
+    expect(platform.permissions.value).not.toContain('WORK_ORDER_READ')
+  })
+
   it('局部刷新资产保留当前权限与页面，最新请求优先且空间切换后不接收旧结果', async () => {
     const pending = deferred()
     let calls = 0
@@ -339,6 +354,22 @@ describe('工作空间路由与资产详情', () => {
     await flushPromises()
     return { platform, fetchImpl, router, navigation, scope }
   }
+
+  it('保存模式后以服务端实际权限为准，受限深链接返回概览且不再保留制作单号', async () => {
+    let requests = 0
+    const { platform, navigation, scope, router } = await navigateTo('/workspaces/a/settings', {
+      '/workspaces/a/members/me': () => response(membership('a', ++requests === 1
+        ? ['WORKSPACE_MANAGE_MEMBERS', 'WORK_ORDER_READ'] : ['WORKSPACE_MANAGE_MEMBERS'])),
+    })
+    await platform.featuresChanged({ id: 'a', name: 'a', timezone: 'UTC', createdAt: '', mode: 'SIMPLE', enabledFeatures: [], lockVersion: 1 })
+    expect(platform.selectedWorkspace.value?.mode).toBe('SIMPLE')
+    expect(platform.permissions.value).toEqual(['WORKSPACE_MANAGE_MEMBERS'])
+    await router.push('/workspaces/a/work-orders/order1')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/workspaces/a/dashboard')
+    expect(navigation.orderId.value).toBe('')
+    scope.stop()
+  })
 
   it('恢复深链接后按成员空间读取首批之外的资产，前进后退同步详情，退出清除地址', async () => {
     const target = { ...asset('b', '第二页的手册'), id: 'remote' }

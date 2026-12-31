@@ -86,12 +86,12 @@ function submit() {
         <MemberRoles v-model="roles" />
         <details>
           <summary>当前生效权限 · {{ member.permissions.length }} 项</summary>
-          <p class="muted">以下为上次保存后生效的权限，保存后由服务端重新计算。</p>
+          <p class="muted">以下权限已扣除空间停用的功能和个人禁止项，保存后会重新计算。</p>
           <div class="labels"><span v-for="code in member.permissions" :key="code" :title="code">{{ permissionLabels[code] ?? code }}</span></div>
         </details>
         <details class="denials">
           <summary>明确禁止的操作权限 · {{ denied.length }} 项</summary>
-          <p class="muted">勾选后，即使其他角色授予这项权限也无法使用。取消勾选后按角色授权。</p>
+          <p class="muted">勾选后，即使其他角色授予这项权限也无法使用。取消勾选后仍受空间功能和角色授权限制。</p>
           <input v-model="query" type="search" aria-label="搜索权限" @keydown.enter.prevent placeholder="输入中文名称或权限代码" />
           <div class="rules">
             <label v-for="code in choices" :key="code">

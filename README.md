@@ -33,6 +33,18 @@
 
 - 浏览器验收：`web/` 中执行 `npm run test:browser`，自动启动全新 PostgreSQL、真实 API 与生产 Web，串行验证核心业务、双空间授权及键盘/离线/冲突交互；保留截图、轨迹和请求追踪。前置安装、完整断言与报告边界见[浏览器验收手册](docs/browser-acceptance.md)。
 
+## 工作空间模式
+
+网页新建空间默认选择「简洁」。如果自己也要整理内容，勾选「我也要上传和制作内容」即可同时获得制作人角色。仅有所有者身份时无法读取正文或上传文件。
+
+| 模式 | 预设开启的功能 |
+| --- | --- |
+| 简洁 | 内容资产、上传与导入、空间管理和审计，仍按角色授权 |
+| 团队协作 | 在简洁基础上开启计划与缺口、制作与审核、发布与领取、使用反馈 |
+| 企业治理 | 在团队协作基础上开启数据导出 |
+
+管理员可在「系统设置 → 模式与功能」调整组合。制作与审核、发布与领取均依赖计划。停用模块将阻止对应操作，保留已有数据、成员角色和显式拒绝项。其他已打开的会话可刷新空间以同步导航。原有空间和未指定模式的创建请求默认沿用企业治理。资产审核、许可和文件安全规则始终保留。
+
 ## 本地启动
 
 要求：Docker Desktop、JDK 21、Maven 3.9+、Node.js 22.13+。
@@ -98,7 +110,7 @@ mvn spring-boot:run
 
 请求 ID 与 trace ID 只在 HTTP 边界通过 `RequestContextFilter` 进入线程上下文，应用用例显式接收 `RequestMetadata`；权限校验返回 `WorkspaceContext`，后续仓储访问与审计都从该上下文取 `workspaceId` 和操作人，避免隐式租户状态。
 
-权限矩阵集中在 `domain/workspace/WorkspaceRole`：新增资源类型时，在 `WorkspacePermission` 登记权限并在对应角色上声明即可，无需复制角色集合。
+权限矩阵集中在 `domain/workspace/WorkspaceRole`。新增权限时须在 `WorkspacePermission` 登记，在对应角色上声明，并在 `WorkspaceFeature.enabledFor` 明确所属模块。
 
 ### API 约定
 
@@ -142,7 +154,7 @@ mvn spring-boot:run
 资源中心的“上传与导入”页面支持多选或拖拽上传文件。文件先独立上传为上传任务并执行服务端预检，上传成功只写入暂存存储，不代表资产已登记、已审核或可发布：
 
 - 上传队列使用 POST /upload-jobs/prepare 登记任务、POST /upload-jobs/{jobId}/start 开始、POST /upload-jobs/{jobId}/content 传输，GET /upload-jobs/{jobId}/phases 查看阶段历史。prepare 需要幂等键，浏览器显示真实字节进度并支持取消当前文件、暂停后继续剩余队列。网络进度完成后仍须等待预检，失败重试重新提交完整文件；网络中断可通过 POST /upload-jobs/{jobId}/interrupt 即时收敛为可重试失败；阶段三十分钟未推进的遗留任务由后台恢复为失败。
-- GET/PUT /api/v1/workspaces/{workspaceId}/upload-policy 查看或配置允许扩展名、单文件字节上限和空间配额；管理员在成员页配置，空间限制不能超过部署能力。取消批次封闭后不再接受新上传或重试。
+- GET/PUT /api/v1/workspaces/{workspaceId}/upload-policy 查看或配置允许扩展名、单文件字节上限和空间配额；管理员在系统设置中配置，空间限制不能超过部署能力。取消批次封闭后不再接受新上传或重试。
 - `POST /api/v1/workspaces/{workspaceId}/upload-batches` 创建上传批次，`GET /upload-batches` 分页查询本人可见批次；`POST /upload-jobs`（multipart `file`，可选查询参数 `batchId`）上传单个文件并同步预检；
 - 预检重新计算大小与 SHA-256，检查扩展名白名单、单文件上限、空文件、服务端内容类型探测与声明 MIME 一致性、加密文件、工作空间配额和同空间同摘要重复候选，并在写入存储后回读核对摘要；
 - 兼容同步入口返回预检结果；页面使用的准备后传输流程持久化 `QUEUED` / `RETRYING`、`UPLOADING`、`UPLOADED`、`CHECKING`，随后收敛为待确认、失败或取消等状态；

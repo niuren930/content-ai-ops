@@ -20,6 +20,7 @@ import type {
   PageResult,
   User,
   Workspace,
+  WorkspaceOptions,
 } from '../types/api'
 
 /** 本地持久化使用的会话令牌键名。 */
@@ -380,12 +381,12 @@ export function usePlatform(client = new ApiClient()) {
   }
 
   /** 创建工作空间后切换到新空间并刷新数据。 */
-  async function createWorkspace(name: string) {
+  async function createWorkspace(name: string, options?: WorkspaceOptions) {
     const requestToken = token.value
     errorMessage.value = ''
     busy.value = true
     try {
-      const workspace = await api.createWorkspace(name.trim(), 'Asia/Shanghai')
+      const workspace = await api.createWorkspace(name.trim(), 'Asia/Shanghai', options)
       if (token.value !== requestToken) return
       workspaceRequestSequence += 1
       resetWorkspaceData()
@@ -617,6 +618,26 @@ export function usePlatform(client = new ApiClient()) {
     }
   }
 
+  /** 设置提交后重新读取实际权限，保留当前设置页和其它策略草稿。 */
+  async function featuresChanged(updated: Workspace) {
+    if (updated.id !== selectedWorkspaceId.value) return
+    const sequence = ++workspaceRequestSequence
+    workspaces.value = workspaces.value.map(item => item.id === updated.id ? updated : item)
+    const current = () => updated.id === selectedWorkspaceId.value && sequence === workspaceRequestSequence
+    try {
+      const membership = await api.currentMembership(updated.id)
+      if (!current()) return
+      if (membership.workspaceId !== updated.id) throw new Error('空间成员信息不匹配')
+      currentMembership.value = membership
+      if (!canOpenPage(page.value)) page.value = 'overview'
+    } catch (cause) {
+      if (!current()) return
+      resetWorkspaceData()
+      workspaceLoadFailed.value = true
+      errorMessage.value = errorMessageOf(cause)
+    }
+  }
+
   /** 显式刷新同时重新读取空间列表与权限，初次列表失败也有恢复出口。 */
   async function refreshWorkspace() {
     if (workspaceLoading.value || busy.value) return
@@ -742,6 +763,7 @@ export function usePlatform(client = new ApiClient()) {
     downloadAssetFile,
     switchWorkspace,
     refreshWorkspace,
+    featuresChanged,
     logout,
     setAuthMode,
     setPage,

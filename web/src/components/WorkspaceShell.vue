@@ -3,9 +3,10 @@ import { ref, watch } from 'vue'
 import BrandMark from './BrandMark.vue'
 import UiIcon from './UiIcon.vue'
 import RequestFeedback from './RequestFeedback.vue'
-import type { Asset, AssetFile, AdminListState, AuditEvent, Member, MemberAudienceUpdate, MemberUpdate, PageKey, User, Workspace, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
+import type { Asset, AssetFile, AdminListState, AuditEvent, Member, MemberAudienceUpdate, MemberUpdate, PageKey, User, Workspace, WorkspaceOptions, WorkspaceRole, WorkspacePermission, WorkOrderPrefill } from '../types/api'
 import AssetsPanel from './AssetsPanel.vue'
 import AuditPanel from './AuditPanel.vue'
+import { modes, preset, sameFeatures } from '../constants/workspaceModes'
 import SettingsPanel from './SettingsPanel.vue'
 import InvitationPanel from './InvitationPanel.vue'
 import MembersPanel from './MembersPanel.vue'
@@ -56,13 +57,14 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'switchWorkspace', workspaceId: string): void
   (event: 'refreshWorkspace'): void
+  (event: 'featuresChanged', workspace: Workspace): void
   /** 仅重读当前管理列表，追加仅适用于审计。 */
   (event: 'readAdministration', append?: boolean): void
   /** 上传登记后仅同步资产选项，保留导入对账及失败重试状态。 */
   (event: 'refreshAssets'): void
   (event: 'setPage', page: PageKey): void
   (event: 'logout'): void
-  (event: 'createWorkspace', name: string): void
+  (event: 'createWorkspace', name: string, options: WorkspaceOptions): void
   (event: 'createAsset', title: string): void
   (event: 'addMember', username: string, roles: WorkspaceRole[]): void
   (event: 'updateMember', userId: string, update: MemberUpdate): void
@@ -102,6 +104,13 @@ function forwardUpdateMemberAudiences(userId: string, update: MemberAudienceUpda
 /** 仅展示当前空间实际授权的功能。 */
 function can(permission: WorkspacePermission) {
   return props.permissions.includes(permission)
+}
+
+/** 标明实际组合与预设的差异。 */
+function modeLabel(workspace: Workspace) {
+  if (!workspace.mode) return ''
+  const custom = workspace.enabledFeatures && !sameFeatures(workspace.enabledFeatures, preset(workspace.mode))
+  return modes[workspace.mode].name + '模式' + (custom ? ' · 已自定义' : '')
 }
 
 /** 页面切换后让键盘和读屏用户直接进入正文；跳过导航链接复用同一焦点。 */
@@ -180,7 +189,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
           <UiIcon name="distribution" />发布与领取
         </button>
         <button v-if="can('FEEDBACK_READ') || can('EXPORT_DATA')" type="button" :aria-current="props.page === 'feedback' ? 'page' : undefined" :class="{ current: props.page === 'feedback' }" @click="emit('setPage', 'feedback')">
-          <UiIcon name="feedback" />反馈与报表
+          <UiIcon name="feedback" />{{ can('FEEDBACK_READ') ? '反馈与报表' : '业务导出' }}
         </button>
         <span v-if="can('WORKSPACE_MANAGE_MEMBERS') || can('WORKSPACE_VIEW_AUDIT')" class="nav-heading">空间管理</span>
         <button v-if="can('WORKSPACE_MANAGE_MEMBERS')" type="button" :aria-current="props.page === 'members' ? 'page' : undefined" :class="{ current: props.page === 'members' }" @click="emit('setPage', 'members')">
@@ -204,6 +213,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
       <header class="topbar">
         <div>
           <h2>{{ props.selectedWorkspace?.name || '开始使用' }}</h2>
+          <small v-if="props.selectedWorkspace?.mode" class="muted">{{ modeLabel(props.selectedWorkspace) }}</small>
         </div>
         <button v-if="props.selectedWorkspaceId || props.workspaceLoadFailed" class="quiet" type="button" :disabled="props.workspaceLoading" aria-label="刷新工作空间" title="刷新工作空间" @click="emit('refreshWorkspace')"><UiIcon name="refresh" />刷新</button>
       </header>
@@ -223,7 +233,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
           :permissions="props.permissions"
           :assets="props.assets"
           :busy="props.busy"
-          @create-workspace="emit('createWorkspace', $event)"
+          @create-workspace="(name, options) => emit('createWorkspace', name, options)"
           @set-page="emit('setPage', $event)"
           @open-asset="openAsset"
           @show-order="emit('openOrder', $event)"
@@ -340,7 +350,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         <InvitationPanel v-if="props.api && !props.membersDenied" :api="props.api" :workspace-id="props.selectedWorkspaceId" :timezone="props.selectedWorkspace?.timezone" />
       </MembersPanel>
       <SettingsPanel v-else-if="props.page === 'settings' && can('WORKSPACE_MANAGE_MEMBERS') && props.api && props.selectedWorkspace"
-        :key="props.selectedWorkspaceId" :api="props.api" :workspace="props.selectedWorkspace" />
+        :key="props.selectedWorkspaceId" :api="props.api" :workspace="props.selectedWorkspace" @changed="emit('featuresChanged', $event)" />
       <AuditPanel v-else-if="props.page === 'audit' && can('WORKSPACE_VIEW_AUDIT')"
         :key="props.selectedWorkspaceId" :workspace-id="props.selectedWorkspaceId" :api="props.api"
         :timezone="props.selectedWorkspace?.timezone ?? 'UTC'" :events="props.auditEvents" :denied="props.auditDenied" :state="props.adminList"

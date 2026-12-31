@@ -51,6 +51,7 @@ const {
   loadMoreAssetFiles,
   downloadAssetFile,
   refreshWorkspace,
+  featuresChanged,
   logout,
   setAuthMode,
 } = platform
@@ -109,6 +110,7 @@ onMounted(() => {
     :file-busy="fileBusy"
     @switch-workspace="navigate(page, $event)"
     @refresh-workspace="refreshWorkspace"
+    @features-changed="featuresChanged"
     @refresh-assets="refreshAssets"
     @set-page="navigate"
     @logout="logout"

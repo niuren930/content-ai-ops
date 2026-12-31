@@ -505,6 +505,8 @@ public class WorkOrderApplicationService {
     public WorkOrderView publish(
             UUID workspaceId, UUID workOrderId, long expectedVersion, UUID actorId, RequestMetadata request) {
         // 校验资产发布权限，并加资格锁与制作单行锁串行化发布
+        // 资产发布权限独立于制作模块，禁止关闭模块后通过已知单号继续发布。
+        access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_READ, request);
         access.require(workspaceId, actorId, WorkspacePermission.ASSET_PUBLISH, request);
         workspaces.lockQualification(workspaceId);
         WorkOrder current = locked(workspaceId, workOrderId, expectedVersion);

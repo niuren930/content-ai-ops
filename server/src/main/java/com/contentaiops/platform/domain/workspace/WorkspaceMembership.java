@@ -14,6 +14,8 @@ import java.util.UUID;
  * @param roles 明确分配的角色组合
  * @param status 成员状态
  * @param audienceGroups 显式分配的内容受众组
+ * @param deniedPermissions 成员显式拒绝项，与空间开关分开保存
+ * @param enabledFeatures 当前工作空间开启的功能快照
  * @param lockVersion 成员配置并发版本
  */
 public record WorkspaceMembership(
@@ -25,12 +27,38 @@ public record WorkspaceMembership(
         MembershipStatus status,
         Set<String> audienceGroups,
         Set<WorkspacePermission> deniedPermissions,
-        long lockVersion) {
+        long lockVersion,
+        Set<WorkspaceFeature> enabledFeatures) {
+
+    /** 兼容未附带空间快照的成员配置，历史空间默认开放全部模块。 */
+    public WorkspaceMembership(
+            UUID workspaceId,
+            UUID userId,
+            String username,
+            String displayName,
+            Set<WorkspaceRole> roles,
+            MembershipStatus status,
+            Set<String> audienceGroups,
+            Set<WorkspacePermission> deniedPermissions,
+            long lockVersion) {
+        this(
+                workspaceId,
+                userId,
+                username,
+                displayName,
+                roles,
+                status,
+                audienceGroups,
+                deniedPermissions,
+                lockVersion,
+                WorkspaceMode.ENTERPRISE.defaults());
+    }
 
     /** 复制角色集合为不可变集合、规范化受众组，并校验至少分配一个角色、状态非空且并发版本非负。 */
     public WorkspaceMembership {
         // 复制角色集合并规范化受众组，随后校验角色非空与并发版本非负
         roles = Set.copyOf(roles);
+        enabledFeatures = Set.copyOf(enabledFeatures);
         deniedPermissions = deniedPermissions == null ? Set.of() : Set.copyOf(deniedPermissions);
         audienceGroups = normalizeAudiences(audienceGroups);
         if (roles.isEmpty() || lockVersion < 0) {
@@ -84,6 +112,7 @@ public record WorkspaceMembership(
     public boolean allows(WorkspacePermission permission) {
         // 停用成员不具备任何权限；有效成员需至少有一个角色授予该权限
         return isActive()
+                && WorkspaceFeature.enabledFor(permission, enabledFeatures)
                 && !deniedPermissions.contains(permission)
                 && roles.stream().anyMatch(role -> role.allows(permission));
     }

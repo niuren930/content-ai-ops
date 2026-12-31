@@ -1,6 +1,7 @@
 /** 中文名称用于检索和浏览，原始动作码保留以便与后端日志核对。 */
 export const auditActions: Record<string, string> = {
   AUTH_REGISTER: '注册账号', AUTH_LOGIN: '登录', AUTH_LOGOUT: '退出登录',
+  WORKSPACE_FEATURES_UPDATE: '调整空间模式与功能',
   WORKSPACE_LIST: '查看空间列表', WORKSPACE_CREATE: '创建空间', WORKSPACE_ACCESS: '访问空间', WORKSPACE_ACTION: '空间操作鉴权',
   MEMBERSHIP_LIST: '查看成员列表', MEMBERSHIP_ADD: '添加成员', MEMBERSHIP_UPDATE: '更新成员配置',
   INVITATION_ISSUE: '发送邀请', INVITATION_REISSUE: '重发邀请', INVITATION_REVOKE: '撤销邀请', INVITATION_ACCEPT: '接受邀请',

@@ -15,6 +15,21 @@ const props = {
 }
 
 describe('WorkspaceShell context', () => {
+  it('创建时明确选择模式和制作人身份，系统设置只由管理员进入', async () => {
+    const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'overview', permissions: ['ASSET_READ', 'EXPORT_DATA'] } })
+    expect(wrapper.get('nav').text()).not.toContain('系统设置')
+    expect(wrapper.get('nav').text()).toContain('业务导出')
+    expect(wrapper.get('nav').text()).not.toContain('反馈与报表')
+    expect(wrapper.get('details.space-create').attributes('open')).toBeUndefined()
+    await wrapper.get('.space-create summary').trigger('click')
+    await wrapper.get('input[aria-label="工作空间名称"]').setValue('  内容组  ')
+    await wrapper.get('button[aria-label="团队协作"]').trigger('click')
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    await wrapper.get('.creation-fields .primary').trigger('click')
+    expect(wrapper.emitted('createWorkspace')).toEqual([['内容组', { mode: 'TEAM', joinAsProducer: true }]])
+    wrapper.unmount()
+  })
+
   it('上传登记仅刷新资产选项，不卸载导入面板或触发整个空间重载', async () => {
     const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'uploads', api: {} as PlatformApi },
       global: { stubs: { UploadsPanel: true } } })

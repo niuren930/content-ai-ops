@@ -20,7 +20,7 @@ describe('工作台按实际权限引导', () => {
     expect(wrapper.text()).not.toContain('未授权')
     await wrapper.get('input').setValue('  品牌组  ')
     await wrapper.get('input').trigger('keyup', { key: 'Enter' })
-    expect(wrapper.emitted('createWorkspace')).toEqual([['品牌组']])
+    expect(wrapper.emitted('createWorkspace')).toEqual([['品牌组', { mode: 'SIMPLE', joinAsProducer: false }]])
     expect(list).not.toHaveBeenCalled()
   })
 

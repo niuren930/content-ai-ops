@@ -2,7 +2,9 @@ package com.contentaiops.platform.application.port.out.workspace;
 
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
+import com.contentaiops.platform.domain.workspace.WorkspaceFeature;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
+import com.contentaiops.platform.domain.workspace.WorkspaceMode;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.util.Collection;
 import java.util.List;
@@ -18,7 +20,16 @@ import java.util.UUID;
  */
 public interface WorkspaceRepository {
     /** 创建工作空间并建立创建者的所有者成员关系。 */
-    Workspace create(String name, String timezone, UUID actorUserId);
+    default Workspace create(String name, String timezone, UUID actorUserId) {
+        return create(name, timezone, actorUserId, WorkspaceMode.ENTERPRISE, false);
+    }
+
+    /** 按预设创建，只有显式选择时才追加制作人角色。 */
+    Workspace create(String name, String timezone, UUID actorUserId, WorkspaceMode mode, boolean joinAsProducer);
+
+    /** 按空间版本更新模式和开关，不变更任何成员配置。 */
+    Workspace updateFeatures(
+            UUID workspaceId, WorkspaceMode mode, Set<WorkspaceFeature> features, UUID actorId, long version);
 
     /** 按用户 ID 分页查询可访问的工作空间。 */
     List<Workspace> findForUser(UUID userId, long offset, int limit);

@@ -16,6 +16,8 @@ import type {
   PageResult,
   User,
   Workspace,
+  WorkspaceOptions,
+  WorkspaceConfiguration,
   Plan,
   RequirementSnapshot,
   RequirementStatus,
@@ -245,10 +247,18 @@ export class PlatformApi {
   }
 
   /** 创建新的工作空间。 */
-  createWorkspace(name: string, timezone: string) {
+  createWorkspace(name: string, timezone: string, options?: WorkspaceOptions) {
     return this.client.request<Workspace>('/workspaces', {
       method: 'POST',
-      body: JSON.stringify({ name, timezone }),
+      body: JSON.stringify({ name, timezone, ...options }),
+    })
+  }
+
+  /** 更新当前空间的功能组合，保留既有成员与数据。 */
+  updateWorkspaceFeatures(workspaceId: string, configuration: WorkspaceConfiguration) {
+    return this.client.request<Workspace>(`/workspaces/${workspaceId}/features`, {
+      method: 'PUT',
+      body: JSON.stringify(configuration),
     })
   }
 

@@ -112,18 +112,21 @@ class FeedbackApplicationServiceTest {
                         ACTOR,
                         NOW)
                 .activate(NOW, 1);
-        when(access.require(WORKSPACE, ACTOR, WorkspacePermission.FEEDBACK_MANAGE, REQUEST))
-                .thenReturn(new WorkspaceContext(
+        var operator = new WorkspaceContext(
+                WORKSPACE,
+                ACTOR,
+                new WorkspaceMembership(
                         WORKSPACE,
                         ACTOR,
-                        new WorkspaceMembership(
-                                WORKSPACE,
-                                ACTOR,
-                                "operator",
-                                "运营",
-                                Set.of(WorkspaceRole.OPERATOR),
-                                MembershipStatus.ACTIVE,
-                                0L)));
+                        "operator",
+                        "运营",
+                        Set.of(WorkspaceRole.OPERATOR),
+                        MembershipStatus.ACTIVE,
+                        0L));
+        when(access.require(WORKSPACE, ACTOR, WorkspacePermission.FEEDBACK_MANAGE, REQUEST))
+                .thenReturn(operator);
+        when(access.require(WORKSPACE, ACTOR, WorkspacePermission.PLAN_MANAGE, REQUEST))
+                .thenReturn(operator);
         when(feedbacks.find(WORKSPACE, feedback.id())).thenReturn(Optional.of(feedback));
         when(planRepository.findPlan(WORKSPACE, activePlan.id())).thenReturn(Optional.of(activePlan));
 

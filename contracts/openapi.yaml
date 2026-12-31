@@ -144,7 +144,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
-      description: "需要登录。创建空间并将创建者设为 OWNER；管理身份不隐含内容权限。timezone 须为有效的 IANA 时区。"
+      description: "需要登录。创建者默认仅为 OWNER，显式选择 joinAsProducer 才兼任制作人。timezone 须为有效的 IANA 时区。"
       summary: "创建工作空间"
       security: [{ SaToken: [] }]
       tags: ["工作空间"]
@@ -334,6 +334,32 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/features:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    put:
+      summary: "更新工作空间模式和功能"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS。替换当前空间的功能集合并记录审计，保留业务数据和成员配置。版本过期返回 409。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: updateWorkspaceFeatures
+      requestBody:
+        required: true
+        description: "完整模式、功能集合与当前空间版本。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateWorkspaceFeatures' }
+      responses:
+        '200':
+          description: "保存后的工作空间，包含新版本。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseWorkspace' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/members:
     parameters:
@@ -1467,7 +1493,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/publish":
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
     post:
-      description: "需要 ASSET_PUBLISH 权限和当前 lockVersion。只接受审核通过且为当前稿的版本；再次核验来源许可覆盖完整冻结范围、文件 CLEAN 且摘要未变，生成唯一正式资产版本并消耗缺口预占。"
+      description: "需要 WORK_ORDER_READ 和 ASSET_PUBLISH 权限及当前 lockVersion。只接受审核通过且为当前稿的版本；再次核验来源许可覆盖完整冻结范围、文件 CLEAN 且摘要未变，生成唯一正式资产版本并消耗缺口预占。"
       summary: "核验通过稿并发布为正式资产版本"
       tags: ["制作与审核"]
       security: [{ SaToken: [] }]
@@ -1968,7 +1994,7 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
     post:
       summary: "提交绑定版本的使用反馈"
-      description: "需要 FEEDBACK_CREATE 权限和 Idempotency-Key。必须绑定具体资产版本及使用场景；关联他人领取时仅内容运营可代为登记。"
+      description: "需要 FEEDBACK_CREATE 权限和 Idempotency-Key。必须绑定具体资产版本及使用场景。关联清单或领取时还需要 CLAIM_READ 权限，关联他人领取时仅内容运营可代为登记。"
       security: [{ SaToken: [] }]
       tags: ["反馈与导出"]
       operationId: createFeedback
@@ -3062,12 +3088,39 @@ components:
       properties:
         token: { type: string , description: "登录令牌，后续请求放入 satoken 请求头。"}
         user: { $ref: '#/components/schemas/User' , description: "当前登录用户的公开信息。"}
+    WorkspaceMode:
+      type: string
+      title: "工作空间模式"
+      description: "SIMPLE 仅基础功能，TEAM 预设除数据导出外的可选功能，ENTERPRISE 预设全部功能。省略时按企业治理创建。"
+      enum: [SIMPLE, TEAM, ENTERPRISE]
+    WorkspaceFeatures:
+      type: array
+      title: "已启用功能"
+      description: "空集合仅保留基础功能。制作与审核、发布与领取均依赖计划与缺口。"
+      uniqueItems: true
+      items:
+        type: string
+        description: "计划与缺口、制作与审核、发布与领取、使用反馈、数据导出。"
+        enum: [PLANNING, WORK_ORDERS, DISTRIBUTION, FEEDBACK, EXPORT]
+    UpdateWorkspaceFeatures:
+      type: object
+      title: "工作空间功能更新请求"
+      description: "在指定预设上按需选择模块，作用于当前空间全体成员。"
+      additionalProperties: false
+      required: [mode, enabledFeatures, lockVersion]
+      properties:
+        mode: { $ref: '#/components/schemas/WorkspaceMode', description: "所选模式。" }
+        enabledFeatures: { $ref: '#/components/schemas/WorkspaceFeatures', description: "实际开启的功能。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "保存前的空间并发版本。" }
     Workspace:
       title: "工作空间信息"
       description: "工作空间信息，字段约束与业务含义见各属性说明。"
       type: object
-      required: [id, name, timezone, createdAt]
+      required: [id, name, timezone, createdAt, mode, enabledFeatures, lockVersion]
       properties:
+        mode: { $ref: '#/components/schemas/WorkspaceMode', description: "当前预设。" }
+        enabledFeatures: { $ref: '#/components/schemas/WorkspaceFeatures', description: "实际启用的可选模块。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "空间设置并发版本。" }
         id: { type: string, format: uuid , description: "对象唯一标识（UUID）。"}
         name: { type: string , description: "工作空间名称。"}
         timezone: { type: string, example: Asia/Shanghai , description: "工作空间默认 IANA 时区，例如 Asia/Shanghai；本地时间输入按此时区解释。"}
@@ -3079,6 +3132,8 @@ components:
       additionalProperties: false
       required: [name, timezone]
       properties:
+        mode: { $ref: '#/components/schemas/WorkspaceMode', description: "初始预设，兼容旧客户端，省略时使用企业治理。" }
+        joinAsProducer: { type: boolean, default: false, description: "仅为创建者追加制作人角色，默认仅拥有所有者身份。" }
         name: { type: string, minLength: 1, maxLength: 160 , description: "工作空间名称。"}
         timezone: { type: string, minLength: 1, maxLength: 64 , description: "工作空间默认 IANA 时区，例如 Asia/Shanghai；本地时间输入按此时区解释。"}
     WorkspacePermission:
@@ -3088,7 +3143,7 @@ components:
       enum: [WORKSPACE_MANAGE_MEMBERS, WORKSPACE_VIEW_AUDIT, ASSET_READ, ASSET_WRITE, ASSET_REVIEW, ASSET_PUBLISH, ASSET_WITHDRAW, FILE_READ, FILE_WRITE, PLAN_READ, PLAN_MANAGE, COVERAGE_RUN, GAP_READ, GAP_MANAGE, WORK_ORDER_READ, WORK_ORDER_CREATE, WORK_ORDER_EXECUTE, WORK_ORDER_MANAGE, WORK_ORDER_REVIEW, RELEASE_READ, RELEASE_MANAGE, RELEASE_CONTROL, CLAIM_READ, CLAIM_USE, FEEDBACK_CREATE, FEEDBACK_READ, FEEDBACK_MANAGE, EXPORT_DATA]
     Membership:
       title: "空间成员配置"
-      description: "空间角色、状态和操作权限；roles 是完整角色集合，permissions 是允许操作，roleCode 仅作兼容展示。"
+      description: "空间角色、状态和操作权限；roles 是完整角色集合，permissions 是扣除空间停用模块及成员拒绝项后的允许操作，roleCode 仅作兼容展示。"
       type: object
       required: [workspaceId, userId, username, displayName, roleCode, roles, permissions, audienceGroups, status, lockVersion]
       properties:

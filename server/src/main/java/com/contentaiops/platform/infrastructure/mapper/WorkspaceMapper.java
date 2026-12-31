@@ -7,6 +7,7 @@ import java.util.UUID;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface WorkspaceMapper extends BaseMapper<WorkspaceEntity> {
@@ -14,10 +15,24 @@ public interface WorkspaceMapper extends BaseMapper<WorkspaceEntity> {
     @Select("SELECT id::text FROM workspace WHERE id = #{workspaceId} FOR NO KEY UPDATE")
     String lockQualification(@Param("workspaceId") UUID workspaceId);
 
+    /** 仅在版本匹配时替换模块组合，保留业务数据及个人权限。 */
+    @Update(
+            """
+        UPDATE workspace SET workspace_mode = #{mode}, enabled_features = #{features},
+            updated_at = CURRENT_TIMESTAMP, updated_by = #{actor}, lock_version = lock_version + 1
+        WHERE id = #{workspaceId} AND lock_version = #{version}
+        """)
+    int updateFeatures(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("mode") String mode,
+            @Param("features") String features,
+            @Param("actor") String actor,
+            @Param("version") long version);
+
     /** 分页查询用户当前有效参与的工作空间。 */
     @Select(
             """
-            SELECT w.id, w.name, w.timezone, w.created_at, w.created_by, w.updated_at, w.updated_by, w.lock_version
+            SELECT w.id, w.name, w.timezone, w.workspace_mode, w.enabled_features, w.created_at, w.created_by, w.updated_at, w.updated_by, w.lock_version
             FROM workspace w
             JOIN membership m ON m.workspace_id = w.id
             WHERE m.user_id = #{userId} AND m.status = 'ACTIVE'

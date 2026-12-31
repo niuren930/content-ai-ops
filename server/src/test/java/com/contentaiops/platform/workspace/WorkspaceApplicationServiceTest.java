@@ -24,6 +24,7 @@ import com.contentaiops.platform.domain.identity.UserStatus;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
+import com.contentaiops.platform.domain.workspace.WorkspaceMode;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.time.OffsetDateTime;
@@ -62,12 +63,13 @@ class WorkspaceApplicationServiceTest {
     void createsWorkspaceAndAuditsInsideApplicationUseCase() {
         UUID actorId = UUID.randomUUID();
         Workspace workspace = new Workspace(UUID.randomUUID(), "Team", "UTC", OffsetDateTime.now());
-        when(workspaces.create("Team", "UTC", actorId)).thenReturn(workspace);
+        when(workspaces.create("Team", "UTC", actorId, WorkspaceMode.ENTERPRISE, false))
+                .thenReturn(workspace);
 
         Workspace result = service.create(" Team ", " UTC ", actorId, REQUEST);
 
         assertEquals(workspace, result);
-        verify(workspaces).create("Team", "UTC", actorId);
+        verify(workspaces).create("Team", "UTC", actorId, WorkspaceMode.ENTERPRISE, false);
         verify(audit)
                 .recordSuccess(
                         AuditContext.actor(workspace.id(), actorId, REQUEST),
@@ -82,6 +84,7 @@ class WorkspaceApplicationServiceTest {
                 ApplicationExceptions.BadRequest.class,
                 () -> service.create("Team", "Invalid/Timezone", UUID.randomUUID(), REQUEST));
         verify(workspaces, never()).create(any(), any(), any());
+        verify(workspaces, never()).create(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
     }
 
     @Test

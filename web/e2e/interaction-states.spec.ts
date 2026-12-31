@@ -60,9 +60,11 @@ test('浏览器验证键盘导航、离线输入保留、策略冲突恢复和�
     })
 
     const second = await createWorkspace(page, '交互状态空间 B')
+    await page.locator('.space-create summary').click()
     await page.getByLabel('工作空间名称').fill('只属于空间 B 的未提交输入')
     await page.getByRole('combobox', { name: '当前工作空间', exact: true }).selectOption(first.id)
     await expect(page.locator('.topbar h2')).toHaveText('交互状态空间 A')
+    await page.locator('.space-create summary').click()
     await expect(page.getByLabel('工作空间名称')).toHaveValue('')
     await fill(page, { '工作空间名称': '离线保留的未提交输入' })
     const before = sessions.requests.filter(item => item.method !== 'GET').length

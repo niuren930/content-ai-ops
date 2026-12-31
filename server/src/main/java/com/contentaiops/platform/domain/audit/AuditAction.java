@@ -26,6 +26,8 @@ public enum AuditAction {
     WORKSPACE_LIST,
     /** 创建工作空间。 */
     WORKSPACE_CREATE,
+    /** 管理员变更空间模式或启用的模块。 */
+    WORKSPACE_FEATURES_UPDATE,
     /** 非工作空间有效成员访问被拒绝。 */
     WORKSPACE_ACCESS,
     /** 工作空间成员权限不足导致操作被拒绝。 */

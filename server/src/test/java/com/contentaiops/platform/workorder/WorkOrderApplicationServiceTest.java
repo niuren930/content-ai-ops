@@ -216,6 +216,7 @@ class WorkOrderApplicationServiceTest {
 
     @Test
     void publishCreatesOneFormalVersionAndConsumesReservation() {
+        context(PUBLISHER, WorkspaceRole.PUBLISHER, WorkspacePermission.WORK_ORDER_READ);
         context(PUBLISHER, WorkspaceRole.PUBLISHER, WorkspacePermission.ASSET_PUBLISH);
         SourceLicense license = license();
         WorkOrder approved = approvedOrder();
@@ -272,6 +273,7 @@ class WorkOrderApplicationServiceTest {
 
     @Test
     void publishRejectsDigestMismatchBeforeCreatingVersion() {
+        context(PUBLISHER, WorkspaceRole.PUBLISHER, WorkspacePermission.WORK_ORDER_READ);
         context(PUBLISHER, WorkspaceRole.PUBLISHER, WorkspacePermission.ASSET_PUBLISH);
         WorkOrder approved = approvedOrder();
         UUID fileId = approvedDeliverableFile(approved);

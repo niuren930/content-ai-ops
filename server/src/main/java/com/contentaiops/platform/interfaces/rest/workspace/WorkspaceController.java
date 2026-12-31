@@ -11,6 +11,7 @@ import com.contentaiops.platform.interfaces.rest.workspace.dto.AddMemberRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.AuditEventResponse;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.CreateWorkspaceRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.UpdateAudiencesRequest;
+import com.contentaiops.platform.interfaces.rest.workspace.dto.UpdateFeaturesRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.UpdateMemberRequest;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.WorkspaceMemberResponse;
 import com.contentaiops.platform.interfaces.rest.workspace.dto.WorkspaceResponse;
@@ -62,7 +63,25 @@ public class WorkspaceController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<WorkspaceResponse> create(@Valid @RequestBody CreateWorkspaceRequest request) {
         return ApiResponse.success(WorkspaceResponse.from(workspaces.create(
-                request.name(), request.timezone(), currentUser.requireId(), RequestMetadataFactory.current())));
+                request.name(),
+                request.timezone(),
+                currentUser.requireId(),
+                RequestMetadataFactory.current(),
+                request.mode(),
+                request.joinAsProducer())));
+    }
+
+    /** 替换当前空间的预设和可选模块，保留数据和角色。 */
+    @PutMapping("/{workspaceId}/features")
+    public ApiResponse<WorkspaceResponse> updateFeatures(
+            @PathVariable UUID workspaceId, @Valid @RequestBody UpdateFeaturesRequest request) {
+        return ApiResponse.success(WorkspaceResponse.from(workspaces.updateFeatures(
+                workspaceId,
+                request.mode(),
+                request.enabledFeatures(),
+                request.lockVersion(),
+                currentUser.requireId(),
+                RequestMetadataFactory.current())));
     }
 
     /** 分页查询工作空间成员列表。 */

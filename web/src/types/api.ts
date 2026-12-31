@@ -55,8 +55,31 @@ export interface User {
   status: 'ACTIVE' | 'DISABLED'
 }
 
+/** 创建或重设时使用的空间预设。 */
+export type WorkspaceMode = 'SIMPLE' | 'TEAM' | 'ENTERPRISE'
+/** 按空间启停的业务模块，不替代用户角色。 */
+export type WorkspaceFeature = 'PLANNING' | 'WORK_ORDERS' | 'DISTRIBUTION' | 'FEEDBACK' | 'EXPORT'
+
+/** 创建者可主动选择制作人身份，默认只授予所有者。 */
+export interface WorkspaceOptions {
+  /** 初始模式。 */
+  mode: WorkspaceMode
+  /** 是否兼任制作人。 */
+  joinAsProducer: boolean
+}
+
+/** 保存时提交完整组合，依靠空间版本检测并发修改。 */
+export interface WorkspaceConfiguration {
+  /** 当前选择的预设。 */
+  mode: WorkspaceMode
+  /** 实际启用模块，允许空数组。 */
+  enabledFeatures: WorkspaceFeature[]
+  /** 最近读取的空间版本。 */
+  lockVersion: number
+}
+
 /** 工作空间基础信息。 */
-export interface Workspace {
+export interface Workspace extends Partial<WorkspaceConfiguration> {
   id: string
   name: string
   /** IANA 时区名称。 */

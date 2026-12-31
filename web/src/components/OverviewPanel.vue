@@ -4,7 +4,8 @@ import type { PlatformApi } from '../api/platform'
 import { errorMessageOf } from '../api/feedback'
 import { localInWorkspace } from '../api/time'
 import { workOrderLabels } from '../constants/workOrderLabels'
-import type { Asset, PageKey, WorkOrder, WorkspacePermission } from '../types/api'
+import type { Asset, PageKey, WorkOrder, WorkspaceOptions, WorkspaceMode, WorkspacePermission } from '../types/api'
+import WorkspaceModePicker from './WorkspaceModePicker.vue'
 import UiIcon from './UiIcon.vue'
 import RequestFeedback from './RequestFeedback.vue'
 
@@ -26,7 +27,7 @@ const props = defineProps<{
 
 /** 跳转由外层统一处理，沿用页面权限检查。 */
 const emit = defineEmits<{
-  (event: 'createWorkspace', name: string): void
+  (event: 'createWorkspace', name: string, options: WorkspaceOptions): void
   (event: 'setPage', page: PageKey): void
   (event: 'openAsset', id: string): void
   (event: 'showOrder', id: string): void
@@ -35,6 +36,10 @@ const emit = defineEmits<{
 
 /** 未完成的空间名称，创建失败时保留。 */
 const workspaceName = ref('')
+/** 新空间默认从内容整理开始，兼任制作人必须主动勾选。 */
+const mode = ref<WorkspaceMode>('SIMPLE')
+/** 不自动给管理者授予内容权限。 */
+const joinAsProducer = ref(false)
 /** 只用实际权限决定入口，角色名称不代表权限。 */
 function can(permission: WorkspacePermission) {
   return props.permissions.includes(permission)
@@ -75,7 +80,7 @@ watch(() => [props.workspaceId, can('WORK_ORDER_READ'), props.api, retry.value],
 
 /** 只提交去除首尾空白的空间名称。 */
 function submitWorkspace() {
-  if (!props.busy && workspaceName.value.trim()) emit('createWorkspace', workspaceName.value.trim())
+  if (!props.busy && workspaceName.value.trim()) emit('createWorkspace', workspaceName.value.trim(), { mode: mode.value, joinAsProducer: joinAsProducer.value })
 }
 </script>
 
@@ -148,15 +153,23 @@ function submitWorkspace() {
           </div>
         </section>
       </div>
-      <p v-else-if="!can('CLAIM_READ')" class="muted">从导航进入已开放的功能。如需其他操作，请联系空间管理员配置业务角色。</p>
+      <p v-else-if="!can('CLAIM_READ')" class="muted">当前仅显示已启用且你有权使用的功能。需要其他功能时，请联系管理员检查空间设置和你的角色。</p>
     </template>
-    <div class="space-create" :class="{ first: !workspaceId }">
-      <h2 v-if="workspaceId">新建工作空间</h2>
-      <div class="inline-form">
-        <input v-model="workspaceName" placeholder="工作空间名称，例如品牌内容组" aria-label="工作空间名称" :disabled="busy" @keyup.enter="submitWorkspace" />
-        <button :class="workspaceId ? 'secondary' : 'primary'" type="button" :disabled="busy || !workspaceName.trim()" @click="submitWorkspace"><UiIcon name="plus" />创建</button>
+    <details class="space-create" :class="{ first: !workspaceId }" :open="!workspaceId">
+      <summary v-if="workspaceId">新建工作空间</summary>
+      <summary v-else hidden>创建第一个工作空间</summary>
+      <div class="creation-fields">
+        <label>工作空间名称
+        <input v-model="workspaceName" placeholder="工作空间名称，例如品牌内容组" aria-label="工作空间名称" :disabled="busy" maxlength="160" @keyup.enter="submitWorkspace" />
+        </label>
+        <div><h2>选择空间模式</h2><p class="muted">创建后可在系统设置中调整，切换模式会保留已有内容。</p></div>
+        <WorkspaceModePicker v-model="mode" :disabled="busy" />
+        <label class="creator-role"><input v-model="joinAsProducer" type="checkbox" :disabled="busy" />
+          <span>我也要上传和制作内容<small>为自己添加制作人角色。未勾选时仅管理空间。</small></span>
+        </label>
+        <button class="primary" type="button" :disabled="busy || !workspaceName.trim()" @click="submitWorkspace"><UiIcon name="plus" />创建</button>
       </div>
-    </div>
+    </details>
   </section>
 </template>
 
@@ -168,7 +181,7 @@ function submitWorkspace() {
 .kicker { font-size: 13px; color: var(--accent); font-weight: 600; margin-bottom: 12px; }
 .overview-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 20px; }
 .overview-lists .panel { padding-block: 14px 8px; }
-.list-head, .space-create, .desk-item { display: flex; align-items: center; gap: 12px; justify-content: space-between; flex-wrap: wrap; }
+.list-head, .desk-item { display: flex; align-items: center; gap: 12px; justify-content: space-between; flex-wrap: wrap; }
 .list-head { margin-bottom: 10px; }
 .desk-zone { color: var(--muted); font-size: 12px; }
 .desk-item { width: 100%; background: none; border: 0; border-top: 1px solid var(--line); padding: 14px 0; text-align: left; color: var(--ink); flex-wrap: nowrap; font-weight: 550; }
@@ -177,10 +190,15 @@ function submitWorkspace() {
 .desk-item small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; margin-top: 4px; }
 .desk-item .ui-icon { color: var(--accent); }
 .space-create { padding: 22px 0 0; margin-top: 28px; border-top: 1px solid var(--line); }
-.space-create .inline-form { width: min(100%, 366px); }
+.space-create summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--accent); }
+.creation-fields { display: grid; gap: 18px; margin-top: 18px; max-width: 920px; }
+.creation-fields h2 { font-size: 15px; }
+.creation-fields p, .creator-role small { display: block; margin: 5px 0 0; color: var(--muted); font-weight: 400; font-size: 13px; }
+.creator-role { display: flex; align-items: flex-start; gap: 10px; }
+.creator-role input { flex: none; margin-top: 3px; }
+.creation-fields > button { justify-self: start; min-width: 112px; }
 .space-create.first { padding: 0; border: none; margin: 0 0 36px; }
-.space-create.first .inline-form { width: min(100%, 460px); }
-.space-create input { flex: 1 1 130px; }
+.space-create.first summary { display: none; }
 @media (max-width: 600px) {
   .welcome { padding: 5px 0; display: block; }
   .welcome img { display: none; }

@@ -15,7 +15,9 @@ import com.contentaiops.platform.domain.audit.AuditEvent;
 import com.contentaiops.platform.domain.identity.UserAccount;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
+import com.contentaiops.platform.domain.workspace.WorkspaceFeature;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
+import com.contentaiops.platform.domain.workspace.WorkspaceMode;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import java.util.Locale;
@@ -59,6 +61,18 @@ public class WorkspaceApplicationService {
     /** 创建工作空间，并把创建者登记为 OWNER。 */
     @Transactional
     public Workspace create(String name, String timezone, UUID actorId, RequestMetadata request) {
+        return create(name, timezone, actorId, request, WorkspaceMode.ENTERPRISE, false);
+    }
+
+    /** 按预设初始化工作空间，创建人须主动选择是否兼任制作人。 */
+    @Transactional
+    public Workspace create(
+            String name,
+            String timezone,
+            UUID actorId,
+            RequestMetadata request,
+            WorkspaceMode mode,
+            boolean joinAsProducer) {
         // 校验时区是否为有效 IANA 时区，非法时返回 400
         try {
             java.time.ZoneId.of(timezone.trim());
@@ -66,13 +80,37 @@ public class WorkspaceApplicationService {
             throw new ApplicationExceptions.BadRequest("工作空间时区必须是有效的 IANA 时区");
         }
         // 创建空间的同时由仓储建立创建者的 OWNER 成员关系
-        Workspace workspace = workspaces.create(name.trim(), timezone.trim(), actorId);
+        Workspace workspace = workspaces.create(name.trim(), timezone.trim(), actorId, mode, joinAsProducer);
         audit.recordSuccess(
                 AuditContext.actor(workspace.id(), actorId, request),
                 AuditAction.WORKSPACE_CREATE,
                 "Workspace",
                 workspace.id());
         return workspace;
+    }
+
+    /** 与成员变更共用空间行锁，在锁内复查管理权限，确保权限撤销后不能提交。 */
+    @Transactional
+    public Workspace updateFeatures(
+            UUID workspaceId,
+            WorkspaceMode mode,
+            Set<WorkspaceFeature> features,
+            long version,
+            UUID actorId,
+            RequestMetadata request) {
+        access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
+        if (!WorkspaceFeature.valid(features)) {
+            throw new ApplicationExceptions.BadRequest("制作与审核、发布与领取需要同时开启计划与缺口");
+        }
+        workspaces.lockMembershipChanges(workspaceId);
+        access.require(workspaceId, actorId, WorkspacePermission.WORKSPACE_MANAGE_MEMBERS, request);
+        Workspace updated = workspaces.updateFeatures(workspaceId, mode, features, actorId, version);
+        audit.recordSuccess(
+                AuditContext.actor(workspaceId, actorId, request),
+                AuditAction.WORKSPACE_FEATURES_UPDATE,
+                "Workspace",
+                workspaceId);
+        return updated;
     }
 
     /** 列出工作空间成员，仅限拥有成员管理权限的角色。 */

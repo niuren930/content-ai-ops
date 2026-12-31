@@ -27,6 +27,32 @@ public class WorkspaceEntity {
     /** 乐观锁版本号，用于并发更新控制。 */
     private Long lockVersion;
 
+    /** 空间已启用的模块，以英文逗号分隔。 */
+    private String enabledFeatures;
+
+    /** 读取实际功能集。 */
+    public String getEnabledFeatures() {
+        return enabledFeatures;
+    }
+
+    /** 保存实际功能集。 */
+    public void setEnabledFeatures(String enabledFeatures) {
+        this.enabledFeatures = enabledFeatures;
+    }
+
+    /** 当前空间模式。 */
+    private String workspaceMode;
+
+    /** 读取模式。 */
+    public String getWorkspaceMode() {
+        return workspaceMode;
+    }
+
+    /** 写入模式。 */
+    public void setWorkspaceMode(String workspaceMode) {
+        this.workspaceMode = workspaceMode;
+    }
+
     /** 获取工作空间主键。 */
     public UUID getId() {
         return id;

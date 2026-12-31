@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import type { Workspace } from '../types/api'
+import WorkspaceFeaturesPanel from './WorkspaceFeaturesPanel.vue'
 import UploadPolicyPanel from './UploadPolicyPanel.vue'
 import FileRetentionPanel from './FileRetentionPanel.vue'
 
@@ -12,7 +13,8 @@ defineProps<{
   workspace: Workspace
 }>()
 /** 同一空间切换策略保留未保存输入，切空间由外壳销毁实例。 */
-const retention = ref(false)
+const tab = ref<'upload' | 'retention' | 'features'>('upload')
+const emit = defineEmits<{ changed: [workspace: Workspace] }>()
 </script>
 
 <template>
@@ -21,11 +23,13 @@ const retention = ref(false)
       <div><h1>系统设置</h1><p class="muted">以下策略仅适用于「{{ workspace.name }}」 · {{ workspace.timezone }}</p></div>
     </div>
     <nav class="subnav-tabs" aria-label="空间策略">
-      <button :class="{ active: !retention }" :aria-pressed="!retention" @click="retention = false">上传与配额</button>
-      <button :class="{ active: retention }" :aria-pressed="retention" @click="retention = true">保留与清理</button>
+      <button :class="{ active: tab === 'upload' }" :aria-pressed="tab === 'upload'" @click="tab = 'upload'">上传与配额</button>
+      <button :class="{ active: tab === 'retention' }" :aria-pressed="tab === 'retention'" @click="tab = 'retention'">保留与清理</button>
+      <button :class="{ active: tab === 'features' }" :aria-pressed="tab === 'features'" @click="tab = 'features'">模式与功能</button>
     </nav>
     <KeepAlive>
-      <FileRetentionPanel v-if="retention" :api="api" :workspace-id="workspace.id" />
+      <WorkspaceFeaturesPanel v-if="tab === 'features'" :api="api" :workspace="workspace" @changed="emit('changed', $event)" />
+      <FileRetentionPanel v-else-if="tab === 'retention'" :api="api" :workspace-id="workspace.id" />
       <UploadPolicyPanel v-else :api="api" :workspace-id="workspace.id" />
     </KeepAlive>
   </section>

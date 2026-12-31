@@ -1,6 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import type { Router } from 'vue-router'
-import type { PageKey } from '../types/api'
+import type { PageKey, WorkspaceOptions } from '../types/api'
 import type { usePlatform } from './usePlatform'
 
 /** 将地址映射到已授权的工作空间，刷新、登录回跳和浏览器历史共用这一入口。 */
@@ -38,11 +38,11 @@ export function useWorkspaceNavigation(platform: ReturnType<typeof usePlatform>,
   })
 
   /** 新空间创建成功后以新选择为准，避免恢复到创建前的地址。 */
-  async function createWorkspace(name: string) {
+  async function createWorkspace(name: string, options?: WorkspaceOptions) {
     const previous = selectedWorkspaceId.value
     creatingWorkspace.value = true
     try {
-      await platform.createWorkspace(name)
+      await platform.createWorkspace(name, options)
       if (isLoggedIn.value && selectedWorkspaceId.value !== previous) await navigate('overview')
     } finally {
       creatingWorkspace.value = false

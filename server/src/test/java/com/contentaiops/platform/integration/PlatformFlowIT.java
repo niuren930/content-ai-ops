@@ -762,6 +762,113 @@ class PlatformFlowIT {
         return dataNode(result).path(field).asText();
     }
 
+    /** 旧请求保留全功能，跨空间切换不串权，服务端及时撤销既有会话的模块访问。 */
+    @Test
+    void workspaceModesRespectPermissionsVersionsAndIsolation() throws Exception {
+        String owner = registerAndLogin("modes");
+        String existing = createWorkspace(owner, "原有空间");
+        String member = registerAndLogin("modes-operator");
+        var created = mockMvc.perform(
+                        post("/api/v1/workspaces")
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
+                    {"name":"内容库","timezone":"UTC","mode":"SIMPLE","joinAsProducer":true}
+                    """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.mode").value("SIMPLE"))
+                .andExpect(jsonPath("$.data.enabledFeatures").isEmpty())
+                .andExpect(jsonPath("$.data.lockVersion").value(0))
+                .andReturn();
+        String id = dataValue(created, "id");
+        String root = "/api/v1/workspaces/" + id;
+        assertThat(currentMembership(owner, id).path("permissions").toString())
+                .contains("FILE_WRITE", "WORKSPACE_MANAGE_MEMBERS")
+                .doesNotContain("EXPORT_DATA", "WORK_ORDER_READ");
+        assertThat(addMember(owner, id, member, List.of("OPERATOR"))
+                        .path("permissions")
+                        .toString())
+                .contains("ASSET_WRITE")
+                .doesNotContain("PLAN_READ", "FEEDBACK_READ");
+        mockMvc.perform(get(root + "/plans").header("satoken", member)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/workspaces/" + existing + "/plans").header("satoken", owner))
+                .andExpect(status().isOk());
+        String publisher = registerAndLogin("modes-pub");
+        addMember(owner, id, publisher, List.of("PUBLISHER"));
+        assertThat(currentMembership(publisher, id).path("permissions").toString())
+                .contains("ASSET_PUBLISH");
+        mockMvc.perform(post(root + "/work-orders/" + UUID.randomUUID() + "/publish")
+                        .header("satoken", publisher)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"lockVersion\":0}"))
+                .andExpect(status().isForbidden());
+        String settings =
+                """
+            {"mode":"TEAM","enabledFeatures":["PLANNING","WORK_ORDERS","FEEDBACK"],"lockVersion":0}
+            """;
+        mockMvc.perform(put(root + "/features")
+                        .header("satoken", member)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(settings))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put(root + "/features")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(settings.replace("\"PLANNING\",", "")))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put(root + "/features")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(settings))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lockVersion").value(1));
+        mockMvc.perform(put(root + "/features")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(settings))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(root + "/plans").header("satoken", member)).andExpect(status().isOk());
+        assertThat(currentMembership(owner, id).path("permissions").toString())
+                .contains("WORK_ORDER_READ")
+                .doesNotContain("PLAN_READ");
+        var current = currentMembership(member, id);
+        assertThat(current.path("permissions").toString())
+                .contains("PLAN_READ", "WORK_ORDER_READ")
+                .doesNotContain("RELEASE_READ");
+        assertThat(current.path("deniedPermissions").size()).isZero();
+        mockMvc.perform(post(root + "/feedback")
+                        .header("satoken", member)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "assetId",
+                                UUID.randomUUID(),
+                                "versionId",
+                                UUID.randomUUID(),
+                                "claimId",
+                                UUID.randomUUID(),
+                                "scenario",
+                                "使用",
+                                "content",
+                                "回归"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(
+                        put(root + "/features")
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
+                {"mode":"SIMPLE","enabledFeatures":[],"lockVersion":1}
+                """))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(root + "/work-orders").header("satoken", member)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/workspaces").header("satoken", member))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].mode").value("SIMPLE"))
+                .andExpect(jsonPath("$.data.items[0].lockVersion").value(2));
+    }
+
     /** 最后管理员保护包含显式拒绝，拒绝生效后旧会话立即失去操作权。 */
     @Test
     void explicitDenialsPersistAndProtectTheLastAdministrator() throws Exception {

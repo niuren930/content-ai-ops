@@ -176,7 +176,7 @@ watch([visible, tab, loading, creating], () => {
   <section class="page-section feedback-page" :aria-busy="busy || loading || reading">
     <div class="page-heading">
       <div>
-        <h1>反馈与报表</h1>
+        <h1>{{ canRead ? '反馈与报表' : '业务导出' }}</h1>
         <p class="muted">{{ tab === 'report' ? '查看反馈趋势，选择图表中的数据可回到对应记录。' : tab === 'export' ? '生成当前权限范围内的业务摘要与明细。' : '按使用场景和内容版本跟进反馈，记录行动与处理结果。' }}</p>
       </div>
       <div v-if="canRead && tab !== 'export' && !creating" class="fb-row">

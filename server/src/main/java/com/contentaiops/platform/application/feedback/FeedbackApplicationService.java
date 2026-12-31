@@ -88,6 +88,10 @@ public class FeedbackApplicationService {
             RequestMetadata request) {
         // 校验反馈创建权限与幂等键必填
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FEEDBACK_CREATE, request);
+        // 仅绑定版本的反馈可以独立启用，关联领取或清单时需额外校验分发访问权。
+        if (claimId != null || releaseId != null) {
+            access.require(workspaceId, actorId, WorkspacePermission.CLAIM_READ, request);
+        }
         if (requestKey == null) throw new ApplicationExceptions.BadRequest("反馈幂等键不能为空");
         // 幂等检查：同一请求键仅允许重放相同登记内容
         Feedback existing =
@@ -216,6 +220,8 @@ public class FeedbackApplicationService {
                 throw new ApplicationExceptions.Conflict("已撤回资产不能作为修订目标");
             }
         } else if (actionType == FeedbackActionType.NEXT_ROUND) {
+            // 在查询计划状态前确认目标模块可用且具备写入权限。
+            access.require(workspaceId, actorId, WorkspacePermission.PLAN_MANAGE, request);
             // 转下一轮需求必须提供计划与需求要素，且仅允许写入草稿计划
             if (planId == null || requirementTitle == null || requirementType == null || deadlineAt == null) {
                 throw new ApplicationExceptions.BadRequest("转下一轮需求必须提供计划、标题、类型和截止时间");

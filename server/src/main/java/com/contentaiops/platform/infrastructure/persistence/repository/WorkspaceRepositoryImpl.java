@@ -5,7 +5,9 @@ import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
+import com.contentaiops.platform.domain.workspace.WorkspaceFeature;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
+import com.contentaiops.platform.domain.workspace.WorkspaceMode;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
 import com.contentaiops.platform.infrastructure.mapper.MembershipMapper;
 import com.contentaiops.platform.infrastructure.mapper.WorkspaceMapper;
@@ -47,12 +49,15 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
 
     /** 创建开通空间并同步写入创建者的 OWNER 成员关系。 */
     @Override
-    public Workspace create(String name, String timezone, UUID actorUserId) {
+    public Workspace create(
+            String name, String timezone, UUID actorUserId, WorkspaceMode mode, boolean joinAsProducer) {
         OffsetDateTime now = OffsetDateTime.now(clock);
         WorkspaceEntity workspace = new WorkspaceEntity();
         workspace.setId(UUID.randomUUID());
         workspace.setName(name);
         workspace.setTimezone(timezone);
+        workspace.setWorkspaceMode(mode.name());
+        workspace.setEnabledFeatures(encodeFeatures(mode.defaults()));
         workspace.setCreatedAt(now);
         workspace.setUpdatedAt(now);
         workspace.setCreatedBy(actorUserId.toString());
@@ -72,7 +77,32 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
         owner.setCreatedAt(now);
         membershipMapper.insert(owner);
         membershipMapper.insertRole(workspace.getId(), actorUserId, WorkspaceRole.OWNER.name());
+        if (joinAsProducer) membershipMapper.insertRole(workspace.getId(), actorUserId, WorkspaceRole.PRODUCER.name());
         return toDomain(workspace);
+    }
+
+    /** 核对空间版本，拒绝覆盖其他管理员刚提交的设置。 */
+    @Override
+    public Workspace updateFeatures(
+            UUID workspaceId, WorkspaceMode mode, Set<WorkspaceFeature> features, UUID actorId, long version) {
+        if (workspaceMapper.updateFeatures(
+                        workspaceId, mode.name(), encodeFeatures(features), actorId.toString(), version)
+                != 1) {
+            throw new ApplicationExceptions.Conflict("工作空间设置已更新，请刷新后重试");
+        }
+        return findById(workspaceId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.RESOURCE_NOT_FOUND));
+    }
+
+    /** 稳定保存模块代码，空串表示仅基础功能。 */
+    private static String encodeFeatures(Set<WorkspaceFeature> features) {
+        return features.stream().sorted().map(Enum::name).collect(Collectors.joining(","));
+    }
+
+    /** 空间与成员投影使用同一解析规则。 */
+    private static Set<WorkspaceFeature> decodeFeatures(String codes) {
+        if (codes.isEmpty()) return Set.of();
+        return Arrays.stream(codes.split(",")).map(WorkspaceFeature::valueOf).collect(Collectors.toUnmodifiableSet());
     }
 
     /** 分页查询用户有效参与的工作空间。 */
@@ -155,7 +185,8 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
         for (WorkspaceRole role : roles) {
             membershipMapper.insertRole(workspaceId, userId, role.name());
         }
-        return new WorkspaceMembership(workspaceId, userId, username, displayName, roles, status, 0L);
+        return findMembership(workspaceId, userId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.MEMBER_NOT_FOUND));
     }
 
     /** 锁定工作空间行以串行化成员配置变更，工作空间不存在时抛出未找到异常。 */
@@ -233,7 +264,14 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
 
     /** 将工作空间实体还原为领域对象。 */
     private Workspace toDomain(WorkspaceEntity entity) {
-        return new Workspace(entity.getId(), entity.getName(), entity.getTimezone(), entity.getCreatedAt());
+        return new Workspace(
+                entity.getId(),
+                entity.getName(),
+                entity.getTimezone(),
+                entity.getCreatedAt(),
+                WorkspaceMode.valueOf(entity.getWorkspaceMode()),
+                decodeFeatures(entity.getEnabledFeatures()),
+                entity.getLockVersion());
     }
 
     /** 将成员实体还原为领域对象，并校验数据库中的角色和状态枚举。 */
@@ -258,6 +296,7 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                         : Arrays.stream(entity.getDeniedPermissions().split(","))
                                 .map(com.contentaiops.platform.domain.workspace.WorkspacePermission::valueOf)
                                 .collect(Collectors.toUnmodifiableSet()),
-                entity.getLockVersion());
+                entity.getLockVersion(),
+                decodeFeatures(entity.getEnabledFeatures()));
     }
 }
