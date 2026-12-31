@@ -1,7 +1,9 @@
 package com.contentaiops.platform.infrastructure.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.domain.asset.AssetFolder;
+import com.contentaiops.platform.domain.asset.TeamFolder;
 import com.contentaiops.platform.infrastructure.persistence.entity.AssetEntity;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -22,6 +24,80 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
     String VISIBLE = "(" + OWNED
             + " OR EXISTS (SELECT 1 FROM asset_file af WHERE af.workspace_id = a.workspace_id AND af.asset_id = a.id AND af.created_by = CAST(#{actorId} AS text))"
             + " OR EXISTS (SELECT 1 FROM asset_version v WHERE v.workspace_id = a.workspace_id AND v.asset_id = a.id AND (v.created_by = #{actorId} OR v.reviewer_id = #{actorId})))";
+
+    /** 目录名称与受众在应用层按当前成员裁剪。 */
+    @Select(
+            "SELECT id,parent_id,name,audience,lock_version FROM team_folder WHERE workspace_id=#{ws} ORDER BY lower(name),id")
+    List<TeamFolder> teamFolders(@Param("ws") UUID ws);
+
+    /** 同级名称由数据库保证唯一。 */
+    @Insert(
+            "INSERT INTO team_folder(workspace_id,id,parent_id,name,audience) VALUES(#{ws},#{f.id},#{f.parentId},#{f.name},#{f.audience})")
+    int createTeam(@Param("ws") UUID ws, @Param("f") TeamFolder folder);
+
+    /** 不允许在修改名称时改变父子层级。 */
+    @Update(
+            "UPDATE team_folder SET name=#{f.name},audience=#{f.audience},lock_version=#{f.lockVersion} WHERE workspace_id=#{ws} AND id=#{f.id} AND lock_version=#{f.lockVersion}-1")
+    int editTeam(@Param("ws") UUID ws, @Param("f") TeamFolder folder);
+
+    /** 只解除目录归类，子目录存在时不允许删除。 */
+    @Delete(
+            "DELETE FROM team_folder WHERE workspace_id=#{ws} AND id=#{id} AND lock_version=#{version} AND NOT EXISTS (SELECT 1 FROM team_folder WHERE workspace_id=#{ws} AND parent_id=#{id})")
+    int deleteTeam(@Param("ws") UUID ws, @Param("id") UUID id, @Param("version") long version);
+
+    /** 所有批量操作使用参数绑定。 */
+    String IDS = "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach>";
+
+    /** 稳定锁顺序防止多人交叉整理时覆盖未复查的原始归类。 */
+    @Select(
+            "<script>SELECT a.id FROM asset a WHERE a.workspace_id=#{ws} AND " + HIDE_STAGING + " AND a.id IN " + IDS
+                    + "<if test='author != null'> AND a.created_by=CAST(#{author} AS text)</if> ORDER BY a.id FOR NO KEY UPDATE</script>")
+    List<UUID> lockWritable(@Param("ws") UUID ws, @Param("author") UUID author, @Param("ids") List<UUID> ids);
+
+    /** 只查选中资产当前所在的团队目录。 */
+    @Select("<script>SELECT DISTINCT folder_id FROM team_folder_item WHERE workspace_id=#{ws} AND asset_id IN " + IDS
+            + "</script>")
+    List<UUID> placements(@Param("ws") UUID ws, @Param("ids") List<UUID> ids);
+
+    /** 身份、资产、源目录与目标目录都已由应用层检查。 */
+    @Insert(
+            "<script>INSERT INTO team_folder_item(workspace_id,asset_id,folder_id) VALUES <foreach collection='ids' item='id' separator=','>(#{ws},#{id},#{folder})</foreach> ON CONFLICT(workspace_id,asset_id) DO UPDATE SET folder_id=excluded.folder_id</script>")
+    void place(@Param("ws") UUID ws, @Param("folder") UUID folder, @Param("ids") List<UUID> ids);
+
+    /** 批量移出不触碰个人归类。 */
+    @Delete("<script>DELETE FROM team_folder_item WHERE workspace_id=#{ws} AND asset_id IN " + IDS + "</script>")
+    void unplace(@Param("ws") UUID ws, @Param("ids") List<UUID> ids);
+
+    /** 按页读取当前用户的收藏和空间内的标签，避免按行发请求。 */
+    @Select("<script>SELECT a.id AS asset_id,COALESCE(b.favorite,false) AS favorite,t.label FROM asset a "
+            + "LEFT JOIN asset_bookmark b ON b.workspace_id=a.workspace_id AND b.asset_id=a.id AND b.owner_id=#{owner} "
+            + "LEFT JOIN asset_label t ON t.workspace_id=a.workspace_id AND t.asset_id=a.id "
+            + "WHERE a.workspace_id=#{ws} AND a.id IN " + IDS + " ORDER BY a.id,t.label</script>")
+    List<AssetRepository.Mark> marks(@Param("ws") UUID ws, @Param("owner") UUID owner, @Param("ids") List<UUID> ids);
+
+    /** 只更新收藏标记，保留原访问时间。 */
+    @Insert(
+            "INSERT INTO asset_bookmark(workspace_id,owner_id,asset_id,favorite) VALUES(#{ws},#{owner},#{asset},#{favorite}) ON CONFLICT(workspace_id,owner_id,asset_id) DO UPDATE SET favorite=excluded.favorite")
+    void favorite(
+            @Param("ws") UUID ws,
+            @Param("owner") UUID owner,
+            @Param("asset") UUID asset,
+            @Param("favorite") boolean favorite);
+
+    /** 访问时间由服务端生成。 */
+    @Insert(
+            "INSERT INTO asset_bookmark(workspace_id,owner_id,asset_id,visited_at) VALUES(#{ws},#{owner},#{asset},clock_timestamp()) ON CONFLICT(workspace_id,owner_id,asset_id) DO UPDATE SET visited_at=clock_timestamp()")
+    void visit(@Param("ws") UUID ws, @Param("owner") UUID owner, @Param("asset") UUID asset);
+
+    /** 添加同名标签多次仍只保留一条。 */
+    @Insert(
+            "<script>INSERT INTO asset_label(workspace_id,asset_id,label) VALUES <foreach collection='ids' item='id' separator=','>(#{ws},#{id},#{label})</foreach> ON CONFLICT DO NOTHING</script>")
+    void addLabel(@Param("ws") UUID ws, @Param("ids") List<UUID> ids, @Param("label") String label);
+
+    /** 仅移除明确指定的标签。 */
+    @Delete("<script>DELETE FROM asset_label WHERE workspace_id=#{ws} AND label=#{label} AND asset_id IN " + IDS
+            + "</script>")
+    void removeLabel(@Param("ws") UUID ws, @Param("ids") List<UUID> ids, @Param("label") String label);
 
     /** 列出个人文件夹，名称没有成员间的可见性。 */
     @Select(
@@ -114,10 +190,18 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             + " AND NOT (wo.path IN ('CREATE','SOURCE') AND wo.status = 'PUBLISHED'))")
     boolean staging(@Param("workspaceId") UUID workspaceId, @Param("assetId") UUID assetId);
 
+    /** 检索与文件列表使用完全相同的本人关联判定。 */
+    String FILE_MATCH =
+            "EXISTS (SELECT 1 FROM asset_file af JOIN file_object fo ON fo.workspace_id=af.workspace_id AND fo.id=af.file_object_id WHERE af.workspace_id=a.workspace_id AND af.asset_id=a.id AND a.status != 'WITHDRAWN' "
+                    + "<if test='library.restrictedFiles'> AND " + AssetFileMapper.FILE_VISIBLE + " </if>"
+                    + "<if test=\"library.extension != ''\"> AND lower(right(fo.original_name,length(#{library.extension})+1)) = concat('.',lower(#{library.extension})) </if>";
+
     /** 共用授权与暂存过滤。标题按字面子串匹配，排序仅允许预定义分支，末尾按标识稳定分页。 */
     @Select(
-            "<script>SELECT a.* FROM asset a WHERE a.workspace_id = #{workspaceId} AND " + HIDE_STAGING
-                    + "<if test='actorId != null'> AND " + VISIBLE + "</if>"
+            "<script>SELECT a.* FROM asset a "
+                    + "<if test='library != null and library.view != null'> LEFT JOIN asset_bookmark b ON b.workspace_id=a.workspace_id AND b.asset_id=a.id AND b.owner_id=#{personal.ownerId} </if>"
+                    + "WHERE a.workspace_id = #{workspaceId} AND " + HIDE_STAGING
+                    + "<if test='actorId != null and broad != true'> AND " + VISIBLE + "</if>"
                     + """
               <if test="personal != null">
                 <if test="personal.mine"> AND a.created_by=CAST(#{personal.ownerId} AS text) </if>
@@ -129,6 +213,38 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
                   )
                 </if>
               </if>
+              <if test="library != null">
+                <if test="library.teamFolderId != null">
+                  AND EXISTS (SELECT 1 FROM team_folder_item ti JOIN team_folder tf ON tf.workspace_id=ti.workspace_id AND tf.id=ti.folder_id
+                    WHERE ti.workspace_id=a.workspace_id AND ti.asset_id=a.id
+                    AND (tf.id=#{library.teamFolderId} OR tf.parent_id=#{library.teamFolderId}))
+                </if>
+                <if test="library.view != null">
+                  AND b.asset_id IS NOT NULL
+                  <choose><when test="library.recent">AND b.visited_at IS NOT NULL</when><otherwise>AND b.favorite</otherwise></choose>
+                </if>
+                <if test="library.label != ''">
+                  AND EXISTS (SELECT 1 FROM asset_label t WHERE t.workspace_id=a.workspace_id AND t.asset_id=a.id AND t.label=#{library.label})
+                </if>
+                <if test="library.extension != ''">
+                  AND
+                  """
+                    + FILE_MATCH + ") "
+                    + """
+                </if>
+                <if test="library.keyword != ''">
+                  AND (strpos(lower(a.title),lower(#{library.keyword})) &gt; 0
+                    OR EXISTS (SELECT 1 FROM asset_label t WHERE t.workspace_id=a.workspace_id AND t.asset_id=a.id AND strpos(lower(t.label),lower(#{library.keyword})) &gt; 0)
+                    <if test="library.files">
+                      OR
+                      """
+                    + FILE_MATCH
+                    + """
+                        AND strpos(lower(fo.original_name),lower(#{library.keyword})) &gt; 0)
+                    </if>
+                  )
+                </if>
+              </if>
               <if test="title != ''"> AND strpos(lower(a.title), lower(#{title})) &gt; 0 </if>
               <choose>
                 <when test="publication == 'WITHDRAWN'"> AND a.status = 'WITHDRAWN' </when>
@@ -136,6 +252,7 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
                 <when test="publication == 'PUBLISHED'"> AND a.status != 'WITHDRAWN' AND a.current_version_id IS NOT NULL </when>
               </choose>
               ORDER BY
+              <if test="library != null and library.recent"> b.visited_at DESC, </if>
               <choose>
                 <when test="sort == 'OLDEST'"> a.created_at ASC, a.id ASC </when>
                 <when test="sort == 'TITLE'"> a.title ASC, a.id ASC </when>
@@ -151,6 +268,8 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             @Param("publication") String publication,
             @Param("sort") String sort,
             @Param("personal") com.contentaiops.platform.application.port.out.asset.AssetListFilter.Personal personal,
+            @Param("library") com.contentaiops.platform.application.port.out.asset.AssetListFilter.Library library,
+            @Param("broad") boolean broad,
             @Param("offset") long offset,
             @Param("limit") int limit);
 

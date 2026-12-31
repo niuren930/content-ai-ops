@@ -164,6 +164,7 @@ function submit() {
       <dl>
         <dt>启用功能</dt><dd>{{ ['内容库', ...preview].join(' · ') }}</dd>
         <template v-if="template">
+          <template v-if="template.folders?.length"><dt>团队目录</dt><dd>{{ template.folders.map(item => item.name).join('、') }}</dd></template>
           <dt>预设角色</dt><dd>{{ roles.map(role => role.name).join('、') || '仅内置角色' }}</dd>
           <template v-if="template.audiences.length"><dt>分组建议</dt><dd>{{ template.audiences.join('、') }}（可在成员管理中设置）</dd></template>
         </template>

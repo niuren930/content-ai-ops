@@ -49,6 +49,12 @@ public class AssetController {
             @RequestParam(defaultValue = "") @Size(max = 512, message = ErrorMessages.ASSET_TITLE_SIZE) String title,
             @RequestParam(required = false) AssetListFilter.Publication publication,
             @RequestParam(required = false) UUID folderId,
+            @RequestParam(required = false) UUID teamFolderId,
+            @RequestParam(defaultValue = "") @Size(max = 512) String keyword,
+            @RequestParam(defaultValue = "") @Size(max = 32) String label,
+            @RequestParam(defaultValue = "") @jakarta.validation.constraints.Pattern(regexp = "[A-Za-z0-9]{0,16}")
+                    String extension,
+            @RequestParam(required = false) AssetListFilter.View view,
             @RequestParam(defaultValue = "false") boolean unfiled,
             @RequestParam(defaultValue = "false") boolean mine,
             @RequestParam(defaultValue = "NEWEST") AssetListFilter.Sort sort,
@@ -58,7 +64,12 @@ public class AssetController {
                     @Max(value = 100, message = ErrorMessages.SIZE_TOO_LARGE)
                     int size) {
         var actorId = currentUser.requireId();
-        var personal = folderId != null || unfiled || mine
+        var library =
+                teamFolderId != null || !keyword.isBlank() || !label.isBlank() || !extension.isEmpty() || view != null
+                        ? new AssetListFilter.Library(
+                                teamFolderId, keyword.strip(), label.strip(), extension, view, false, false)
+                        : null;
+        var personal = folderId != null || unfiled || mine || library != null
                 ? new AssetListFilter.Personal(actorId, folderId, unfiled, mine)
                 : null;
         var result = assets.list(
@@ -66,7 +77,7 @@ public class AssetController {
                 new PageRequest(page, size),
                 actorId,
                 RequestMetadataFactory.current(),
-                new AssetListFilter(title, publication, sort, personal));
+                new AssetListFilter(title, publication, sort, personal, library));
         return ApiResponse.success(PageResponse.from(result, AssetResponse::from));
     }
 

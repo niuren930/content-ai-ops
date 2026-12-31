@@ -8,6 +8,7 @@ import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.asset.AssetFolder;
 import com.contentaiops.platform.domain.asset.AssetStatus;
+import com.contentaiops.platform.domain.asset.TeamFolder;
 import com.contentaiops.platform.infrastructure.mapper.AssetMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.AssetEntity;
 import java.util.List;
@@ -20,6 +21,63 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class AssetRepositoryImpl implements AssetRepository {
     private final AssetMapper mapper;
+
+    /** 读取当前空间的共享目录。 */
+    @Override
+    public List<TeamFolder> teamFolders(UUID ws) {
+        return mapper.teamFolders(ws);
+    }
+
+    /** 转换唯一键和乐观锁冲突。 */
+    @Override
+    public void saveTeamFolder(UUID ws, TeamFolder folder) {
+        try {
+            int count = folder.lockVersion() == 0 ? mapper.createTeam(ws, folder) : mapper.editTeam(ws, folder);
+            if (count != 1) throw new ApplicationExceptions.Conflict("目录已更新，请刷新重试");
+        } catch (DuplicateKeyException exception) {
+            throw new ApplicationExceptions.Conflict("同级已有该名称的团队目录");
+        }
+    }
+
+    /** 目录删除需确认版本并先处理子目录。 */
+    @Override
+    public void deleteTeamFolder(UUID ws, UUID id, long version) {
+        if (mapper.deleteTeam(ws, id, version) != 1) throw new ApplicationExceptions.Conflict("目录已变更或含子目录，请刷新后先处理子目录");
+    }
+
+    /** 锁定本次可能被修改的内容。 */
+    @Override
+    public List<UUID> lockWritable(UUID ws, UUID author, List<UUID> ids) {
+        return mapper.lockWritable(ws, author, ids);
+    }
+    /** 取得原有目录。 */
+    @Override
+    public List<UUID> placements(UUID ws, List<UUID> ids) {
+        return mapper.placements(ws, ids);
+    }
+    /** 移入或解除团队归类。 */
+    @Override
+    public void place(UUID ws, UUID folder, List<UUID> ids) {
+        if (folder == null) mapper.unplace(ws, ids);
+        else mapper.place(ws, folder, ids);
+    }
+    /** 按页取标签和收藏。 */
+    @Override
+    public List<Mark> marks(UUID ws, UUID owner, List<UUID> ids) {
+        return mapper.marks(ws, owner, ids);
+    }
+    /** 收藏与访问分别更新。 */
+    @Override
+    public void bookmark(UUID ws, UUID owner, UUID asset, Boolean favorite) {
+        if (favorite == null) mapper.visit(ws, owner, asset);
+        else mapper.favorite(ws, owner, asset, favorite);
+    }
+    /** 单个标签的批量增删。 */
+    @Override
+    public void label(UUID ws, List<UUID> ids, String label, boolean remove) {
+        if (remove) mapper.removeLabel(ws, ids, label);
+        else mapper.addLabel(ws, ids, label);
+    }
 
     /** 仅列出当前账号自己的目录。 */
     @Override
@@ -112,11 +170,15 @@ public class AssetRepositoryImpl implements AssetRepository {
         return mapper
                 .search(
                         workspaceId,
-                        restrictedActor,
+                        restrictedActor == null && filter.library() != null
+                                ? filter.personal().ownerId()
+                                : restrictedActor,
                         filter.title(),
                         publication,
                         filter.sort().name(),
                         filter.personal(),
+                        filter.library(),
+                        restrictedActor == null,
                         offset,
                         limit)
                 .stream()

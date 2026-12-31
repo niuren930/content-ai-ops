@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
  * @param features 推荐功能组合
  * @param roles 供管理员选择复制的业务角色
  * @param audiences 仅供分组参考，不自动加入
+ * @param folders 可选的两级团队目录建议
  * @param samples 选用时创建的草稿标题
  */
 public record WorkspaceTemplate(
@@ -23,9 +24,57 @@ public record WorkspaceTemplate(
         Set<WorkspaceFeature> features,
         List<Role> roles,
         List<String> audiences,
-        List<String> samples) {
+        List<String> samples,
+        List<Folder> folders) {
+    /**
+     * 行业推荐目录，旧版模板可省略。
+     * @param name 顶层名称
+     * @param children 直属子目录名称
+     */
+    public record Folder(String name, List<String> children) {
+        /** 同级目录忽略大小写去重。 */
+        public Folder {
+            name = directoryName(name);
+            children = children.stream().map(WorkspaceTemplate::directoryName).toList();
+            unique(children);
+        }
+    }
+
+    /** 按目录创建规则校验模板，避免非法配置导致空间初始化失败。 */
+    private static String directoryName(String raw) {
+        String name = raw.strip();
+        if (name.isBlank()
+                || name.length() > 64
+                || name.chars().anyMatch(Character::isISOControl)
+                || Set.of("全部内容", "我创建的", "未归类").contains(name)) throw new IllegalArgumentException("无效的模板目录名称");
+        return name;
+    }
+
+    /** 限制单层规模并核对名称。 */
+    private static void unique(List<String> names) {
+        if (names.size() > 20
+                || names.stream()
+                                .map(n -> n.toLowerCase(Locale.ROOT))
+                                .distinct()
+                                .count()
+                        != names.size()) throw new IllegalArgumentException("同级团队目录不能重复或超过20项");
+    }
+
+    /** 兼容无目录的原有模板。 */
+    public WorkspaceTemplate(
+            String code,
+            String name,
+            String summary,
+            Set<WorkspaceFeature> features,
+            List<Role> roles,
+            List<String> audiences,
+            List<String> samples) {
+        this(code, name, summary, features, roles, audiences, samples, List.of());
+    }
     /** 加载配置时即校验，避免用户创建时才发现模板不可用。 */
     public WorkspaceTemplate {
+        folders = folders == null ? List.of() : List.copyOf(folders);
+        unique(folders.stream().map(Folder::name).toList());
         features = Set.copyOf(features);
         roles = List.copyOf(roles);
         audiences = List.copyOf(audiences);

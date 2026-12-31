@@ -80,6 +80,34 @@ public class AssetApplicationService {
                     && assets.folder(workspaceId, actorId, personal.folderId(), false)
                             .isEmpty()) throw new ApplicationExceptions.NotFound("文件夹不存在");
         }
+        var library = filter.library();
+        if (library != null) {
+            if (personal == null) throw new ApplicationExceptions.BadRequest("检索需要当前账号");
+            if (library.teamFolderId() != null) {
+                if (personal.folderId() != null || personal.unfiled())
+                    throw new ApplicationExceptions.BadRequest("请只选择一个目录");
+                var tree = assets.teamFolders(workspaceId);
+                if (tree.stream()
+                        .noneMatch(
+                                f -> f.id().equals(library.teamFolderId()) && f.visibleTo(context.membership(), tree)))
+                    throw new ApplicationExceptions.NotFound("团队目录不存在或已不可见");
+            }
+            boolean files = context.membership().allows(WorkspacePermission.FILE_READ);
+            if (!files && !library.extension().isEmpty()) throw new ApplicationExceptions.Forbidden("按文件类型查找需要文件读取权限");
+            filter = new AssetListFilter(
+                    filter.title(),
+                    filter.publication(),
+                    filter.sort(),
+                    personal,
+                    new AssetListFilter.Library(
+                            library.teamFolderId(),
+                            library.keyword(),
+                            library.label(),
+                            library.extension(),
+                            library.view(),
+                            files,
+                            ContentScope.restrictedReader(context, WorkspacePermission.FILE_READ) != null));
+        }
         if (personal != null
                 || !filter.title().isEmpty()
                 || filter.publication() != null

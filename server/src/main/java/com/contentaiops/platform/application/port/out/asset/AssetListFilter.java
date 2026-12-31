@@ -8,9 +8,46 @@ import java.util.UUID;
  * @param title 标题中包含的文本，去掉首尾空白后为空表示不限
  * @param publication 发布状态，空值表示不限
  * @param sort 排序方式，默认按创建时间倒序
+ * @param library 团队目录、检索和个人快捷入口条件
  * @param personal 个人目录条件，空值表示不按个人整理状态过滤
  */
-public record AssetListFilter(String title, Publication publication, Sort sort, Personal personal) {
+public record AssetListFilter(String title, Publication publication, Sort sort, Personal personal, Library library) {
+    /** 原个人文件夹查询继续使用原过滤语义。 */
+    public AssetListFilter(String title, Publication publication, Sort sort, Personal personal) {
+        this(title, publication, sort, personal, null);
+    }
+
+    /** 个人快捷入口。 */
+    public enum View {
+        /** 收藏内容。 */
+        FAVORITES,
+        /** 按最近一次访问倒序。 */
+        RECENT
+    }
+
+    /**
+     * 扩展筛选的文件可见范围只能由应用层推导。
+     * @param teamFolderId 团队目录含其直接子目录
+     * @param keyword 跨字段字面检索
+     * @param label 精确团队标签
+     * @param extension 文件扩展名
+     * @param view 当前账号快捷视图
+     * @param files 允许检索文件元数据
+     * @param restrictedFiles 只匹配本人可见的文件
+     */
+    public record Library(
+            UUID teamFolderId,
+            String keyword,
+            String label,
+            String extension,
+            View view,
+            boolean files,
+            boolean restrictedFiles) {
+        /** 最近访问优先按访问时间排序。 */
+        public boolean isRecent() {
+            return view == View.RECENT;
+        }
+    }
     /** 兼容其他业务中的普通资产选择器。 */
     public AssetListFilter(String title, Publication publication, Sort sort) {
         this(title, publication, sort, null);

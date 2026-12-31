@@ -12,7 +12,8 @@ import InvitationPanel from './InvitationPanel.vue'
 import MembersPanel from './MembersPanel.vue'
 import OverviewPanel from './OverviewPanel.vue'
 import type { PlatformApi } from '../api/platform'
-import AssetVersionsPanel from './AssetVersionsPanel.vue'
+/** 版本详情仅在进入资产后使用。 */
+const AssetVersionsPanel = defineAsyncComponent(() => import('./AssetVersionsPanel.vue'))
 import PlanningPanel from './PlanningPanel.vue'
 import WorkOrdersPanel from './WorkOrdersPanel.vue'
 import DistributionPanel from './DistributionPanel.vue'
@@ -239,7 +240,7 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
         </div>
         <form v-if="can('ASSET_READ') && page !== 'assets' && !workspaceLoading" class="library-search" role="search" @submit.prevent="searchLibrary">
           <UiIcon name="search" />
-          <input v-model="phrase" type="search" aria-label="搜索内容库" placeholder="搜索内容标题" maxlength="512" />
+          <input v-model="phrase" type="search" aria-label="搜索内容库"  :placeholder="can('FILE_READ') ? '搜索标题、标签或文件名' : '搜索标题或标签'" maxlength="512" />
           <button class="quiet" type="submit" :disabled="!phrase.trim()" aria-label="搜索"><UiIcon name="arrow" /></button>
         </form>
         <button class="quiet" type="button" :disabled="props.workspaceLoading" aria-label="刷新工作空间" title="刷新工作空间" @click="emit('refreshWorkspace')"><UiIcon name="refresh" />刷新</button>
@@ -291,6 +292,8 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
         :workspace-id="props.selectedWorkspaceId"
         :selected-asset-id="props.selectedAssetId"
         :initial-query="initialQuery"
+        :member="props.currentMembership ?? undefined"
+        :members="props.members"
         :detail-asset="props.detailAsset"
         :detail-error="props.detailError"
         :can-read-files="can('FILE_READ')"

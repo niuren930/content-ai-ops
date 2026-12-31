@@ -3,9 +3,11 @@ package com.contentaiops.platform.application.setup;
 import com.contentaiops.platform.application.asset.AssetApplicationService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceTemplateCatalog;
 import com.contentaiops.platform.application.workspace.CustomRoleService;
 import com.contentaiops.platform.application.workspace.WorkspaceApplicationService;
+import com.contentaiops.platform.domain.asset.TeamFolder;
 import com.contentaiops.platform.domain.workspace.Workspace;
 import com.contentaiops.platform.domain.workspace.WorkspaceFeature;
 import com.contentaiops.platform.domain.workspace.WorkspaceMode;
@@ -28,12 +30,17 @@ public class WorkspaceSetupService {
     /** 仅创建未发布的示例内容。 */
     private final AssetApplicationService assets;
 
+    /** 仅用于可信模板初始化空目录，不给创建者增加内容授权。 */
+    private final AssetRepository library;
+
     /** 复用原有业务写入入口。 */
     public WorkspaceSetupService(
             WorkspaceTemplateCatalog catalog,
             WorkspaceApplicationService workspaces,
             CustomRoleService roles,
-            AssetApplicationService assets) {
+            AssetApplicationService assets,
+            AssetRepository library) {
+        this.library = library;
         this.catalog = catalog;
         this.workspaces = workspaces;
         this.roles = roles;
@@ -102,6 +109,13 @@ public class WorkspaceSetupService {
                         null,
                         actor,
                         request);
+        }
+        // 与新空间同一事务，不修改已存在的空间目录。
+        for (var root : template.folders()) {
+            UUID parent = UUID.randomUUID();
+            library.saveTeamFolder(workspace.id(), new TeamFolder(parent, null, root.name(), null, 0));
+            for (String child : root.children())
+                library.saveTeamFolder(workspace.id(), new TeamFolder(UUID.randomUUID(), parent, child, null, 0));
         }
         if (samples) for (String title : template.samples()) assets.create(workspace.id(), title, actor, request);
         return workspace;

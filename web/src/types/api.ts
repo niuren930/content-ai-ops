@@ -86,6 +86,8 @@ export interface WorkspaceTemplate {
   roles: TemplateRole[]
   /** 受众分组建议，不自动加入。 */
   audiences: string[]
+  /** 建立空间时自动生成的两级共享目录。 */
+  folders?: { name: string, children: string[] }[]
   /** 可选的草稿标题。 */
   samples: string[]
 }
@@ -131,10 +133,28 @@ export interface Workspace extends Partial<WorkspaceConfiguration> {
 export interface AssetFolder {
   /** 改名后保持不变的目录标识。 */
   id: string
-  /** 个人目录名称。 */
+  /** 显示名称。 */
   name: string
   /** 改名和删除操作需要核对的版本。 */
   lockVersion: number
+}
+
+/** 受众只由顶层指定，所有内容沿用原读写权限。 */
+export interface TeamFolder extends AssetFolder {
+  /** 空值代表顶层。 */
+  parentId?: string | null
+  /** 可查看该目录的受众。 */
+  audience?: string | null
+}
+
+/** 服务端按当前账号和空间返回的单条分类信息。 */
+export interface AssetMark {
+  /** 资产标识。 */
+  assetId: string
+  /** 当前账号收藏状态。 */
+  favorite: boolean
+  /** 无标签时为空。 */
+  label?: string | null
 }
 
 /** 内容资产基础信息。 */

@@ -409,7 +409,7 @@ export function usePlatform(client = new ApiClient()) {
       const created = await api.createAsset(workspaceId, title.trim(), commandKey)
       if (pendingAssetCreate?.key === commandKey) pendingAssetCreate = null
       if (selectedWorkspaceId.value !== workspaceId || requestId !== workspaceRequestSequence) return
-      // 个人归类失败不能抹去已成功的创建结果，也不能再次提交创建命令。
+      // 目录归类失败不能抹去已成功的创建结果，也不能再次提交创建命令。
       let filingError = ''
       if (folderId) {
         try {

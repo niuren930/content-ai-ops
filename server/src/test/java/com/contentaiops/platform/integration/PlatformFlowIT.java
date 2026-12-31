@@ -4569,6 +4569,141 @@ class PlatformFlowIT {
         return count == null ? 0 : count;
     }
 
+    /** 团队受众继承、跨空间隔离、源目录校验、标签与个人标记不能扩大可见范围。 */
+    @Test
+    void teamLibraryRespectsAudienceAndContentScope() throws Exception {
+        String owner = registerAndLogin("library-owner");
+        String reader = registerAndLogin("library-read");
+        String producer = registerAndLogin("library-maker");
+        String ws = createWorkspace(owner, "团队内容");
+        String readerId =
+                addMember(owner, ws, reader, List.of("VIEWER")).path("userId").asText();
+        addMember(owner, ws, producer, List.of("PRODUCER"));
+        String root = "/api/v1/workspaces/" + ws;
+        String lib = root + "/library";
+        String f = lib + "/folders";
+        String a = createAsset(owner, ws, "课程大纲");
+        String b = createAsset(producer, ws, "讲师介绍");
+        String foreign = createAsset(owner, createWorkspace(owner, "隔离"), "外部内容");
+        String parent = dataValue(
+                mockMvc.perform(post(f).header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(Map.of("name", "讲义", "audience", "教研组"))))
+                        .andExpect(status().isOk())
+                        .andReturn(),
+                "id");
+        String child = dataValue(
+                mockMvc.perform(post(f).header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(Map.of("name", "秋季", "parentId", parent))))
+                        .andExpect(status().isOk())
+                        .andReturn(),
+                "id");
+        mockMvc.perform(post(f).header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("name", "三级", "parentId", child))))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post(f).header("satoken", reader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("name", "无权"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(f).header("satoken", reader))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        mockMvc.perform(get(root + "/assets").header("satoken", reader).param("teamFolderId", child))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(put(lib + "/placement")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("folderId", child, "assetIds", List.of(a, foreign), "remove", false))))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get(root + "/assets").header("satoken", owner).param("teamFolderId", parent))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(put(lib + "/placement")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("folderId", child, "assetIds", List.of(a, b), "remove", false))))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(put(lib + "/placement")
+                        .header("satoken", producer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("assetIds", List.of(b), "remove", true))))
+                .andExpect(status().isNotFound());
+        updateMemberAudiences(owner, ws, readerId, List.of("教研组"), 0).andExpect(status().isOk());
+        mockMvc.perform(get(f).header("satoken", reader))
+                .andExpect(jsonPath("$.data.length()").value(2));
+        mockMvc.perform(get(root + "/assets").header("satoken", reader).param("teamFolderId", parent))
+                .andExpect(jsonPath("$.data.items.length()").value(2));
+        mockMvc.perform(put(lib + "/labels")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("label", "A%_秋季", "assetIds", List.of(a, b), "remove", false))))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get(root + "/assets").header("satoken", producer).param("keyword", "a%_"))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(b));
+        mockMvc.perform(put(lib + "/favorites/" + a).param("favorite", "true").header("satoken", reader))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(post(lib + "/visits/" + b).header("satoken", reader)).andExpect(status().isNoContent());
+        mockMvc.perform(post(lib + "/visits/" + a).header("satoken", reader)).andExpect(status().isNoContent());
+        mockMvc.perform(get(lib + "/marks").header("satoken", reader).param("assetIds", a))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].favorite").value(true))
+                .andExpect(jsonPath("$.data[0].label").value("A%_秋季"));
+        mockMvc.perform(get(root + "/assets").header("satoken", reader).param("view", "RECENT"))
+                .andExpect(jsonPath("$.data.items[0].id").value(a));
+        mockMvc.perform(get(root + "/assets")
+                        .header("satoken", reader)
+                        .param("view", "FAVORITES")
+                        .param("label", "A%_秋季"))
+                .andExpect(jsonPath("$.data.items.length()").value(1));
+        mockMvc.perform(get(root + "/assets").header("satoken", owner).param("view", "FAVORITES"))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(get(lib + "/marks").header("satoken", producer).param("assetIds", a))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(delete(f + "/" + parent).param("lockVersion", "0").header("satoken", owner))
+                .andExpect(status().isConflict());
+        mockMvc.perform(delete(f + "/" + child).param("lockVersion", "0").header("satoken", owner))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get(root + "/assets").header("satoken", owner))
+                .andExpect(jsonPath("$.data.items.length()").value(2));
+    }
+
+    /** 文件检索与标题授权分开，即使可读资产也不能通过条件猜测他人文件名。 */
+    @Test
+    void searchesOnlyReadableAttachments() throws Exception {
+        String owner = registerAndLogin("findfile-owner");
+        String author = registerAndLogin("findfile-maker");
+        String ws = createWorkspace(owner, "附件检索");
+        addMember(owner, ws, author, List.of("PRODUCER"));
+        String id = createAsset(author, ws, "教学");
+        String path = "/api/v1/workspaces/" + ws + "/assets";
+        uploadFile(owner, ws, id, "Private_01.txt", "text/plain", "课程".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated());
+        mockMvc.perform(get(path)
+                        .header("satoken", owner)
+                        .param("keyword", "private_")
+                        .param("extension", "TXT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(id));
+        mockMvc.perform(get(path).header("satoken", author).param("keyword", "教学"))
+                .andExpect(jsonPath("$.data.items.length()").value(1));
+        mockMvc.perform(get(path).header("satoken", author).param("keyword", "private_"))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(get(path).header("satoken", author).param("extension", "txt"))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        uploadFile(author, ws, id, "Visible.txt", "text/plain", "自主".getBytes(StandardCharsets.UTF_8))
+                .andExpect(status().isCreated());
+        mockMvc.perform(get(path)
+                        .header("satoken", author)
+                        .param("extension", "txt")
+                        .param("keyword", "visible"))
+                .andExpect(jsonPath("$.data.items.length()").value(1));
+    }
+
     /** 即使空间可读，个人目录也不在成员间共享。范围收窄后目录不能恢复内容访问权。 */
     @Test
     void personalFoldersRespectVisibilityAndKeepSharedAssets() throws Exception {
@@ -4776,6 +4911,9 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.data.lockVersion").value(0))
                 .andReturn();
         String id = dataValue(created, "id");
+        mockMvc.perform(get(root + "/" + id + "/library/folders").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.name == '课程讲义')].name").value(org.hamcrest.Matchers.hasItem("课程讲义")));
         mockMvc.perform(get(root).header("satoken", token))
                 .andExpect(jsonPath("$.data.items[0].templateCode").value("EDUCATION"));
         assertThat(currentMembership(token, id).path("roles").toString())

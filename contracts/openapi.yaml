@@ -697,6 +697,201 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/library/folders:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "查询团队目录"
+      description: "需要 ASSET_READ 权限。仅返回当前账号可见的目录，子目录继承根目录受众。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: listTeamFolders
+      responses:
+        '200':
+          description: "查询团队目录成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseTeamFolders' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: "新建或修改团队目录"
+      description: "需要资产读取及空间级资产写入或成员管理权。指定受众仅限成员管理者，编辑时必须提交原父目录和版本。不改变资产读写权限。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: saveTeamFolder
+      requestBody:
+        required: true
+        description: "新建或修改团队目录参数。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TeamFolderEdit' }
+      responses:
+        '200':
+          description: "新建或修改团队目录成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseTeamFolder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/library/folders/{folderId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - name: folderId
+        in: path
+        required: true
+        description: "当前工作空间的团队目录标识。"
+        schema: { type: string, format: uuid }
+    delete:
+      summary: "删除团队目录"
+      description: "权限与编辑相同。须先移除子目录，仅解除团队归类，不删除资产。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: deleteTeamFolder
+      parameters:
+        - name: lockVersion
+          in: query
+          required: true
+          description: "待删除的目录版本。"
+          schema: { type: integer, format: int64, minimum: 0 }
+      responses:
+        '204':
+          description: "删除团队目录成功。"
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/library/placement:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    put:
+      summary: "批量调整团队归类"
+      description: "需要资产读写权，当前成员须能访问源目录、目标目录和全部内容。每次最多一百份。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: placeTeamAssets
+      requestBody:
+        required: true
+        description: "批量调整团队归类参数。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TeamPlacement' }
+      responses:
+        '204':
+          description: "批量调整团队归类成功。"
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/library/labels:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    put:
+      summary: "批量增删分类标签"
+      description: "需要所选资产的读取和编辑权限，分类标签不修改版本快照。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: editAssetLabels
+      requestBody:
+        required: true
+        description: "批量增删分类标签参数。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LibraryLabel' }
+      responses:
+        '204':
+          description: "批量增删分类标签成功。"
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/library/marks:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "读取内容标签和收藏"
+      description: "按页读取当前账号有权查看的内容，每个标签一行，无标签时仅返回收藏状态和空标签。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: listAssetMarks
+      parameters:
+        - name: assetIds
+          in: query
+          required: true
+          description: "同空间可见资产标识列表，重复参数传递。"
+          schema: { type: array, minItems: 1, maxItems: 100, uniqueItems: true, items: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: "读取内容标签和收藏成功。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseAssetMarks' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/library/favorites/{assetId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - name: assetId
+        in: path
+        required: true
+        description: "当前工作空间的资产标识。"
+        schema: { type: string, format: uuid }
+    put:
+      summary: "更新本人收藏状态"
+      description: "需要资产读取权限。收藏只对当前账号生效。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: favoriteAsset
+      parameters:
+        - name: favorite
+          in: query
+          required: true
+          description: "是否收藏。"
+          schema: { type: boolean }
+      responses:
+        '204':
+          description: "更新本人收藏状态成功。"
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/library/visits/{assetId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - name: assetId
+        in: path
+        required: true
+        description: "当前工作空间的资产标识。"
+        schema: { type: string, format: uuid }
+    post:
+      summary: "记录最近访问"
+      description: "需要资产读取权限。按当前账号更新最近一次打开详情的时间。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: visitAsset
+      responses:
+        '204':
+          description: "记录最近访问成功。"
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/asset-folders:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
@@ -820,11 +1015,31 @@ paths:
       - $ref: '#/components/parameters/WorkspacePathId'
     get:
       description: "需要 ASSET_READ 权限。运营、发布负责人及只读角色可读取空间范围资产；其他内容角色按创建、提交或受派关系限定范围。"
-      summary: "按标题和发布状态筛选、排序并分页查询当前权限范围内的资产"
+      summary: "组合搜索标题、标签、文件及目录并分页查询可见资产"
       security: [{ SaToken: [] }]
       tags: ["内容资产"]
       operationId: listAssets
       parameters:
+        - name: teamFolderId
+          in: query
+          description: "团队目录标识，包含其直属子目录，不与个人目录或未归类同时使用。"
+          schema: { type: string, format: uuid }
+        - name: keyword
+          in: query
+          description: "标题、团队标签和可见文件名中的字面片段，忽略大小写。"
+          schema: { type: string, maxLength: 512 }
+        - name: label
+          in: query
+          description: "精确匹配分类标签。"
+          schema: { type: string, maxLength: 32 }
+        - name: extension
+          in: query
+          description: "不含点的文件扩展名，需要文件读取权。"
+          schema: { type: string, pattern: '^[A-Za-z0-9]{0,16}$' }
+        - name: view
+          in: query
+          description: "当前账号的收藏或最近访问，最近访问优先按访问时间倒序。"
+          schema: { type: string, enum: [FAVORITES, RECENT] }
         - name: folderId
           in: query
           description: "只查看当前账号在指定个人文件夹的内容，不与未归类同时指定。"
@@ -3468,6 +3683,15 @@ components:
           type: array
           description: "仅供参考的受众分组建议，不创建成员关系。"
           items: { type: string, description: "建议的分组名称。" }
+        folders:
+          type: array
+          description: "新建行业空间时自动复制的两级团队目录。"
+          items:
+            type: object
+            required: [name, children]
+            properties:
+              name: { type: string, description: "团队顶层目录名。" }
+              children: { type: array, description: "直属子目录。", items: { type: string, description: "子目录名称。" } }
         samples:
           type: array
           description: "可选示例草稿标题，最多五条。"
@@ -4656,6 +4880,78 @@ components:
         page: { type: integer, minimum: 0 , description: "当前页码，从 0 开始。"}
         size: { type: integer, minimum: 1, maximum: 100 , description: "请求的每页条数，范围 1 至 100。"}
         hasMore: { type: boolean , description: "是否仍有下一页，可据此继续分页。"}
+    ApiResponseTeamFolders:
+      title: "团队目录列表响应"
+      description: "当前工作空间的团队目录列表。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/TeamFolder' }, description: "团队目录列表。" }
+    ApiResponseTeamFolder:
+      title: "团队目录响应"
+      description: "当前工作空间的团队目录。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/TeamFolder', description: "团队目录。" }
+    ApiResponseAssetMarks:
+      title: "标签与收藏列表响应"
+      description: "当前工作空间的标签与收藏列表。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/AssetMark' }, description: "标签与收藏列表。" }
+    TeamFolderEdit:
+      title: "团队目录配置"
+      description: "新建时省略标识和版本，修改时提供两者，顶层目录可指定受众。"
+      type: object
+      required: [name]
+      properties:
+        id: { type: string, format: uuid, description: "目录标识。" }
+        parentId: { type: [string, "null"], format: uuid, description: "父目录标识，顶层为空。" }
+        name: { type: string, minLength: 1, maxLength: 64, description: "同级唯一的名称。" }
+        audience: { type: [string, "null"], maxLength: 160, description: "受众组，空表示没有额外受众限制。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "当前目录配置版本。" }
+    TeamFolder:
+      title: "团队共享目录"
+      description: "两级团队目录，包含稳定的标识和配置版本。"
+      allOf:
+        - $ref: '#/components/schemas/TeamFolderEdit'
+        - type: object
+          required: [id, lockVersion]
+    TeamPlacement:
+      type: object
+      title: "团队内容归类"
+      description: "移入时指定目标，移出时不指定目录。"
+      required: [assetIds, remove]
+      properties:
+        assetIds: { type: array, minItems: 1, maxItems: 100, uniqueItems: true, items: { type: string, format: uuid }, description: "选中的可编辑内容标识。" }
+        remove: { type: boolean, description: "是否执行移除操作。" }
+        folderId: { type: string, format: uuid, description: "目标目录标识。" }
+    LibraryLabel:
+      type: object
+      title: "共享标签操作"
+      description: "为选定的内容增删同一个分类标签。"
+      required: [assetIds, remove, label]
+      properties:
+        assetIds: { type: array, minItems: 1, maxItems: 100, uniqueItems: true, items: { type: string, format: uuid }, description: "选中的可编辑内容标识。" }
+        remove: { type: boolean, description: "是否执行移除操作。" }
+        label: { type: string, minLength: 1, maxLength: 32, description: "分类标签，不含英文逗号和控制字符。" }
+    AssetMark:
+      type: object
+      title: "内容快捷标记"
+      description: "个人收藏状态和单项团队标签。"
+      required: [assetId, favorite]
+      properties:
+        assetId: { type: string, format: uuid, description: "资产标识。" }
+        favorite: { type: boolean, description: "本人是否收藏。" }
+        label: { type: [string, "null"], description: "分类标签，未设置时为空。" }
     AssetFolderEdit:
       title: "文件夹名称编辑"
       description: "个人文件夹按账号和工作空间隔离。"

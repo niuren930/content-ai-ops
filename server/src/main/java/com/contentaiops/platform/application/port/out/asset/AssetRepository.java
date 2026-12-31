@@ -2,6 +2,7 @@ package com.contentaiops.platform.application.port.out.asset;
 
 import com.contentaiops.platform.domain.asset.Asset;
 import com.contentaiops.platform.domain.asset.AssetFolder;
+import com.contentaiops.platform.domain.asset.TeamFolder;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -12,6 +13,40 @@ import java.util.UUID;
  * <p>多租户约束：所有按 ID 的查询必须同时携带 workspaceId，禁止仅凭资源 ID 定位。
  */
 public interface AssetRepository {
+    /** 只读的个人标记和团队标签行，按资产标识合并。
+     * @param assetId 资产标识
+     * @param favorite 当前用户是否收藏
+     * @param label 一个团队标签，没有时为空
+     */
+    record Mark(UUID assetId, boolean favorite, String label) {}
+
+    /** 同一空间的两级目录，应用层负责裁剪受众。 */
+    List<TeamFolder> teamFolders(UUID ws);
+
+    /** 按原版本保存目录，新建时版本为零。 */
+    void saveTeamFolder(UUID ws, TeamFolder folder);
+
+    /** 仅可删除无子目录的文件夹。 */
+    void deleteTeamFolder(UUID ws, UUID id, long version);
+
+    /** 批量修改前校验所有内容在书写范围内并按标识上锁。 */
+    List<UUID> lockWritable(UUID ws, UUID author, List<UUID> ids);
+
+    /** 批量获取原始归类以验证源目录的可见性。 */
+    List<UUID> placements(UUID ws, List<UUID> ids);
+
+    /** 将所选内容归入团队目录，目标为空时移出。 */
+    void place(UUID ws, UUID folder, List<UUID> ids);
+
+    /** 按页获取已通过可见性核验的收藏状态和标签。 */
+    List<Mark> marks(UUID ws, UUID owner, List<UUID> ids);
+
+    /** 收藏状态与访问时间互不覆盖，空值表示记录访问。 */
+    void bookmark(UUID ws, UUID owner, UUID asset, Boolean favorite);
+
+    /** 增删一个共享标签，保留其他人的标记。 */
+    void label(UUID ws, List<UUID> ids, String label, boolean remove);
+
     /** 个人目录始终按空间和当前账号查询。 */
     List<AssetFolder> folders(UUID workspaceId, UUID ownerId);
 

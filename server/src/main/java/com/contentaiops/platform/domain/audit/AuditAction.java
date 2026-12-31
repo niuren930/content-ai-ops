@@ -60,6 +60,10 @@ public enum AuditAction {
     FOLDER_DELETE,
     /** 整理个人目录中的资产。 */
     FOLDER_ORGANIZE,
+    /** 变更团队分类标签。 */
+    ASSET_LABEL,
+    /** 更新本人收藏。 */
+    ASSET_FAVORITE,
     /** 创建资产。 */
     ASSET_CREATE,
     /** 读取单个资产。 */

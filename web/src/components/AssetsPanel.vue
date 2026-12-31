@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
 import UiPager from './UiPager.vue'
 import AssetActions from './AssetActions.vue'
@@ -7,7 +7,7 @@ import AssetDetailPanel from './AssetDetailPanel.vue'
 import AssetPublication from './AssetPublication.vue'
 import { publicationLabels, useAssetCatalog } from '../composables/useAssetCatalog'
 import type { PlatformApi } from '../api/platform'
-import type { Asset, AssetFile, AssetFolder } from '../types/api'
+import type { Asset, AssetFile, AssetFolder, Member, TeamFolder } from '../types/api'
 
 /** 目录工具只在进入内容库后加载。 */
 const AssetOrganizer = defineAsyncComponent(() => import('./AssetOrganizer.vue'))
@@ -19,6 +19,10 @@ const props = withDefaults(defineProps<{
   workspaceId?: string
   /** 从首页或其他业务页带入当前空间的标题搜索。 */
   initialQuery?: string
+  /** 当前空间的成员身份和可用受众。 */
+  member?: Member
+  /** 受众组输入建议来自已授权的成员列表。 */
+  members?: Member[]
   /** 远程详情独立于列表，加载中为空。 */
   detailAsset?: Asset | null
   /** 无权限、已撤回或网络异常时提供返回和重试入口。 */
@@ -48,11 +52,28 @@ const emit = defineEmits<{
   (event: 'downloadAssetFile', file: AssetFile): void
 }>()
 
-const { query, filter, scope, sort, items, page, size, hasMore, loading, error, retry, clearFilters } = useAssetCatalog(props)
+const { marks, markError, changing, favorite, extension, label, query, filter, scope, sort, items, page, size, hasMore, loading, error, retry, clearFilters } = useAssetCatalog(props)
 const grid = ref(false)
 /** 个人文件夹与详情路由分离，返回列表时保留目录和选择。 */
 const folder = ref<AssetFolder>()
+/** 共享路径和个人目录互斥，快速上传只传当前有效目标。 */
+const team = ref<TeamFolder[]>([])
+const teamFolder = computed(() => team.value.find(item => 'team:' + item.id === scope.value))
+const parent = computed(() => team.value.find(item => item.id === teamFolder.value?.parentId))
+const target = computed(() => teamFolder.value ? { ...teamFolder.value, id: scope.value } : folder.value)
+const position = computed(() => target.value?.name ?? ({ mine: '我创建的', unfiled: '未归类', recent: '最近访问', favorites: '我的收藏' } as Record<string, string>)[scope.value] ?? '全部内容')
+const directoryOpen = ref(false)
 const selecting = ref(false)
+/** 手机端允许继续选子目录；进入叶子后收起目录，把结果留在视口内。 */
+watch(scope, path => {
+  const row = teamFolder.value
+  directoryOpen.value = directoryOpen.value && path.startsWith('team:') && !!row && team.value.some(child => child.parentId === row.id)
+})
+/** 通过路径返回上级时清空旧个人目录快照。 */
+function go(path: string) {
+  folder.value = undefined
+  scope.value = path
+}
 const selected = ref<Asset[]>([])
 const saving = ref(false)
 const selectedIds = computed(() => new Set(selected.value.map(item => item.id)))
@@ -105,7 +126,7 @@ function submitAsset() {
   if (!props.canCreate || props.busy) return
   const value = title.value.trim()
   if (!value) return
-  if (folder.value) emit('createAsset', value, folder.value.id)
+  if (target.value) emit('createAsset', value, target.value.id)
   else emit('createAsset', value)
 }
 </script>
@@ -121,7 +142,7 @@ function submitAsset() {
         <button v-if="$slots.upload" class="secondary" type="button" :aria-expanded="creating" @click="toggleCreate">
           <UiIcon name="plus" />{{ creating ? '收起新建' : '空白草稿' }}
         </button>
-        <slot name="upload" :folder="folder" />
+        <slot name="upload" :folder="target" />
         <div v-show="!$slots.upload || creating" class="inline-form">
           <input ref="titleInput" v-model="title" maxlength="512" placeholder="内容标题" aria-label="内容标题" :disabled="props.busy" @keyup.enter="submitAsset" />
           <button class="primary" type="button" :disabled="props.busy || !title.trim()" @click="submitAsset">创建草稿</button>
@@ -129,19 +150,34 @@ function submitAsset() {
       </div>
     </div>
 
-    <AssetOrganizer v-if="api && workspaceId" :key="workspaceId" :workspace-id="workspaceId" :api="api"
+    <button v-if="api && workspaceId && !selecting" class="secondary mobile-directory" type="button" :aria-expanded="directoryOpen" @click="directoryOpen = !directoryOpen">
+      <UiIcon name="assets" />{{ directoryOpen ? '收起目录' : '目录与整理' }}
+    </button>
+    <div class="library-layout" :class="{ browsing: api && workspaceId && !selecting, opened: directoryOpen }">
+    <AssetOrganizer v-if="api && workspaceId" v-model:team="team" :member="member" :members="members" :key="workspaceId" :workspace-id="workspaceId" :api="api"
       :items="items" :pending="loading || !!error" v-model:scope="scope" v-model:folder="folder"
       v-model:selecting="selecting" v-model:selected="selected" v-model:saving="saving" @refresh="retry++" />
+    <div class="contents">
+    <nav v-if="member && !selecting" class="path" aria-label="内容位置">
+      <button v-if="scope" class="quiet" aria-label="全部内容" @click="go('')">全部内容</button>
+      <span v-if="teamFolder">团队共享</span>
+      <button v-if="parent" :aria-label="parent.name" class="quiet" @click="go('team:' + parent.id)">{{ parent.name }}</button>
+      <strong>{{ position }}</strong>
+    </nav>
     <div class="asset-filters">
       <div class="search-field">
         <UiIcon name="search" />
-        <input v-model="query" type="search" maxlength="512" aria-label="搜索内容标题" placeholder="搜索内容标题" />
+        <input v-model="query" type="search" maxlength="512" :aria-label="member ? '搜索内容库' : '搜索内容标题'" :placeholder="member ? (canReadFiles ? '标题、标签或文件名' : '标题或标签') : '搜索内容标题'" />
       </div>
       <select v-model="filter" aria-label="筛选资产状态">
         <option value="">全部状态</option>
         <option v-for="label in publicationLabels" :key="label">{{ label }}</option>
       </select>
-      <select v-model="sort" aria-label="资产排序">
+      <select v-if="member && canReadFiles" v-model="extension" aria-label="文件类型">
+        <option value="">全部类型</option>
+        <option v-for="ext in ['pdf','docx','pptx','xlsx','csv','txt','md','png','jpg','jpeg','webp','mp4','mp3','wav']" :key="ext" :value="ext">{{ ext.toUpperCase() }}</option>
+      </select>
+      <select v-show="scope !== 'recent'" v-model="sort" aria-label="资产排序">
         <option value="NEWEST">最新创建</option>
         <option value="OLDEST">最早创建</option>
         <option value="TITLE">标题升序</option>
@@ -151,20 +187,22 @@ function submitAsset() {
         <button type="button" title="网格视图" aria-label="网格视图" :aria-pressed="grid" @click="grid = true"><UiIcon name="overview" /></button>
       </div>
     </div>
+    <div v-if="label" class="labels active-label"><button type="button" @click="label = ''">标签 · {{ label }} ×</button></div>
+    <p v-if="markError" role="alert">{{ markError }} <button class="quiet" @click="retry++">重试</button></p>
     <div class="asset-list" :aria-busy="loading">
       <div v-if="loading" class="empty-state panel" role="status">正在读取内容…</div>
       <div v-else-if="error" class="empty-state panel" role="alert">
         {{ error }}<button type="button" class="secondary" @click="retry++">重新读取</button>
       </div>
       <div v-else-if="!items.length" class="empty-state panel" role="status">
-        <UiIcon :name="query || filter ? 'search' : 'assets'" />
-        <template v-if="query || filter">
+        <UiIcon :name="query || filter || label || extension ? 'search' : 'assets'" />
+        <template v-if="query || filter || label || extension">
           <strong>没有匹配的内容</strong>
           <button class="quiet" type="button" @click="clearFilters">清除筛选</button>
         </template>
         <template v-else-if="scope">
-          <strong>{{ folder ? '这个文件夹还是空的' : scope === 'mine' ? '还没有你创建的内容' : '没有未归类的内容' }}</strong>
-          <span v-if="folder">在「全部内容」中选择「批量整理」，即可把内容移到这里。</span>
+          <strong>{{ target ? '这个文件夹还是空的' : scope === 'favorites' ? '点击内容旁的星标，收藏常用资料' : scope === 'recent' ? '打开过的内容会显示在这里' : scope === 'mine' ? '还没有你创建的内容' : '没有未归类的内容' }}</strong>
+          <span v-if="folder || (teamFolder && canCreate)">在「全部内容」中选择「批量整理」，即可把内容移到这里。</span>
         </template>
         <template v-else>
           <strong>暂无内容</strong>
@@ -191,6 +229,11 @@ function submitAsset() {
             <strong>{{ asset.title }}</strong>
             <span class="card-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
           </button>
+          <button v-if="!selecting && marks.has(asset.id)" type="button" class="favorite" :aria-pressed="marks.get(asset.id)?.favorite"
+                  :aria-label="(marks.get(asset.id)?.favorite ? '取消收藏 ' : '收藏 ') + asset.title" :disabled="!!changing" @click="favorite(asset.id)"><UiIcon name="star" /></button>
+          <div v-if="marks.get(asset.id)?.labels.length" class="labels">
+                <button v-for="value in marks.get(asset.id)?.labels" :key="value" type="button" :aria-pressed="label === value" @click="label = label === value ? '' : value">{{ value }}</button>
+              </div>
           <AssetActions v-if="!selecting" compact :asset="asset" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" />
         </article>
       </div>
@@ -206,6 +249,11 @@ function submitAsset() {
                   <span class="glyph" :class="coverTone(asset)"><UiIcon name="assets" /></span>
                   <span>{{ asset.title }}<time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
                 </button>
+                <button v-if="!selecting && marks.has(asset.id)" type="button" class="favorite" :aria-pressed="marks.get(asset.id)?.favorite"
+                  :aria-label="(marks.get(asset.id)?.favorite ? '取消收藏 ' : '收藏 ') + asset.title" :disabled="!!changing" @click="favorite(asset.id)"><UiIcon name="star" /></button>
+              </div>
+              <div v-if="marks.get(asset.id)?.labels.length" class="labels">
+                <button v-for="value in marks.get(asset.id)?.labels" :key="value" type="button" :aria-pressed="label === value" @click="label = label === value ? '' : value">{{ value }}</button>
               </div></td>
               <td><AssetPublication :asset="asset" /></td>
               <td class="muted">{{ new Date(asset.createdAt).toLocaleString() }}</td>
@@ -219,6 +267,8 @@ function submitAsset() {
       </div>
     </div>
     <UiPager v-if="!loading && !error && items.length && (hasMore || page)" v-model="page" :size="size" :count="items.length" :has-more="hasMore" />
+    </div>
+    </div>
   </section>
 
   <section v-if="selectedAssetId" class="page-section">
@@ -238,7 +288,48 @@ function submitAsset() {
 </template>
 
 <style scoped>
-.organizer + .asset-filters { margin-top: 14px; }
+.library-layout { display: grid; gap: 18px; margin-top: 24px; }
+.library-layout.browsing { grid-template-columns: clamp(178px, 16vw, 218px) minmax(0, 1fr); gap: 24px; }
+.browsing .organizer { padding-right: 16px; border-right: 1px solid var(--line); }
+.contents { min-width: 0; container-type: inline-size; }
+.path { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 6px 0 16px; font-size: 14px; color: var(--muted); }
+.path > * { padding: 0; font-size: inherit; overflow-wrap: anywhere; white-space: normal; }
+.path > :not(:last-child)::after { content: ' /'; color: #a6a8b9; margin-left: 8px; }
+.path strong { font-size: 16px; color: var(--ink); }
+.mobile-directory { display: none; }
+.favorite { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; color: #777e93; background: transparent; border: none; border-radius: 8px; padding: 4px; }
+.favorite[aria-pressed=true] { color: #ad670d; }
+.favorite[aria-pressed=true] :deep(svg) { fill: #ffde91; }
+.favorite:hover { background: var(--soft); }
+.card-wrap > .favorite { position: absolute; top: 8px; left: 8px; background: white; }
+.labels { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px; }
+.labels button { padding: 3px 7px; font-size: 12px; color: var(--accent); background: var(--tint); border: 0; border-radius: 5px; white-space: normal; overflow-wrap: anywhere; }
+.labels button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--accent); }
+.active-label { margin: 0 0 12px; }
+@media(max-width:980px) {
+  .mobile-directory { display: inline-flex; margin-top: 12px; }
+  .library-layout.browsing { grid-template-columns: minmax(0,1fr); margin-top: 14px; }
+  .browsing:not(.opened) .organizer { display: none; }
+  .browsing .organizer { padding: 0 0 14px; border: 0; border-bottom: 1px solid var(--line); }
+}
+@container(max-width: 810px) {
+  .contents .asset-list :is(td, th):nth-child(3) { display: none; }
+  .contents .asset-name time { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+  .contents .asset-filters .search-field { flex: 1 1 100%; max-width: none; }
+  .contents .asset-filters select { flex: 1; min-width: 0; padding-inline: 6px; }
+}
+@container(max-width: 490px) {
+  .contents .asset-filters { display: grid; grid-template-columns: 1fr 1fr; }
+  .contents .search-field { grid-column: 1 / -1; width: 100%; }
+  .contents .asset-filters select { width: 100%; }
+  .contents .view-switch { justify-self: end; }
+  .contents .asset-entry { gap: 2px; }
+  .contents .asset-name { min-width: 0; }
+  .contents .asset-list td:first-child { width: auto; }
+  .contents .card-wrap > .favorite { top: 4px; left: 4px; width: 26px; height: 28px; }
+  .contents .asset-card strong { overflow-wrap: anywhere; }
+  .contents .asset-list :is(td, th) { padding-inline: 4px; }
+}
 .asset-entry { display: flex; gap: 10px; align-items: center; }
 .asset-list input[type=checkbox] { width: 17px; height: 17px; margin: 0; flex: none; cursor: pointer; }
 .card-wrap > input { position: absolute; top: 12px; left: 12px; z-index: 1; }
@@ -256,7 +347,7 @@ tr.picked td { background: var(--tint); }
 .card-wrap .asset-card { flex: 1; width: 100%; }
 .page-heading .inline-form button { flex: none; }
 .asset-filters, .asset-name, .view-switch, .card-meta { display: flex; gap: 10px; align-items: center; }
-.asset-filters { flex-wrap: wrap; margin: 26px 0 16px; }
+.asset-filters { flex-wrap: wrap; margin: 0 0 16px; }
 .asset-filters select { width: auto; font-size: 13px; height: 40px; }
 .search-field { position: relative; flex: 1; max-width: 390px; min-width: 170px; margin-right: auto; }
 .search-field .ui-icon { position: absolute; top: 50%; left: 11px; transform: translateY(-50%); color: var(--muted); }

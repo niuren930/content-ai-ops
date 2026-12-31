@@ -34,7 +34,7 @@ const props = defineProps<{
   permissions: WorkspacePermission[]
   /** 快速入口只展示本次传输，完整队列与 CSV 保留在上传页。 */
   quick?: boolean
-  /** 仅在个人文件夹内快速上传时设置。 */
+  /** 仅在个人或团队目录内快速上传时设置。 */
   folderId?: string
 }>()
 

@@ -5,7 +5,7 @@ import { Sessions, act, createWorkspace, date, downloadBytes, fill, navigate, ro
 /** 通过资产目录进入独立详情并检查分区，确保后续只操作指定资产。 */
 async function openVersionPanel(page: Page, asset: string) {
   await navigate(page, '内容库')
-  await page.getByRole('searchbox', { name: '搜索内容标题' }).fill(asset)
+  await page.getByRole('searchbox', { name: '搜索内容库' }).fill(asset)
   await row(page.locator('.page-section').first(), asset).getByRole('button', { name: /管理文件|当前资产/ }).click()
   await expect(page).toHaveURL(/\/workspaces\/[^/]+\/assets\/[^/]+$/)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(asset)

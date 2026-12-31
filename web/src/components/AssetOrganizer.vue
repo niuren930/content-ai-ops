@@ -2,7 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import { errorMessageOf } from '../api/feedback'
-import type { Asset, AssetFolder } from '../types/api'
+import TeamDirectory from './TeamDirectory.vue'
+import type { Asset, AssetFolder, TeamFolder, Member } from '../types/api'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{
@@ -14,6 +15,10 @@ const props = defineProps<{
   items: Asset[]
   /** 列表加载或失败时不允许勾选旧结果。 */
   pending: boolean
+  /** 当前成员用于控制团队操作。 */
+  member?: Member
+  /** 为目录提供可用的分组建议。 */
+  members?: Member[]
 }>()
 const emit = defineEmits<{ refresh: [] }>()
 /** 内置筛选和个人文件夹共享一个目录位置。 */
@@ -26,6 +31,16 @@ const selecting = defineModel<boolean>('selecting', { required: true })
 const selected = defineModel<Asset[]>('selected', { required: true })
 /** 变更期间锁定列表，防止同一批次重复提交。 */
 const saving = defineModel<boolean>('saving', { required: true })
+/** 当前用户可见的共享目录。 */
+const team = defineModel<TeamFolder[]>('team', { default: () => [] })
+/** 团队请求与个人目录分开显示状态。 */
+const teamLoading = ref(false)
+const teamError = ref('')
+/** 批量操作默认不影响其他成员。 */
+const action = ref<'personal' | 'team' | 'add' | 'remove'>('personal')
+/** 每次只改一个标签，避免覆盖其他分类。 */
+const tag = ref('')
+const writer = computed(() => props.member?.permissions.includes('ASSET_WRITE'))
 const folders = ref<AssetFolder[]>([])
 const expanded = ref(false)
 const loaded = ref(false)
@@ -38,11 +53,12 @@ const notice = ref('')
 /** 移动成功后允许一键跳到目标，默认保留原目录和检索条件。 */
 const movedTo = ref('')
 const field = ref<HTMLInputElement>()
-const choices = [
+const choices = computed(() => [
   { id: '', name: '全部内容' },
+  ...(props.member ? [{ id: 'recent', name: '最近访问' }, { id: 'favorites', name: '我的收藏' }] : []),
   { id: 'mine', name: '我创建的' },
   { id: 'unfiled', name: '未归类' },
-]
+])
 let live = true
 onBeforeUnmount(() => { live = false })
 const locked = computed(() => saving.value || loading.value)
@@ -55,9 +71,60 @@ const canMove = computed(() => selected.value.length && selected.value.length <=
   !editing.value && loaded.value && destination.value !== scope.value &&
   (destination.value === 'unfiled' || !!target.value))
 
+/** 读取当前账号的团队目录，归类与面包屑共享一份结果。 */
+async function readTeam(next?: string) {
+  if (!props.member || teamLoading.value) return
+  teamLoading.value = true
+  teamError.value = ''
+  try {
+    const rows = await props.api.teamFolders(props.workspaceId)
+    if (!live) return
+    team.value = rows
+    const path = next ?? scope.value
+    if (path.startsWith('team:') && !rows.some(row => 'team:' + row.id === path)) {
+      enter('')
+      notice.value = '该目录已不存在或不可见。'
+    } else if (next !== undefined) enter(next)
+    if (next !== undefined) emit('refresh')
+  } catch (cause) { teamError.value = errorMessageOf(cause, '团队目录读取失败') }
+  finally { teamLoading.value = false }
+}
+if (props.member) void readTeam()
+
+/** 移动目标按层级排列，避免同级项目被打散。 */
+const orderedTeam = computed(() => team.value.filter(item => !item.parentId)
+  .flatMap(parent => [parent, ...team.value.filter(child => child.parentId === parent.id)]))
+
+/** 不同父目录下的同名目标通过完整路径区分。 */
+function pathName(row: TeamFolder) {
+  return row.parentId ? team.value.find(item => item.id === row.parentId)?.name + ' / ' + row.name : row.name
+}
+
+/** 团队整理必须拥有写权限，失败保留选择。 */
+async function organizeTeam() {
+  if (!selected.value.length || locked.value || !writer.value) return
+  const ids = selected.value.map(row => row.id)
+  const dest = destination.value
+  const moving = action.value === 'team'
+  if (moving ? !dest : !tag.value.trim()) return
+  error.value = ''
+  saving.value = true
+  try {
+    if (moving) await props.api.placeAssets(props.workspaceId, ids, dest === 'outside' ? undefined : dest)
+    else await props.api.labelAssets(props.workspaceId, ids, tag.value.trim(), action.value === 'remove')
+    if (!live) return
+    reset()
+    if (moving && dest !== 'outside') movedTo.value = 'team:' + dest
+    notice.value = '已更新 ' + ids.length + ' 份内容的' + (moving ? '团队归类。' : '分类标签。')
+    emit('refresh')
+  } catch (cause) { error.value = errorMessageOf(cause, '整理失败，请核对所选内容的编辑权限。') }
+  finally { saving.value = false }
+}
+
 /** 进入其他目录时清空尚未提交的选择，搜索、分页和视图切换仍保留。 */
 function enter(id: string) {
   if (saving.value) return
+  if (id.startsWith('team:')) expanded.value = false
   scope.value = id
   folder.value = folders.value.find(item => item.id === id)
   reset()
@@ -65,6 +132,8 @@ function enter(id: string) {
 
 /** 退出整理仅丢弃勾选，不修改实际内容。 */
 function reset() {
+  action.value = 'personal'
+  tag.value = ''
   selected.value = []
   movedTo.value = ''
   selecting.value = false
@@ -109,6 +178,8 @@ function toggleDirectory() {
 function startBatch() {
   reset()
   selecting.value = true
+  if (writer.value && scope.value.startsWith('team:')) action.value = 'team'
+  if (props.member) void readTeam()
   expanded.value = false
   void read()
 }
@@ -178,7 +249,7 @@ async function submit() {
 </script>
 
 <template>
-  <section class="organizer" aria-label="个人内容整理" :aria-busy="locked">
+  <section class="organizer" aria-label="内容整理" :aria-busy="locked">
     <div class="toolbar">
       <div v-if="!selecting" class="places">
         <button v-for="choice in choices" :key="choice.id" :aria-pressed="scope === choice.id" :disabled="locked" @click="enter(choice.id)">{{ choice.name }}</button>
@@ -188,6 +259,13 @@ async function submit() {
         <label><input type="checkbox" :checked="all" :indeterminate="partial"
           :disabled="saving || pending || !items.length || selected.length + missing.length > 100" @change="togglePage" />选本页</label>
         <span>已选 {{ selected.length }} / 100</span>
+        <select v-if="writer" v-model="action" aria-label="整理方式" :disabled="locked" @change="editing = destination = error = ''">
+          <option value="personal">个人归类</option>
+          <option value="team">团队归类</option>
+          <option value="add">添加标签</option>
+          <option value="remove">移除标签</option>
+        </select>
+        <template v-if="action === 'personal'">
         <select v-model="destination" aria-label="移动目标" :disabled="locked || !!editing">
           <option value="" disabled>选择目标文件夹</option>
           <option v-if="scope !== 'unfiled'" value="unfiled">未归类</option>
@@ -195,9 +273,19 @@ async function submit() {
         </select>
         <button class="quiet" :disabled="locked" @click="edit('create')"><UiIcon name="plus" />新建文件夹</button>
         <button class="primary" :disabled="!canMove" @click="submit">确认移动</button>
+        </template>
+        <template v-else>
+          <select v-if="action === 'team'" v-model="destination" aria-label="团队移动目标" :disabled="locked || teamLoading">
+            <option value="" disabled>选择团队目录</option>
+            <option v-for="row in orderedTeam.filter(row => scope !== 'team:' + row.id)" :key="row.id" :value="row.id">{{ pathName(row) }}</option>
+            <option value="outside">移出团队目录</option>
+          </select>
+          <input v-else v-model="tag" type="text" maxlength="32" placeholder="输入分类标签" aria-label="分类标签" :disabled="locked" @keyup.enter="organizeTeam" />
+          <button class="primary" :disabled="locked || !selected.length || (action === 'team' ? !destination : !tag.trim())" @click="organizeTeam">{{ action === 'team' ? '确认团队归类' : action === 'add' ? '确认添加' : '确认移除' }}</button>
+        </template>
       </div>
       <button v-if="selecting" class="quiet" :disabled="locked" @click="reset">取消整理</button>
-      <button v-else class="secondary" :disabled="locked" @click="startBatch">批量整理</button>
+      <button v-else class="secondary batch-start" :disabled="locked" @click="startBatch"><UiIcon name="list" />批量整理</button>
     </div>
     <div v-if="expanded" class="drawer">
       <div class="tools">
@@ -212,6 +300,9 @@ async function submit() {
         </button>
       </div>
     </div>
+    <TeamDirectory v-if="member && !selecting" :api="api" :workspace-id="workspaceId" :member="member" :members="members ?? []"
+      :folders="team" :scope="scope" :pending="teamLoading" @enter="enter" @refresh="readTeam" />
+    <p v-if="teamError" role="alert">{{ teamError }} <button class="quiet" @click="readTeam()">重试目录</button></p>
     <div v-if="editing === 'delete'" class="confirm">
       <span>删除「{{ folder?.name }}」？其中的内容将回到未归类，原文件与版本都会保留。</span>
       <button class="secondary danger" :disabled="locked" @click="submit">确认删除</button>
@@ -234,7 +325,7 @@ async function submit() {
 </template>
 
 <style scoped>
-.organizer { container-type: inline-size; margin-top: 20px; font-size: 13px; overflow-wrap: anywhere; }
+.organizer { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
 .toolbar, .places, .folders, .batch, .tools, .confirm, .chosen, label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .toolbar { justify-content: space-between; }
 .toolbar > button { flex: none; }
@@ -250,22 +341,23 @@ button[aria-pressed=true], .chosen button { background: var(--tint); color: var(
 .folders button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
 .confirm, details { margin-top: 12px; }
 .batch { flex: 1 1 auto; min-width: 0; }
-.batch input { margin: 0; width: 16px; height: 16px; }
+.batch input[type=checkbox] { margin: 0; width: 16px; height: 16px; }
 .batch select { width: auto; max-width: min(100%, 260px); font-size: 13px; }
 .confirm input { max-width: 320px; flex: 1 1 160px; }
 .danger { color: #ad3646; }
 [role=status] { margin: 10px 0 0; color: var(--accent); }
-@container (max-width: 610px) {
-  .places { flex-basis: 100%; justify-content: space-between; }
-  .places button { padding: 8px 6px; font-size: 13px; }
-  .toolbar > .secondary { margin-left: auto; }
-  .toolbar:has(.places button[aria-expanded=true]) { position: relative; }
-  .toolbar:has(.places button[aria-expanded=true]) > .secondary { position: absolute; top: calc(100% + 17px); right: 0; padding: 6px 9px; }
-  .tools .muted { min-height: 32px; line-height: 32px; padding-right: 98px; }
-  .batch { flex-basis: 100%; }
-  .batch select { flex: 1 0 100%; max-width: 100%; }
-  .tools { gap: 3px; }
-  .places button { gap: 3px; }
-  .tools .muted { flex-basis: 100%; }
+.batch input[type=text] { width: 156px; }
+.toolbar:has(.places), .places { display: grid; grid-template-columns: minmax(0, 1fr); }
+.places button { font-size: 14px; text-align: left; width: 100%; }
+.batch-start { justify-self: stretch; justify-content: center; margin: 4px 0; font-size: 13px; }
+.drawer button, .confirm button { font-size: 13px; padding: 6px; }
+.confirm input { min-width: 0; }
+.folders button { max-width: 100%; white-space: normal; }
+@media (max-width: 980px) {
+  .toolbar:has(.places) { display:flex; }
+  .places { display: flex; flex: 1 1 100%; }
+  .places button { width: auto; padding: 8px; font-size: 13px; }
+  .batch select { flex: 1 0 40%; max-width: 100%; }
+  .team-directory { max-height: 310px; overflow-y: auto; }
 }
 </style>

@@ -2,6 +2,8 @@ import type { FileLifecycleStatus, FileLifecycleView, FileRetentionPolicy, Works
 import type {
   Asset,
   AssetFolder,
+  TeamFolder,
+  AssetMark,
   AssetFile,
   AuditEvent,
   LoginResponse,
@@ -273,6 +275,16 @@ export class PlatformApi {
 
   /** 目录条件在授权范围内先筛选再分页，工作台省略条件时沿用原始地址。 */
   listAssets(workspaceId: string, page = 0, size = 50, filters: {
+    /** 在授权范围内检索内容、标签和附件。 */
+    keyword?: string
+    /** 人工分类标签。 */
+    label?: string
+    /** 不含点的文件扩展名。 */
+    extension?: string
+    /** 顶层含子目录。 */
+    teamFolderId?: string
+    /** 个人收藏或最近访问。 */
+    view?: 'RECENT' | 'FAVORITES'
     /** 按本人在当前空间的归类筛选。 */
     folderId?: string
     /** 仅未归类的内容。 */
@@ -287,6 +299,10 @@ export class PlatformApi {
     sort?: 'NEWEST' | 'OLDEST' | 'TITLE'
   } = {}) {
     const params = new URLSearchParams({ page: String(page), size: String(size) })
+    for (const key of ['keyword', 'teamFolderId', 'view', 'label', 'extension'] as const) {
+      const value = filters[key]?.trim()
+      if (value) params.set(key, value)
+    }
     if (filters.title?.trim()) params.set('title', filters.title.trim())
     if (filters.publication) params.set('publication', filters.publication)
     if (filters.sort) params.set('sort', filters.sort)
@@ -294,6 +310,52 @@ export class PlatformApi {
     if (filters.unfiled) params.set('unfiled', 'true')
     if (filters.mine) params.set('mine', 'true')
     return this.client.request<PageResult<Asset>>(`/workspaces/${workspaceId}/assets?${params}`)
+  }
+
+  /** 读取可见的两级团队目录。 */
+  teamFolders(workspace: string) {
+    return this.client.request<TeamFolder[]>(`/workspaces/${workspace}/library/folders`)
+  }
+
+  /** 创建或按原版本修改目录。 */
+  saveTeamFolder(workspace: string, folder: Partial<TeamFolder> & { name: string }) {
+    return this.client.request<TeamFolder>(`/workspaces/${workspace}/library/folders`, { method: 'POST', body: JSON.stringify(folder) })
+  }
+
+  /** 删除目录仅解除团队归类。 */
+  deleteTeamFolder(workspace: string, folder: TeamFolder) {
+    return this.client.request<void>(`/workspaces/${workspace}/library/folders/${folder.id}?lockVersion=${folder.lockVersion}`, { method: 'DELETE' })
+  }
+
+  /** 和个人目录分开提交，空目标明确表示移出团队目录。 */
+  placeAssets(workspace: string, assetIds: string[], folderId?: string) {
+    return this.client.request<void>(`/workspaces/${workspace}/library/placement`, {
+      method: 'PUT', body: JSON.stringify({ assetIds, folderId, remove: !folderId }),
+    })
+  }
+
+  /** 批量修改一个共享分类标签。 */
+  labelAssets(workspace: string, assetIds: string[], label: string, remove: boolean) {
+    return this.client.request<void>(`/workspaces/${workspace}/library/labels`, {
+      method: 'PUT', body: JSON.stringify({ assetIds, label, remove }),
+    })
+  }
+
+  /** 同一页只读取一次个人收藏状态和共享标签。 */
+  assetMarks(workspace: string, ids: string[]) {
+    const params = new URLSearchParams()
+    ids.forEach(id => params.append('assetIds', id))
+    return this.client.request<AssetMark[]>(`/workspaces/${workspace}/library/marks?${params}`)
+  }
+
+  /** 直接设置目标状态，重试不反转。 */
+  favoriteAsset(workspace: string, assetId: string, favorite: boolean) {
+    return this.client.request<void>(`/workspaces/${workspace}/library/favorites/${assetId}?favorite=${favorite}`, { method: 'PUT' })
+  }
+
+  /** 只在成功打开详情时写入。 */
+  visitAsset(workspace: string, assetId: string) {
+    return this.client.request<void>(`/workspaces/${workspace}/library/visits/${assetId}`, { method: 'POST' })
   }
 
   /** 仅在展开个人目录时读取当前账号的文件夹。 */
@@ -315,6 +377,8 @@ export class PlatformApi {
 
   /** 同一批次进入指定目录，目标为空字符串时明确移回未归类。 */
   moveAssets(workspaceId: string, assetIds: string[], folderId: string) {
+    // 统一处理快速上传和空白草稿携带的目录位置，团队前缀不会发到个人目录接口。
+    if (folderId.startsWith('team:')) return this.placeAssets(workspaceId, assetIds, folderId.slice(5))
     return this.client.request<void>(`/workspaces/${workspaceId}/asset-folders/items`, {
       method: 'PUT', body: JSON.stringify({ assetIds, folderId: folderId || undefined, unfiled: !folderId }),
     })
