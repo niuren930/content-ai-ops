@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import UiIcon from './UiIcon.vue'
 import UiPager from './UiPager.vue'
+import AssetActions from './AssetActions.vue'
 import AssetDetailPanel from './AssetDetailPanel.vue'
 import AssetPublication from './AssetPublication.vue'
 import { publicationLabels, useAssetCatalog } from '../composables/useAssetCatalog'
@@ -19,6 +20,8 @@ const props = withDefaults(defineProps<{
   detailError?: string
   /** 文件读取权限独立于资产读取权限。 */
   canReadFiles?: boolean
+  /** 简洁模式默认收起文件的技术信息。 */
+  simple?: boolean
   assets: Asset[]
   selectedAssetId: string
   assetFiles: AssetFile[]
@@ -31,6 +34,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (event: 'retryDetail'): void
+  (event: 'renamed', asset: Asset): void
   (event: 'createAsset', title: string): void
   (event: 'selectAsset', assetId: string): void
   (event: 'refreshAssetFiles'): void
@@ -42,6 +46,18 @@ const emit = defineEmits<{
 const { query, filter, sort, items, page, size, hasMore, loading, error, retry, clearFilters } = useAssetCatalog(props)
 const grid = ref(false)
 const title = ref('')
+/** 提供快速上传时，空白草稿按需展开。 */
+const creating = ref(false)
+const titleInput = ref<HTMLInputElement>()
+
+/** 保留收起前的草稿，展开后直接输入。 */
+async function toggleCreate() {
+  creating.value = !creating.value
+  if (creating.value) {
+    await nextTick()
+    titleInput.value?.focus()
+  }
+}
 /** 远程模式必须使用已鉴权的独立详情，不允许用首批列表猜测结果。 */
 const selectedAsset = computed(() => props.api ? props.detailAsset : props.assets.find(item => item.id === props.selectedAssetId))
 
@@ -71,9 +87,15 @@ function submitAsset() {
         <h1>内容资产</h1>
         <p class="muted">查找团队资料，管理文件、版本与发布状态。</p>
       </div>
-      <div v-if="props.canCreate" class="inline-form">
-        <input v-model="title" maxlength="512" placeholder="资产标题" aria-label="资产标题" :disabled="props.busy" @keyup.enter="submitAsset" />
-        <button class="primary" type="button" :disabled="props.busy || !title.trim()" @click="submitAsset"><UiIcon name="plus" />新增资产</button>
+      <div v-if="props.canCreate" class="asset-create">
+        <button v-if="$slots.upload" class="secondary" type="button" :aria-expanded="creating" @click="toggleCreate">
+          <UiIcon name="plus" />{{ creating ? '收起新建' : '新增资产' }}
+        </button>
+        <slot name="upload" />
+        <div v-show="!$slots.upload || creating" class="inline-form">
+          <input ref="titleInput" v-model="title" maxlength="512" placeholder="资产标题" aria-label="资产标题" :disabled="props.busy" @keyup.enter="submitAsset" />
+          <button class="primary" type="button" :disabled="props.busy || !title.trim()" @click="submitAsset">{{ $slots.upload ? '创建草稿' : '新增资产' }}</button>
+        </div>
       </div>
     </div>
 
@@ -109,26 +131,29 @@ function submitAsset() {
         </template>
         <template v-else>
           <strong>暂无资产</strong>
-          <span>{{ canCreate ? '在上方填写标题，创建第一份资产。' : '团队登记的内容会显示在这里。' }}</span>
+          <span>{{ $slots.upload ? '用快速上传添加文件，或新增一份空白草稿。' : canCreate ? '在上方填写标题，创建第一份资产。' : '团队登记的内容会显示在这里。' }}</span>
         </template>
       </div>
       <div v-else-if="grid" class="asset-grid">
-        <button v-for="asset in items" :key="asset.id" type="button" class="asset-card"
-          :disabled="asset.status === 'WITHDRAWN'" @click="emit('selectAsset', asset.id)">
-          <span class="cover" :class="coverTone(asset)" aria-hidden="true">
-            <svg viewBox="0 0 116 88" fill="none">
-              <path d="M13 20q0-6 6-6h27l10 9h41q6 0 6 6v44H13Z" fill="currentColor" />
-              <rect x="26" y="13" width="62" height="55" rx="4" transform="rotate(-8 57 40)" fill="white" opacity=".74" />
-              <rect x="26" y="17" width="64" height="54" rx="4" transform="rotate(4 58 44)" fill="white" />
-              <path d="m36 26 30 2m-30 4 16 1" stroke="currentColor" stroke-opacity=".45" stroke-width="2.5" stroke-linecap="round"/>
-              <path d="M15 37h86q7 0 6 7l-4 28q-1 5-6 5H19q-5 0-6-5L9 44q-1-7 6-7Z" fill="currentColor"/>
-              <path d="M15 37h86q7 0 6 7l-4 28q-1 5-6 5H19q-5 0-6-5L9 44q-1-7 6-7Z" fill="white" opacity=".26"/>
-              <path d="M24 49h17" stroke="white" stroke-width="4" stroke-linecap="round"/>
-            </svg>
-          </span>
-          <strong>{{ asset.title }}</strong>
-          <span class="card-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
-        </button>
+        <article v-for="asset in items" :key="asset.id" class="card-wrap">
+          <button type="button" class="asset-card"
+            :disabled="asset.status === 'WITHDRAWN'" @click="emit('selectAsset', asset.id)">
+            <span class="cover" :class="coverTone(asset)" aria-hidden="true">
+              <svg viewBox="0 0 116 88" fill="none">
+                <path d="M13 20q0-6 6-6h27l10 9h41q6 0 6 6v44H13Z" fill="currentColor" />
+                <rect x="26" y="13" width="62" height="55" rx="4" transform="rotate(-8 57 40)" fill="white" opacity=".74" />
+                <rect x="26" y="17" width="64" height="54" rx="4" transform="rotate(4 58 44)" fill="white" />
+                <path d="m36 26 30 2m-30 4 16 1" stroke="currentColor" stroke-opacity=".45" stroke-width="2.5" stroke-linecap="round"/>
+                <path d="M15 37h86q7 0 6 7l-4 28q-1 5-6 5H19q-5 0-6-5L9 44q-1-7 6-7Z" fill="currentColor"/>
+                <path d="M15 37h86q7 0 6 7l-4 28q-1 5-6 5H19q-5 0-6-5L9 44q-1-7 6-7Z" fill="white" opacity=".26"/>
+                <path d="M24 49h17" stroke="white" stroke-width="4" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <strong>{{ asset.title }}</strong>
+            <span class="card-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">{{ new Date(asset.createdAt).toLocaleDateString() }}</time></span>
+          </button>
+          <AssetActions compact :asset="asset" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" />
+        </article>
       </div>
       <div v-else class="panel table-panel" tabindex="0" role="region" aria-label="资产列表，可横向滚动">
         <table>
@@ -143,7 +168,10 @@ function submitAsset() {
               </td>
               <td><AssetPublication :asset="asset" /></td>
               <td class="muted">{{ new Date(asset.createdAt).toLocaleString() }}</td>
-              <td><button class="quiet" type="button" :disabled="asset.status === 'WITHDRAWN'" @click="emit('selectAsset', asset.id)">{{ !canReadFiles ? '查看版本' : '管理文件' }}<UiIcon name="arrow" /></button></td>
+              <td><div class="row-tools">
+                <AssetActions compact :asset="asset" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" />
+                <button class="quiet" type="button" :disabled="asset.status === 'WITHDRAWN'" @click="emit('selectAsset', asset.id)">{{ !canReadFiles ? '查看版本' : '管理文件' }}<UiIcon name="arrow" /></button>
+              </div></td>
             </tr>
           </tbody>
         </table>
@@ -158,7 +186,7 @@ function submitAsset() {
       {{ detailError }}<button class="secondary" type="button" @click="emit('retryDetail')">重试</button>
     </div>
     <AssetDetailPanel v-else-if="selectedAsset && selectedAsset.id === selectedAssetId" :key="selectedAssetId"
-      :asset="selectedAsset" :asset-files="assetFiles" :asset-files-has-more="assetFilesHasMore"
+      :asset="selectedAsset" :simple="simple" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" :asset-files="assetFiles" :asset-files-has-more="assetFilesHasMore"
       :can-read-files="canReadFiles" :can-upload="canUpload" :file-busy="fileBusy"
       @refresh-asset-files="emit('refreshAssetFiles')" @upload-asset-file="upload"
       @load-more-asset-files="emit('loadMoreAssetFiles')" @download-asset-file="emit('downloadAssetFile', $event)">
@@ -169,7 +197,16 @@ function submitAsset() {
 </template>
 
 <style scoped>
-.page-heading .inline-form { width: min(100%, 365px); flex-wrap: nowrap; }
+.asset-create, .row-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.asset-create { justify-content: flex-end; max-width: 100%; }
+.asset-create .inline-form { flex-basis: 100%; }
+.asset-create:has(> .quick-upload) { max-width: min(100%, 380px); }
+.row-tools { justify-content: flex-end; gap: 6px; }
+.page-heading .inline-form { flex: 1 1 100%; flex-wrap: nowrap; }
+.card-wrap { display: flex; flex-direction: column; position: relative; min-width: 0; }
+.card-wrap > :deep(.asset-actions) { position: absolute; top: 8px; right: 8px; background: white; border-radius: 8px; gap: 0; }
+.card-wrap > :deep(.asset-actions:empty) { display: none; }
+.card-wrap .asset-card { flex: 1; width: 100%; }
 .page-heading .inline-form button { flex: none; }
 .asset-filters, .asset-name, .view-switch, .card-meta { display: flex; gap: 10px; align-items: center; }
 .asset-filters { flex-wrap: wrap; margin: 26px 0 16px; }
@@ -186,7 +223,7 @@ function submitAsset() {
 .asset-list td { padding-block: 11px; }
 .asset-list td.muted { font-size: 13px; }
 .asset-list :is(td, th):last-child { text-align: right; }
-.asset-list td:first-child { width: 45%; }
+.asset-list td:first-child { width: 38%; }
 .glyph, .cover { display: grid; place-items: center; color: var(--tone); background: var(--wash); }
 .glyph { width: 34px; height: 34px; border-radius: 8px; flex: none; }
 .iris { --tone: #6359cb; --wash: #eeedfc; }
@@ -200,6 +237,7 @@ function submitAsset() {
 .cover svg { width: 98px; }
 .card-meta { margin-top: auto; padding: 0 15px 15px; width: 100%; justify-content: space-between; font-size: 12px; color: var(--muted); }
 @media (max-width: 680px) {
+  .asset-create { justify-content: flex-start; }
   .asset-filters { gap: 7px; margin: 18px 0 12px; }
   .asset-filters select { padding-inline: 5px; flex: 1; }
   .asset-filters select:first-of-type { flex: 1.2; }
@@ -208,7 +246,10 @@ function submitAsset() {
   .asset-name time { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
   .asset-list :is(td, th) { padding-inline: 7px; }
   .asset-name { min-width: 72px; font-size: 13px; }
-  .glyph, .asset-list .quiet .ui-icon { display: none; }
+  .glyph, .asset-list .row-tools > .quiet .ui-icon { display: none; }
+  .row-tools { flex-direction: column; align-items: flex-end; gap: 0; }
+  .card-wrap > :deep(.asset-actions) { top: 3px; right: 3px; }
+  .card-wrap .cover { padding-top: 23px; }
   .asset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .cover { height: 96px; }
   .cover svg { width: 76px; }

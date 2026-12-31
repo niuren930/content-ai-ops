@@ -649,22 +649,28 @@ class PlatformFlowIT {
     void outboxFailurePersistsAttemptAndBackoff() throws Exception {
         String token = registerAndLogin("outbox-retry");
         String workspaceId = createWorkspace(token, "Outbox retry workspace");
+        // 与领取服务使用同一时钟，避免容器数据库时间略快导致事件尚未到期。
+        var available = OffsetDateTime.now(clock).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         UUID eventId = UUID.randomUUID();
         jdbcTemplate.update(
                 """
                 INSERT INTO outbox_event (
                     id, workspace_id, aggregate_type, aggregate_id, event_type, payload,
                     status, attempts, available_at, created_at
-                ) VALUES (?, ?, 'Unsupported', ?, 'UNKNOWN_EVENT', '{}'::jsonb, 'PENDING', 0, now(), now())
+                ) VALUES (?, ?, 'Unsupported', ?, 'UNKNOWN_EVENT', '{}'::jsonb, 'PENDING', 0, ?, ?)
                 """,
                 eventId,
                 UUID.fromString(workspaceId),
-                UUID.randomUUID());
+                UUID.randomUUID(),
+                available,
+                available);
 
         processing.runBatch(100);
 
-        Map<String, Object> row =
-                jdbcTemplate.queryForMap("SELECT status, attempts, last_error FROM outbox_event WHERE id = ?", eventId);
+        Map<String, Object> row = jdbcTemplate.queryForMap(
+                "SELECT status, attempts, last_error, available_at >= created_at + interval '5 seconds' AS backed_off FROM outbox_event WHERE id = ?",
+                eventId);
+        assertThat(row.get("backed_off")).isEqualTo(true);
         assertThat(row.get("status")).isEqualTo("PENDING");
         assertThat(((Number) row.get("attempts")).intValue()).isEqualTo(1);
         assertThat(row.get("last_error")).asString().contains("不支持的 Outbox 事件类型");
@@ -760,6 +766,60 @@ class PlatformFlowIT {
 
     private String dataValue(MvcResult result, String field) throws Exception {
         return dataNode(result).path(field).asText();
+    }
+
+    /** 草稿改名按创建归属与版本双重限制，查看角色不扩大写入范围。 */
+    @Test
+    void draftRenameChecksOwnershipWorkspaceAndVersion() throws Exception {
+        String owner = registerAndLogin("rename-owner");
+        String workspace = createWorkspace(owner, "文档整理");
+        String other = createWorkspace(owner, "其他空间");
+        String writer = registerAndLogin("rename-writer");
+        addMember(owner, workspace, writer, List.of("PRODUCER", "VIEWER"));
+        String reader = registerAndLogin("rename-reader");
+        addMember(owner, workspace, reader, List.of("VIEWER"));
+        String draft = createAsset(writer, workspace, "原始标题");
+        String path = "/api/v1/workspaces/{space}/assets/{asset}/title";
+        String body = """
+            {"title":"  课程大纲  ","lockVersion":0}
+            """;
+        mockMvc.perform(put(path, workspace, draft)
+                        .header("satoken", writer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.title").value("课程大纲"))
+                .andExpect(jsonPath("$.data.lockVersion").value(1));
+        mockMvc.perform(put(path, workspace, draft)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isConflict());
+        mockMvc.perform(put(path, other, draft)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isNotFound());
+        String another = createAsset(owner, workspace, "团队文件");
+        mockMvc.perform(put(path, workspace, another)
+                        .header("satoken", writer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(put(path, workspace, another)
+                        .header("satoken", reader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put(path, workspace, another)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"   \",\"lockVersion\":0}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/v1/workspaces/{space}/assets/{asset}", workspace, draft)
+                        .header("satoken", reader))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.title").value("课程大纲"));
     }
 
     /** 旧请求保留全功能，跨空间切换不串权，服务端及时撤销既有会话的模块访问。 */

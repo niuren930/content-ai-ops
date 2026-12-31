@@ -445,6 +445,7 @@ describe('工作空间路由与资产详情', () => {
     await flushPromises()
     expect(platform.selectedWorkspaceId.value).toBe('b')
     expect(router.currentRoute.value.path).toBe('/workspaces/b/dashboard')
+    expect(platform.errorMessage.value).toContain('此资产链接暂不可访问')
     expect(fetchImpl.mock.calls.some(([path]) => /unknown|secret/.test(String(path)))).toBe(false)
     scope.stop()
   })

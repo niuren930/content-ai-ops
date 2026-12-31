@@ -481,6 +481,14 @@ export function usePlatform(client = new ApiClient()) {
     }
   }
 
+  /** 用保存回执更新标题，保留文件与版本编辑状态，并触发当前目录按原条件重新检索。 */
+  function assetRenamed(updated: Asset) {
+    if (selectedWorkspaceId.value !== updated.workspaceId || !can('ASSET_READ')) return
+    assetListRequestSequence++
+    if (detailAsset.value?.id === updated.id) detailAsset.value = updated
+    assets.value = assets.value.map(asset => asset.id === updated.id ? updated : asset)
+  }
+
   /** 详情读取先校验资产，再加载其文件。离开页面或切换空间时使旧请求失效。 */
   async function openDetail(assetId: string) {
     const requestId = ++detailRequestSequence
@@ -758,6 +766,7 @@ export function usePlatform(client = new ApiClient()) {
     refreshAssetFiles,
     refreshAsset,
     refreshAssets,
+    assetRenamed,
     uploadAssetFile,
     loadMoreAssetFiles,
     downloadAssetFile,

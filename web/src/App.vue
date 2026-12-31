@@ -47,6 +47,7 @@ const {
   refreshAssetFiles,
   refreshAsset,
   refreshAssets,
+  assetRenamed,
   uploadAssetFile,
   loadMoreAssetFiles,
   downloadAssetFile,
@@ -112,6 +113,7 @@ onMounted(() => {
     @refresh-workspace="refreshWorkspace"
     @features-changed="featuresChanged"
     @refresh-assets="refreshAssets"
+    @asset-renamed="assetRenamed"
     @set-page="navigate"
     @logout="logout"
     @create-workspace="createWorkspace"

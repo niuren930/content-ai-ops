@@ -89,6 +89,8 @@ export interface Workspace extends Partial<WorkspaceConfiguration> {
 
 /** 内容资产基础信息。 */
 export interface Asset {
+  /** 修改资产标题使用的乐观锁，旧服务未提供时禁止改名。 */
+  lockVersion?: number
   id: string
   workspaceId: string
   title: string

@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import type { PlatformApi } from '../api/platform'
+import AssetActions from './AssetActions.vue'
+import LocalFilePreview from './LocalFilePreview.vue'
+import { remotePreview } from './remotePreview'
 import UiIcon from './UiIcon.vue'
 import AssetPublication from './AssetPublication.vue'
 import type { Asset, AssetFile } from '../types/api'
@@ -7,6 +11,14 @@ import type { Asset, AssetFile } from '../types/api'
 const props = defineProps<{
   /** 通过访问校验的当前资产，组件随资产切换重新挂载。 */
   asset: Asset
+  /** 当前成员的文件读取及标题更新接口。 */
+  api?: PlatformApi
+  /** 当前空间与资产、文件的空间必须一致。 */
+  workspaceId?: string
+  /** 具有草稿编辑权限。 */
+  writable?: boolean
+  /** 简洁空间优先展示日常取用需要的文件信息。 */
+  simple?: boolean
   /** 仅展示当前资产的关联文件。 */
   assetFiles: AssetFile[]
   /** 由文件接口指示是否可继续加载。 */
@@ -21,6 +33,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'refreshAssetFiles'): void
+  (event: 'renamed', asset: Asset): void
   (event: 'uploadAssetFile', assetId: string, file: File): void
   (event: 'loadMoreAssetFiles'): void
   (event: 'downloadAssetFile', file: AssetFile): void
@@ -28,6 +41,8 @@ const emit = defineEmits<{
 
 /** 切换区域时保留已选文件和未提交的版本表单。 */
 const versions = ref(!props.canReadFiles)
+/** 技术信息按需展开，归档或风险提示始终可见。 */
+const expanded = ref(!props.simple)
 /** 安全扫描和内容处理各自独立，未开始处理不表示文件可以下载。 */
 const securityLabels = { NOT_SCANNED: '待扫描', SCANNING: '扫描中', CLEAN: '扫描通过', INFECTED: '发现风险', SCAN_FAILED: '扫描失败' }
 /** 内容提取进度不用于判断文件是否安全。 */
@@ -66,6 +81,18 @@ function securityTagClass(status: AssetFile['securityStatus']) {
   return 'pending'
 }
 
+/** 已归档、风险文件与其他资产附件不能触发预览。 */
+function readable(file: AssetFile) {
+  return props.canReadFiles && props.asset.workspaceId === props.workspaceId && file.workspaceId === props.workspaceId
+    && file.assetId === props.asset.id && file.securityStatus === 'CLEAN' && (file.lifecycleStatus ?? 'ACTIVE') === 'ACTIVE'
+}
+
+/** 只在主动点击时请求文件，下载接口重新核验当前权限与安全扫描状态。 */
+async function preview(file: AssetFile) {
+  if (!props.api || !readable(file)) throw new Error('当前文件不可预览，请刷新资产状态。')
+  return remotePreview(await props.api.downloadAssetFile(file.workspaceId, file.fileId), file.fileId)
+}
+
 /** 根据安全状态决定下载按钮文案。 */
 function downloadLabel(status: AssetFile['securityStatus']) {
   if (status === 'CLEAN') return '下载'
@@ -81,6 +108,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
       <h1>{{ asset.title }}</h1>
       <div class="detail-meta"><AssetPublication :asset="asset" /><time :datetime="asset.createdAt">创建于 {{ new Date(asset.createdAt).toLocaleString() }}</time></div>
     </div>
+    <AssetActions :asset="asset" :api="api" :workspace-id="workspaceId" :writable="writable" @renamed="emit('renamed', $event)" />
   </header>
   <div v-if="canReadFiles" role="group" aria-label="资产详情分区" class="detail-switch">
     <button type="button" :aria-pressed="!versions" @click="versions = false">候选文件</button>
@@ -90,9 +118,11 @@ function downloadLabel(status: AssetFile['securityStatus']) {
     <div class="file-panel__heading">
       <div>
         <h2>候选文件</h2>
-        <p class="muted">「{{ asset.title }}」的候选文件需登记为版本并通过审核后才能发布。</p>
+        <p v-if="simple" class="muted">扫描通过后可以预览和下载。分享链接仅供已有权限的成员使用。</p>
+        <p v-else class="muted">「{{ asset.title }}」的候选文件需登记为版本并通过审核后才能发布。</p>
       </div>
       <div class="file-upload">
+        <button v-if="simple" type="button" class="quiet" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起详情' : '更多信息' }}</button>
         <input
           v-if="props.canUpload && asset.status === 'DRAFT'"
           ref="fileInput"
@@ -125,23 +155,24 @@ function downloadLabel(status: AssetFile['securityStatus']) {
       <table>
         <thead>
           <tr>
-            <th>文件名</th><th>大小</th><th>类型</th><th>生命周期</th><th>安全状态</th><th>处理状态</th><th>关联时间</th><th>操作</th>
+            <th>文件名</th><th>大小</th><th v-if="expanded">类型</th><th v-if="expanded">生命周期</th><th>安全状态</th><th v-if="expanded">处理状态</th><th v-if="expanded">关联时间</th><th>操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="file in props.assetFiles" :key="file.fileId">
-            <td data-label="文件名">{{ file.originalName }}</td>
+            <td data-label="文件名">{{ file.originalName }} <small v-if="!expanded && file.lifecycleStatus && file.lifecycleStatus !== 'ACTIVE'">{{ file.lifecycleStatus === 'ARCHIVED' ? '已归档' : '已清理' }}</small></td>
             <td data-label="大小">{{ formatBytes(file.sizeBytes) }}</td>
-            <td data-label="类型" class="mono">{{ file.mimeType }}</td>
-            <td data-label="生命周期">{{ ({ ACTIVE: '可用', ARCHIVED: '已归档', DELETED: '已物理清理' })[file.lifecycleStatus ?? 'ACTIVE'] }}</td>
+            <td v-if="expanded" data-label="类型" class="mono">{{ file.mimeType }}</td>
+            <td v-if="expanded" data-label="生命周期">{{ ({ ACTIVE: '可用', ARCHIVED: '已归档', DELETED: '已物理清理' })[file.lifecycleStatus ?? 'ACTIVE'] }}</td>
             <td data-label="安全状态">
               <span class="status-tag" :class="securityTagClass(file.securityStatus)">
                 {{ securityLabels[file.securityStatus] }}
               </span>
             </td>
-            <td data-label="处理状态"><span class="status-tag" :class="{ danger: file.contentProcessingStatus === 'FAILED', neutral: file.contentProcessingStatus === 'NOT_STARTED', pending: file.contentProcessingStatus === 'PROCESSING' }">{{ processingLabels[file.contentProcessingStatus] }}</span></td>
-            <td data-label="关联时间">{{ new Date(file.createdAt).toLocaleString() }}</td>
+            <td v-if="expanded" data-label="处理状态"><span class="status-tag" :class="{ danger: file.contentProcessingStatus === 'FAILED', neutral: file.contentProcessingStatus === 'NOT_STARTED', pending: file.contentProcessingStatus === 'PROCESSING' }">{{ processingLabels[file.contentProcessingStatus] }}</span></td>
+            <td v-if="expanded" data-label="关联时间">{{ new Date(file.createdAt).toLocaleString() }}</td>
             <td data-label="操作">
+              <LocalFilePreview v-if="api && readable(file)" asset-file :label="file.originalName" :load-file="() => preview(file)" />
               <button
                 class="secondary"
                 type="button"
@@ -153,7 +184,7 @@ function downloadLabel(status: AssetFile['securityStatus']) {
             </td>
           </tr>
           <tr v-if="props.assetFiles.length === 0">
-            <td colspan="8" class="empty">{{ fileBusy ? '正在读取文件…' : '该资产尚未上传文件' }}</td>
+            <td :colspan="expanded ? 8 : 4" class="empty">{{ fileBusy ? '正在读取文件…' : '该资产尚未上传文件' }}</td>
           </tr>
         </tbody>
       </table>
@@ -174,7 +205,9 @@ function downloadLabel(status: AssetFile['securityStatus']) {
 
 <style scoped>
 .detail-heading, .detail-meta, .detail-switch { display: flex; align-items: center; gap: 14px; }
-.detail-heading { margin: 10px 0 24px; }
+.detail-heading { margin: 10px 0 24px; flex-wrap: wrap; }
+.detail-heading > div:nth-child(2) { flex: 1 1 240px; min-width: 0; }
+.file-table :deep(.preview-link) { margin-right: 6px; }
 .detail-icon { display: grid; place-items: center; width: 56px; height: 56px; flex: none; border-radius: 14px; background: var(--tint); color: var(--accent); }
 .detail-icon .ui-icon { width: 29px; height: 29px; }
 .detail-meta { flex-wrap: wrap; gap: 8px 14px; color: var(--muted); font-size: 13px; }

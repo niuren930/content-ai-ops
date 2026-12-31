@@ -32,6 +32,8 @@ export interface LocalUpload {
   interrupted: boolean
   /** 替换失败任务时记录来源，准备请求重试仍保留原关联。 */
   retryOf?: string
+  /** 预检完成后正在登记草稿，不能再取消已上传的文件。 */
+  registering?: boolean
 }
 
 /** 每次独立提交只生成一个任务准备键。 */

@@ -71,6 +71,10 @@ export function useWorkspaceNavigation(platform: ReturnType<typeof usePlatform>,
       return
     }
     if (workspaceLoadFailed.value) return
+    // 分享链接不授予访问权，拒绝时不向陌生空间发送详情请求。
+    if (target.name === 'asset-detail' && (requested !== workspaceId || !platform.permissions.value.includes('ASSET_READ'))) {
+      platform.errorMessage.value = '此资产链接暂不可访问，请确认已登录正确账号，并联系空间管理员核对权限。'
+    }
     if (!workspaceId) {
       if (target.path !== '/') void router.replace('/')
       return

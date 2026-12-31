@@ -17,6 +17,7 @@ import PlanningPanel from './PlanningPanel.vue'
 import WorkOrdersPanel from './WorkOrdersPanel.vue'
 import DistributionPanel from './DistributionPanel.vue'
 import FeedbackPanel from './FeedbackPanel.vue'
+import QuickUpload from './QuickUpload.vue'
 import UploadsPanel from './UploadsPanel.vue'
 import FileLifecyclePanel from './FileLifecyclePanel.vue'
 
@@ -62,6 +63,7 @@ const emit = defineEmits<{
   (event: 'readAdministration', append?: boolean): void
   /** 上传登记后仅同步资产选项，保留导入对账及失败重试状态。 */
   (event: 'refreshAssets'): void
+  (event: 'assetRenamed', asset: Asset): void
   (event: 'setPage', page: PageKey): void
   (event: 'logout'): void
   (event: 'createWorkspace', name: string, options: WorkspaceOptions): void
@@ -238,7 +240,12 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
           @open-asset="openAsset"
           @show-order="emit('openOrder', $event)"
           @configure-self="showOwnRoles"
-        />
+        >
+          <template v-if="props.api && can('FILE_WRITE') && can('ASSET_READ') && can('ASSET_WRITE')" #upload>
+            <QuickUpload :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions"
+              @changed="emit('refreshAssets')" @open-asset="openAsset" @show-queue="emit('setPage', 'uploads')" />
+          </template>
+        </OverviewPanel>
         <InvitationPanel v-if="props.api" :key="props.user?.id" :api="props.api" @joined="emit('refreshWorkspace')" />
       </template>
       <template v-else-if="props.page === 'assets' && can('ASSET_READ')">
@@ -251,6 +258,7 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :detail-asset="props.detailAsset"
         :detail-error="props.detailError"
         :can-read-files="can('FILE_READ')"
+        :simple="props.selectedWorkspace?.mode === 'SIMPLE'"
         @retry-detail="emit('retryDetail')"
         :asset-files="props.assetFiles"
         :asset-files-has-more="props.assetFilesHasMore"
@@ -259,12 +267,17 @@ function openWorkOrder(prefill: WorkOrderPrefill) {
         :can-create="can('ASSET_WRITE')"
         :can-upload="can('FILE_WRITE')"
         @create-asset="emit('createAsset', $event)"
+        @renamed="emit('assetRenamed', $event)"
         @select-asset="emit('selectAsset', $event)"
         @refresh-asset-files="emit('refreshAssetFiles')"
         @upload-asset-file="forwardUploadAssetFile"
         @load-more-asset-files="emit('loadMoreAssetFiles')"
         @download-asset-file="emit('downloadAssetFile', $event)"
       >
+        <template v-if="props.api && can('FILE_WRITE') && can('ASSET_READ') && can('ASSET_WRITE')" #upload>
+          <QuickUpload :api="props.api" :workspace-id="props.selectedWorkspaceId" :permissions="props.permissions"
+              @changed="emit('refreshAssets')" @open-asset="openAsset" @show-queue="emit('setPage', 'uploads')" />
+        </template>
         <template #default="{ asset }">
           <AssetVersionsPanel
             v-if="props.api"

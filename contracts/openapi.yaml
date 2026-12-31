@@ -593,6 +593,34 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/assets/{assetId}/title:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/AssetPathId'
+    put:
+      summary: "修改草稿资产标题"
+      description: "需要 ASSET_READ 和 ASSET_WRITE，仅运营或资产创建人可改名。排除制作暂存资产、已撤回资产和已有正式版本的资产。并发版本过期时返回 409。"
+      security: [{ SaToken: [] }]
+      tags: ["内容资产"]
+      operationId: renameAsset
+      requestBody:
+        required: true
+        description: "新标题和原资产的并发版本。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RenameAssetRequest' }
+      responses:
+        '200':
+          description: "改名后的资产及新并发版本。"
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponseAsset' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/assets/{assetId}:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
@@ -4081,14 +4109,24 @@ components:
       title: "内容资产信息"
       description: "标题级资产对象。status 保留旧流程状态，正式内容按 currentVersionId 读取；新稿和退回不会覆盖正式版本。"
       type: object
-      required: [id, workspaceId, title, status, createdAt]
+      required: [id, workspaceId, title, status, createdAt, lockVersion]
       properties:
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "资产并发版本，用于防止覆盖已更改的标题。" }
         id: { type: string, format: uuid , description: "对象唯一标识（UUID）。"}
         workspaceId: { type: string, format: uuid , description: "所属工作空间标识（UUID），必须与请求路径中的空间一致。"}
         title: { type: string , description: "内容标题。"}
         status: { type: string, enum: [DRAFT, PUBLISHED, WITHDRAWN] , description: "旧资产生命周期：DRAFT 草稿、PUBLISHED 已发布、WITHDRAWN 已撤回；正式内容另看 currentVersionId 和版本状态。"}
         currentVersionId: { type: [string, 'null'], format: uuid , description: "当前正式版本标识；新稿和退回不修改，匹配版本撤回或许可撤销时清除，不自动切回旧版。"}
         createdAt: { type: string, format: date-time , description: "创建时间，采用带时区的 ISO 8601 格式。"}
+    RenameAssetRequest:
+      title: "资产重命名请求"
+      description: "仅修改草稿资产标题，文件及历史版本保持原样。"
+      type: object
+      additionalProperties: false
+      required: [title, lockVersion]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 512, description: "新的资产标题，不能全为空白。" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "最近读取的资产并发版本。" }
     CreateAssetRequest:
       title: "创建资产请求"
       description: "创建资产请求，字段约束与业务含义见各属性说明。"

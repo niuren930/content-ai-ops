@@ -145,6 +145,29 @@ public class AssetApplicationService {
         return asset;
     }
 
+    /** 只修改普通草稿的标题。受限写入人必须拥有资产，额外的只读角色不扩大可写范围。 */
+    @Transactional
+    public Asset rename(
+            UUID workspaceId, UUID assetId, String title, long expectedVersion, UUID actorId, RequestMetadata request) {
+        access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        workspaces.lockQualification(workspaceId);
+        access.require(workspaceId, actorId, WorkspacePermission.ASSET_READ, request);
+        var context = access.require(workspaceId, actorId, WorkspacePermission.ASSET_WRITE, request);
+        if ((ContentScope.restrictedWriter(context) != null && !assets.isOwnedBy(workspaceId, assetId, actorId))
+                || assets.isWorkOrderStaging(workspaceId, assetId)) {
+            throw new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND);
+        }
+        Asset asset = assets.findById(workspaceId, assetId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound(ErrorMessages.ASSET_NOT_FOUND));
+        if (asset.lockVersion() != expectedVersion)
+            throw new ApplicationExceptions.Conflict(ErrorMessages.ASSET_UPDATE_CONFLICT);
+        asset.rename(title, OffsetDateTime.now(clock));
+        Asset updated = assets.update(asset);
+        audit.recordSuccess(
+                AuditContext.actor(workspaceId, actorId, request), AuditAction.ASSET_UPDATE, "Asset", assetId);
+        return updated;
+    }
+
     /** 旧入口不具备版本、许可和独立审核证明，在新发布流程接入前拒绝发布。 */
     @Transactional
     public Asset publish(UUID workspaceId, UUID assetId, UUID actorId, RequestMetadata request) {

@@ -106,7 +106,9 @@ function submitWorkspace() {
     <template v-else>
       <div class="page-heading">
         <h1>工作台</h1>
-        <button v-if="can('FILE_WRITE')" type="button" class="primary" @click="emit('setPage', 'uploads')"><UiIcon name="uploads" />上传内容</button>
+        <slot v-if="can('FILE_WRITE')" name="upload">
+          <button type="button" class="primary" @click="emit('setPage', 'uploads')"><UiIcon name="uploads" />上传内容</button>
+        </slot>
         <button v-else-if="can('CLAIM_READ') || can('RELEASE_READ')" type="button" class="primary" @click="emit('setPage', 'distribution')">发布与领取 <UiIcon name="arrow" /></button>
       </div>
       <div v-if="can('CLAIM_READ') && !can('ASSET_READ')" class="panel">

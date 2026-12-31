@@ -290,6 +290,13 @@ export class PlatformApi {
     return this.client.request<Asset>(`/workspaces/${workspaceId}/assets/${assetId}`)
   }
 
+  /** 仅更新当前草稿标题，版本冲突须由用户重新核对。 */
+  renameAsset(workspaceId: string, assetId: string, title: string, lockVersion: number) {
+    return this.client.request<Asset>(`/workspaces/${workspaceId}/assets/${assetId}/title`, {
+      method: 'PUT', body: JSON.stringify({ title, lockVersion }),
+    })
+  }
+
   listVersions(workspaceId: string, assetId: string, page = 0) {
     return this.client.request<PageResult<AssetVersion>>(`/workspaces/${workspaceId}/assets/${assetId}/versions?page=${page}&size=50`)
   }

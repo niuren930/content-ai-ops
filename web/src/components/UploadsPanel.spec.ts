@@ -73,6 +73,106 @@ function mountPanel(client: PlatformApi, permissions: WorkspacePermission[], ass
   })
 }
 
+describe('快速上传', () => {
+  /** 真实选择入口与队列共用文件对象，校验一次提交只处理本批文件。 */
+  async function quick(client: PlatformApi, names: string[]) {
+    const wrapper = mount(UploadsPanel, { props: { api: client, workspaceId: 'workspace-1', assets: [],
+      permissions: ['FILE_WRITE', 'ASSET_READ', 'ASSET_WRITE'], quick: true } })
+    await flushPromises()
+    const input = wrapper.get('input.file-picker')
+    Object.defineProperty(input.element, 'files', { value: names.map(name => new File(['text'], name)) })
+    await input.trigger('change')
+    await wrapper.get('.start-actions .primary').trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+
+  it('只为新文件建草稿，重复、隔离及风险项不自动确认，完整队列不提前加载', async () => {
+    const uploadJob = vi.fn()
+      .mockResolvedValueOnce({ ...readyJob, originalName: '课程.上册.txt' })
+      .mockResolvedValueOnce({ ...readyJob, id: 'existing', duplicateFileId: 'known' })
+      .mockResolvedValueOnce({ ...readyJob, id: 'blocked', status: 'QUARANTINED' })
+      .mockResolvedValueOnce({ ...readyJob, id: 'risk', fileSecurityStatus: 'SCAN_FAILED' })
+    const confirmUploadJob = vi.fn().mockResolvedValue({ ...readyJob, status: 'IMPORTED', resultAssetId: 'a' })
+    const client = api({ uploadJob, confirmUploadJob })
+    const wrapper = await quick(client, ['课程.上册.txt','重复.txt','隔离.txt','失败.txt'])
+    expect(client.listUploadJobs).not.toHaveBeenCalled()
+    expect(client.listUploadBatches).not.toHaveBeenCalled()
+    expect(wrapper.find('#csv-import').exists()).toBe(false)
+    expect(uploadJob).toHaveBeenCalledTimes(4)
+    expect(confirmUploadJob).toHaveBeenCalledExactlyOnceWith('workspace-1', readyJob.id, { action: 'CREATE_ASSET', title: '课程.上册' })
+    expect(wrapper.text()).toContain('发现重复文件')
+    expect(wrapper.text()).toContain('已隔离')
+    expect(wrapper.text()).toContain('核对安全状态')
+    expect(wrapper.emitted('changed')).toHaveLength(1)
+    await wrapper.findAll('button').find(button => button.text() === '打开资产')!.trigger('click')
+    expect(wrapper.emitted('openAsset')).toEqual([['a']])
+    wrapper.unmount()
+  })
+
+  it('取消回执先到时，迟到的预检成功不能触发自动登记', async () => {
+    const uploadJob = vi.fn(async (_ws: string, _file: File, _batch: string, options: import('../types/api').UploadTransferOptions) => {
+      options.onStatus?.({ ...readyJob, status: 'CANCELLED' })
+      return readyJob
+    })
+    const client = api({ uploadJob })
+    const wrapper = await quick(client, ['取消.txt'])
+    expect(client.confirmUploadJob).not.toHaveBeenCalled()
+    expect(wrapper.get('.transfer').text()).toContain('已取消')
+    expect(wrapper.emitted('changed')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('可以快速建档的成员选择普通预检时仍须手动确认', async () => {
+    const client = api({ uploadJob: vi.fn().mockResolvedValue(readyJob) })
+    const wrapper = mountPanel(client, ['FILE_WRITE', 'ASSET_READ', 'ASSET_WRITE'])
+    await flushPromises()
+    const input = wrapper.get('input.file-picker')
+    Object.defineProperty(input.element, 'files', { value: [new File(['a'], '普通.txt')] })
+    await input.trigger('change')
+    expect(wrapper.text()).toContain('上传并新建草稿')
+    await wrapper.get('.start-actions .secondary').trigger('click')
+    await flushPromises()
+    expect(client.uploadJob).toHaveBeenCalledTimes(1)
+    expect(client.confirmUploadJob).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('1 个待确认，0 个已登记')
+    wrapper.unmount()
+  })
+
+  it('登记回执丢失只读核对，不重传文件或重建草稿，下一项继续处理', async () => {
+    const uploadJob = vi.fn().mockResolvedValueOnce(readyJob).mockResolvedValueOnce({ ...readyJob, id: 'job-2' })
+    const confirmUploadJob = vi.fn().mockRejectedValue(new Error('网络中断'))
+    const getUploadJob = vi.fn().mockResolvedValueOnce({ ...readyJob, status: 'IMPORTED', resultAssetId: 'saved' })
+      .mockResolvedValueOnce({ ...readyJob, id: 'job-2' })
+    const wrapper = await quick(api({ uploadJob, confirmUploadJob, getUploadJob }), ['a.txt', 'b.txt'])
+    expect(uploadJob).toHaveBeenCalledTimes(2)
+    expect(confirmUploadJob).toHaveBeenCalledTimes(2)
+    expect(getUploadJob).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('1 个待确认，1 个已登记')
+    expect(wrapper.text()).toContain('请在上传队列核对登记结果')
+    expect(wrapper.text()).not.toContain('核对并重试')
+    wrapper.unmount()
+  })
+
+  it('缺少资产写入权限时只提供普通预检，晚到的回执不能跨空间创建草稿', async () => {
+    let finish!: (value: UploadJob) => void
+    const client = api({ uploadJob: vi.fn().mockReturnValue(new Promise(resolve => { finish = resolve })) })
+    const ordinary = mountPanel(client, ['FILE_WRITE', 'ASSET_READ'])
+    await flushPromises()
+    const input = ordinary.get('input.file-picker')
+    Object.defineProperty(input.element, 'files', { value: [new File(['a'], 'a.txt')] })
+    await input.trigger('change')
+    expect(ordinary.text()).not.toContain('上传并新建草稿')
+    expect(ordinary.text()).toContain('开始上传并预检')
+    ordinary.unmount()
+    const wrapper = await quick(client, ['a.txt'])
+    wrapper.unmount()
+    finish(readyJob)
+    await flushPromises()
+    expect(client.confirmUploadJob).not.toHaveBeenCalled()
+  })
+})
+
 describe('UploadsPanel', () => {
   it('confirms a ready job by creating a draft asset and reports the change', async () => {
     const imported: UploadJob = {

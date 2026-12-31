@@ -7,6 +7,7 @@ import com.contentaiops.platform.application.port.in.CurrentUser;
 import com.contentaiops.platform.application.port.out.asset.AssetListFilter;
 import com.contentaiops.platform.interfaces.rest.asset.dto.AssetResponse;
 import com.contentaiops.platform.interfaces.rest.asset.dto.CreateAssetRequest;
+import com.contentaiops.platform.interfaces.rest.asset.dto.RenameAssetRequest;
 import com.contentaiops.platform.interfaces.rest.common.ApiResponse;
 import com.contentaiops.platform.interfaces.rest.common.PageResponse;
 import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
@@ -20,6 +21,7 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -75,6 +77,19 @@ public class AssetController {
                 requestKey == null
                         ? assets.create(workspaceId, request.title(), actor, metadata)
                         : assets.create(workspaceId, request.title(), requestKey, actor, metadata)));
+    }
+
+    /** 使用资产当前并发版本修改草稿标题。 */
+    @PutMapping("/{assetId}/title")
+    public ApiResponse<AssetResponse> rename(
+            @PathVariable UUID workspaceId, @PathVariable UUID assetId, @Valid @RequestBody RenameAssetRequest body) {
+        return ApiResponse.success(AssetResponse.from(assets.rename(
+                workspaceId,
+                assetId,
+                body.title(),
+                body.lockVersion(),
+                currentUser.requireId(),
+                RequestMetadataFactory.current())));
     }
 
     /** 查询当前工作空间内的单个资产。 */

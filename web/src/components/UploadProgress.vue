@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { UploadJob } from '../types/api'
 import { formatBytes, type LocalUpload } from './uploadFiles'
+import AssetShare from './AssetShare.vue'
 import LocalFilePreview from './LocalFilePreview.vue'
 
 const props = defineProps<{
@@ -9,6 +10,8 @@ const props = defineProps<{
   rows: LocalUpload[]
   /** 最近的服务端结果用于细分预检和确认状态。 */
   jobs: UploadJob[]
+  /** 仅快速上传且当前成员能读资产时传入。 */
+  workspaceId?: string
   /** 暂停只阻止传输下一项。 */
   paused: boolean
   /** 暂停待传或存在其他写入时不允许重试。 */
@@ -17,6 +20,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** 控制剩余文件。 */
   (event: 'toggle'): void
+  (event: 'openAsset', id: string): void
   /** 只取消选中行。 */
   (event: 'cancel', row: LocalUpload): void
   /** 查询并恢复传输异常的单项。 */
@@ -25,6 +29,11 @@ const emit = defineEmits<{
   (event: 'dismiss'): void
 }>()
 const byId = computed(() => new Map(props.jobs.map(job => [job.id, job])))
+/** 仅接受服务端已确认登记的资产链接。 */
+function resultId(row: LocalUpload) {
+  const job = byId.value.get(row.jobId)
+  return job?.status === 'IMPORTED' && row.state === 'COMPLETED' ? job.resultAssetId || '' : ''
+}
 const active = computed(() => props.rows.some(row => row.state === 'UPLOADING'))
 const waiting = computed(() => props.rows.some(row => row.state === 'QUEUED'))
 const settled = computed(() => props.rows.filter(row => !['UPLOADING', 'QUEUED'].includes(row.state)).length)
@@ -39,6 +48,7 @@ function percent(row: LocalUpload) {
 /** 传输结束后继续显示服务器阶段，预检未结束时不提前宣告成功。 */
 function label(row: LocalUpload) {
   const job = byId.value.get(row.jobId)
+  if (row.registering) return '正在新建草稿'
   if (row.state === 'QUEUED') return '排队中'
   if (row.state === 'CANCELLED' || job?.status === 'CANCELLED') return '已取消'
   if (job?.status === 'QUARANTINED') return '已隔离'
@@ -78,7 +88,11 @@ function label(row: LocalUpload) {
           <td>
             <button v-if="row.state === 'QUEUED' || row.state === 'UPLOADING'" type="button" class="quiet" @click="emit('cancel', row)">取消该文件</button>
             <button v-if="row.state === 'FAILED' && row.interrupted" type="button" class="secondary" :disabled="busy || waiting" @click="emit('retry', row)">核对并重试</button>
-            <LocalFilePreview v-if="row.state !== 'UPLOADING' && row.state !== 'QUEUED'" :file="row.file" />
+            <template v-if="workspaceId && resultId(row)">
+              <button type="button" class="quiet" :disabled="busy || waiting" @click="emit('openAsset', resultId(row))">打开资产</button>
+              <AssetShare :workspace-id="workspaceId" :asset-id="resultId(row)" :title="row.file.name" />
+            </template>
+            <LocalFilePreview v-else-if="row.state !== 'UPLOADING' && row.state !== 'QUEUED'" :file="row.file" />
           </td>
         </tr>
       </tbody>

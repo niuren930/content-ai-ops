@@ -104,8 +104,10 @@ public final class Asset {
         updatedAt = Objects.requireNonNull(now, "now");
     }
 
-    /** 重命名资产。 */
+    /** 仅允许重命名无正式版本的草稿，避免改变正式发布的内容标识。 */
     public void rename(String newTitle, OffsetDateTime now) {
+        requireStatus(AssetStatus.DRAFT, "重命名");
+        if (currentVersionId != null) throw new AssetStateException("已有正式版本的资产不能重命名");
         this.title = requireTitle(newTitle);
         this.updatedAt = Objects.requireNonNull(now, "now");
     }

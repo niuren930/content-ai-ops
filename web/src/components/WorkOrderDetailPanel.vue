@@ -6,6 +6,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { localInWorkspace, utcFromWorkspace } from '../api/time'
 import type { DeliverablePayload, PlatformApi } from '../api/platform'
 import UiIcon from './UiIcon.vue'
+import { remotePreview } from './remotePreview'
 import LocalFilePreview from './LocalFilePreview.vue'
 import { saveBlob } from '../api/download'
 import type {
@@ -391,16 +392,7 @@ async function submitReview(approved: boolean) {
 /** 服务器按版本校验权限和扫描状态，只按响应媒体类型选择预览器。 */
 async function readAttachment(item: DeliverableVersion, fileId: string) {
   const blob = await props.api.downloadDeliverableFile(props.workspaceId, props.orderId, item.id, fileId)
-  const extensions: Record<string, string> = {
-    'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
-    'application/pdf': 'pdf', 'text/plain': 'txt', 'text/markdown': 'md', 'text/csv': 'csv',
-    'audio/mpeg': 'mp3', 'video/mp4': 'mp4', 'video/webm': 'webm', 'audio/wav': 'wav',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
-    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
-  }
-  const extension = extensions[blob.type.split(';')[0]!.trim()]
-  return new File([blob], extension ? `${fileId}.${extension}` : fileId, { type: blob.type })
+  return remotePreview(blob, fileId)
 }
 
 /** 离开制作单后，迟到的下载结果不再触发保存。 */
