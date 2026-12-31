@@ -80,7 +80,9 @@ class FeedbackApplicationServiceTest {
                 versions,
                 access,
                 audit,
-                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC));
+                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC),
+                org.mockito.Mockito.mock(
+                        com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository.class));
     }
 
     @Test

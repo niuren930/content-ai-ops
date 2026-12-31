@@ -234,8 +234,8 @@ function edit(row: ReleaseView | null) {
             </div>
           </aside>
           <p v-if="reading" class="empty-state" role="status">正在读取清单详情…</p>
-          <ReleaseDetail v-else-if="detail" :key="detail.id" v-model:busy="busy" :release="detail" :status="statuses[detail.status]" :target="targetItem"
-            :api="api" :manage="canManage" :control="permissions.includes('RELEASE_CONTROL')" @edit="edit(detail)" @saved="saved" @reload="select(selected)" />
+          <ReleaseDetail v-else-if="detail" :key="[detail.id, userId, ...permissions].join('/')" v-model:busy="busy" :release="detail" :status="statuses[detail.status]" :target="targetItem"
+            :api="api" :can-claim="canClaim" :manage="canManage" :control="permissions.includes('RELEASE_CONTROL')" @edit="edit(detail)" @saved="saved" @reload="select(selected)" />
           <div v-else-if="!error" class="panel empty-state">
             <strong>{{ releases.length ? '没有匹配的清单' : '暂无发布清单' }}</strong>
             <button v-if="keyword || status" class="quiet" @click="keyword = status = ''">清空筛选</button>
@@ -243,7 +243,7 @@ function edit(row: ReleaseView | null) {
           </div>
         </div>
       </template>
-      <ClaimCenter v-else-if="canClaim && (tab === 'catalog' || tab === 'claims')" v-model:busy="busy" :section="tab"
+      <ClaimCenter :key="[workspaceId, userId, ...permissions].join('/')" v-else-if="canClaim && (tab === 'catalog' || tab === 'claims')" v-model:busy="busy" :section="tab"
         v-bind="{ api, workspaceId, timezone, userId }" :can-use="permissions.includes('CLAIM_USE')" @records="tab = 'claims'" />
     </template>
   </section>

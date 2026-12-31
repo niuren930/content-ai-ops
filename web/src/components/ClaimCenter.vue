@@ -8,6 +8,7 @@ import type { PlatformApi } from '../api/platform'
 import type { CatalogView, ClaimView } from '../types/api'
 import { distributionTime, matchesText, requestKeyForSubmission } from './distribution'
 import { formatBytes } from './uploadFiles'
+import UiPager from './UiPager.vue'
 import RequestFeedback from './RequestFeedback.vue'
 
 const props = defineProps<{
@@ -47,16 +48,84 @@ let sequence = 0
 onBeforeUnmount(() => { live = false })
 
 const channels = computed(() => [...new Set(catalog.value.map(row => row.channel))])
-const mine = computed(() => new Map(claims.value.filter(row => props.userId && row.consumerId === props.userId)
-  .map(row => [row.releaseItemId, row])))
+/** 已领取标志来自目录的本人映射，不依赖历史列表翻到了哪一页。 */
+const mine = computed(() => new Map(catalog.value.flatMap(row => Object.entries(row.myClaims))))
 const titles = computed(() => new Map(catalog.value.flatMap(row => row.items.map(item => [item.id, item.title] as const))))
 const matches = computed(() => catalog.value.filter(row => !channel.value || row.channel === channel.value)
   .map(row => ({ ...row, items: row.items.filter(item =>
     matchesText(keyword.value, item.title, row.title, row.audience) && (!available.value || !mine.value.has(item.id))) }))
   .filter(row => row.items.length))
-const records = computed(() => claims.value.filter(row =>
-  matchesText(query.value, row.title, titles.value.get(row.releaseItemId) ?? '', row.consumerId, row.assetVersionId)
-  && (!scope.value || (scope.value === 'mine' ? row.consumerId === props.userId : state(row) === scope.value))))
+const page = ref(0)
+const size = 12
+const more = ref(false)
+const listing = ref(false)
+const listError = ref('')
+const retry = ref(0)
+const records = computed(() => claims.value.filter(row => {
+  if (scope.value === 'mine') return row.consumerId === props.userId
+  if (scope.value === '已确认使用' || !scope.value) return true
+  return state(row) === scope.value
+}))
+
+/** 普通查询直接分页，实时访问资格需逐条计算，只补读到能判断下一页为止。 */
+async function history(current: () => boolean) {
+  const filter = {
+    keyword: query.value.trim(), mine: scope.value === 'mine', invalidated: scope.value === '已失效',
+    confirmed: scope.value === '已确认使用',
+  }
+  if (scope.value !== '可访问' && scope.value !== '当前不可访问') {
+    return props.api.listClaims(props.workspaceId, '', page.value, size, filter)
+  }
+  const matches: ClaimView[] = []
+  const seen = new Set<string>()
+  const offset = page.value * size
+  let index = 0
+  while (current() && matches.length <= offset + size) {
+    const batch = await props.api.listClaims(props.workspaceId, '', index++, size, filter)
+    const previous = seen.size
+    for (const row of batch.items) {
+      if (seen.has(row.id)) continue
+      seen.add(row.id)
+      if (state(row) === scope.value) matches.push(row)
+    }
+    if (!batch.hasMore) break
+    if (seen.size === previous) throw new Error('领取分页没有返回新记录，请刷新后重试。')
+  }
+  return { items: matches.slice(offset, offset + size), hasMore: matches.length > offset + size }
+}
+
+/** 条件改变后回到首页，避免沿用上一条记录的确认说明。 */
+watch([scope, query], () => { page.value = 0 }, { flush: 'sync' })
+watch([page, scope, query, retry], () => {
+  if (props.section !== 'claims') return
+  sequence++
+  reading.value = false
+  detail.value = undefined
+  note.value = notice.value = error.value = ''
+}, { flush: 'sync' })
+
+/** 目录不请求团队领取历史，切换、撤权和新查询会丢弃旧分页响应。 */
+watch([() => props.section, page, scope, query, retry], async (_, __, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  listing.value = false
+  listError.value = ''
+  claims.value = []
+  more.value = false
+  if (props.section !== 'claims') return
+  listing.value = true
+  try {
+    const data = await history(() => current)
+    if (!current) return
+    claims.value = data.items
+    more.value = data.hasMore
+    if (!data.items.length && page.value > 0) page.value = 0
+  } catch (cause) {
+    if (current) listError.value = errorMessageOf(cause)
+  } finally {
+    if (current) listing.value = false
+  }
+}, { immediate: true })
 
 /** 已失效优先于下载标志，避免把撤回记录标成可用。 */
 function state(row: ClaimView) {
@@ -68,7 +137,7 @@ function usable(row: ClaimView) {
   return !!props.userId && props.userId === row.consumerId && props.canUse && row.status === 'ACTIVE' && row.downloadable
 }
 
-/** 目录仅查询受众可见项，读取记录用于识别本人已领取内容。 */
+/** 单独读取受众可见的目录与本人领取标记。 */
 async function refresh() {
   const request = ++sequence
   const current = () => live && sequence === request
@@ -77,17 +146,12 @@ async function refresh() {
   detail.value = undefined
   error.value = notice.value = note.value = ''
   try {
-    const [items, history] = await Promise.all([
-      collectPages((page, size) => props.api.listClaimCatalog(props.workspaceId, page, size), row => row.releaseId, current),
-      collectPages((page, size) => props.api.listClaims(props.workspaceId, '', page, size), row => row.id, current),
-    ])
+    const items = await collectPages((page, size) => props.api.listClaimCatalog(props.workspaceId, page, size), row => row.releaseId, current)
     if (!current()) return
     catalog.value = items.filter(row => row.status === 'OPEN')
-    claims.value = history
   } catch (cause) {
     if (current()) {
       catalog.value = []
-      claims.value = []
       error.value = errorMessageOf(cause)
     }
   } finally {
@@ -97,11 +161,7 @@ async function refresh() {
 onMounted(refresh)
 watch(() => props.section, section => {
   if (section === 'catalog') {
-    if (!loading.value) sequence++
-    reading.value = false
-    detail.value = undefined
-    note.value = ''
-    notice.value = ''
+    void refresh()
   }
 })
 
@@ -109,8 +169,7 @@ watch(() => props.section, section => {
 function display(row: ClaimView, focus = false) {
   detail.value = row
   const index = claims.value.findIndex(item => item.id === row.id)
-  if (index === -1) claims.value.unshift(row)
-  else claims.value[index] = row
+  if (index >= 0) claims.value[index] = row
   if (focus) void nextTick(() => detailPanel.value?.focus())
 }
 
@@ -149,6 +208,7 @@ async function claim(releaseId: string, itemId: string) {
     if (!live) return
     key.clear()
     query.value = scope.value = ''
+    page.value = 0
     display(result, true)
     emit('records')
     notice.value = '领取成功，可在清单开放且版本有效时访问文件。'
@@ -193,8 +253,8 @@ async function use(action: 'view' | 'confirm' | 'download', fileId?: string) {
 </script>
 
 <template>
-  <div class="form-stack" :aria-busy="loading || reading || busy">
-    <RequestFeedback :error="error" :notice="notice" :pending="loading || busy" reload-label="刷新领取中心" @reload="refresh" />
+  <div class="form-stack" :aria-busy="loading || listing || reading || busy">
+    <RequestFeedback :error="error || listError" :notice="notice" :pending="loading || busy || listing" reload-label="刷新领取中心" @reload="section === 'catalog' ? refresh() : retry++" />
     <p v-if="loading" role="status" class="muted">正在读取领取中心…</p>
     <template v-else-if="section === 'catalog'">
       <div class="dist-filters">
@@ -212,7 +272,7 @@ async function use(action: 'view' | 'confirm' | 'download', fileId?: string) {
           <p class="muted">{{ workspaceTime(row.openFrom, row.timezone) }} 至 {{ workspaceTime(row.openUntil, row.timezone) }}（不含结束时刻） · {{ row.timezone }}</p>
           <div v-for="item in row.items" :key="item.id" class="catalog-item">
             <div><strong>{{ item.title }}</strong><p class="muted">{{ item.typeCode }} · 版本 {{ item.assetVersionId.slice(0, 8) }}</p></div>
-            <button v-if="mine.has(item.id)" class="secondary" :disabled="busy" @click="select(mine.get(item.id)!.id)">已领取 · 查看</button>
+            <button v-if="mine.has(item.id)" class="secondary" :disabled="busy" @click="select(mine.get(item.id)!)">已领取 · 查看</button>
             <button v-else-if="canUse" class="primary" :disabled="busy" @click="claim(row.releaseId, item.id)">领取</button>
           </div>
         </article>
@@ -224,13 +284,14 @@ async function use(action: 'view' | 'confirm' | 'download', fileId?: string) {
     </template>
     <template v-else>
       <div class="dist-filters">
-        <input v-model="query" type="search" aria-label="搜索领取记录" placeholder="搜索清单、内容、版本或领取人" />
-        <select v-model="scope" aria-label="筛选领取记录">
+        <input v-model="query" :disabled="busy" type="search" aria-label="搜索领取记录" placeholder="搜索清单、内容、版本或领取人" />
+        <select v-model="scope" :disabled="busy" aria-label="筛选领取记录">
           <option value="">全部记录</option><option value="mine">我的领取</option>
-          <option>可访问</option><option>当前不可访问</option><option>已失效</option>
+          <option>已确认使用</option><option>可访问</option><option>当前不可访问</option><option>已失效</option>
         </select>
-        <button class="secondary" :disabled="busy" @click="refresh">刷新</button>
+        <button class="secondary" :disabled="busy || listing" @click="retry++">刷新</button>
       </div>
+      <p v-if="listing" class="muted" role="status">正在读取领取记录…</p>
       <p v-if="reading" class="muted" role="status">正在读取领取详情…</p>
       <article v-if="detail" ref="detailPanel" tabindex="-1" class="panel claim-detail">
         <div class="dist-heading">
@@ -281,8 +342,9 @@ async function use(action: 'view' | 'confirm' | 'download', fileId?: string) {
             </tr>
           </tbody>
         </table>
-        <p v-if="!records.length && !error" class="empty-state">{{ claims.length ? '没有符合筛选条件的领取记录' : '尚无领取记录' }}</p>
+        <p v-if="!records.length && !error && !listError && !listing" class="empty-state">{{ scope || query ? '没有符合筛选条件的领取记录' : '尚无领取记录' }}</p>
       </div>
+      <UiPager v-if="page || more" v-model="page" :count="records.length" :size="size" :has-more="more" :inert="listing || busy" />
     </template>
   </div>
 </template>

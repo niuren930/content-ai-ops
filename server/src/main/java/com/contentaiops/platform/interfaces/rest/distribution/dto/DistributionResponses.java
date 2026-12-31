@@ -10,12 +10,22 @@ import com.contentaiops.platform.domain.distribution.ReleaseItem;
 import com.contentaiops.platform.domain.distribution.ReleaseRevision;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** 发布、回执、领取和外部副本处置响应。 */
 public final class DistributionResponses {
     /** 私有构造器，禁止实例化该响应 DTO 容器类。 */
     private DistributionResponses() {}
+
+    /**
+     * 授权范围内的清单内容项领取统计。
+     * @param releaseItemId 清单内容项标识
+     * @param claimed 历史领取数
+     * @param confirmed 已确认使用的领取数
+     * @param invalidated 已失效的领取数
+     */
+    public record ClaimCount(UUID releaseItemId, long claimed, long confirmed, long invalidated) {}
 
     public record RevisionView(
             UUID id,
@@ -171,6 +181,10 @@ public final class DistributionResponses {
         }
     }
 
+    /**
+     * 受众可见的目录及当前用户自己的领取标记。
+     * @param myClaims 本页内容项标识到本人最近领取标识的映射，未领取的项省略
+     */
     public record CatalogView(
             UUID releaseId,
             String status,
@@ -180,7 +194,8 @@ public final class DistributionResponses {
             String timezone,
             OffsetDateTime openFrom,
             OffsetDateTime openUntil,
-            List<ItemView> items) {
+            List<ItemView> items,
+            Map<UUID, UUID> myClaims) {
         /**
          * 由内容使用者可见的开放清单视图构建目录响应，不包含回执和证据信息。
          *
@@ -197,7 +212,8 @@ public final class DistributionResponses {
                     view.revision().timezone(),
                     view.revision().openFrom(),
                     view.revision().openUntil(),
-                    view.items().stream().map(ItemView::from).toList());
+                    view.items().stream().map(ItemView::from).toList(),
+                    view.myClaims());
         }
     }
 

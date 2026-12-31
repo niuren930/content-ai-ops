@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
-import type { FeedbackDetail, FeedbackStatus, FeedbackView, WorkspacePermission } from '../types/api'
-import { collectPages } from '../api/pagination'
+import type { FeedbackDetail, FeedbackSummary, FeedbackStatus, FeedbackView, WorkspacePermission } from '../types/api'
 import { errorMessageOf } from '../api/feedback'
 import { distributionTime, matchesText } from './distribution'
 import { datedFeedback, feedbackStatuses, inScope, pending, type FeedbackScope } from './feedbackReport'
@@ -41,25 +40,20 @@ const busy = ref(false)
 const error = ref('')
 const detailError = ref('')
 const notice = ref('')
-const observed = ref('')
+/** 报表独立读取，不能由当前页推算。 */
+const report = ref<FeedbackSummary>()
 const period = ref(30)
 const source = ref<FeedbackScope['source']>('')
 const scope = ref<FeedbackScope>()
 const status = ref<FeedbackStatus | 'pending' | ''>('')
 const keyword = ref('')
-const records = computed(() => datedFeedback(rows.value, props.timezone))
-const filtered = computed(() => records.value.filter(item => {
-  const row = item.row
-  return (!scope.value || inScope(item, scope.value))
-    && (!status.value || (status.value === 'pending' ? pending(row.status) : status.value === row.status))
-    && matchesText(keyword.value, row.scenario, row.content, row.assetId, row.assetVersionId, row.releaseId ?? '', row.claimId ?? '')
-}).map(item => item.row))
-/** 列表分页只限制渲染量，统计和筛选始终基于完整记录。 */
+/** 服务端按当前筛选条件分页，只保留正在查看的记录。 */
 const page = ref(0)
 const size = 12
-const visible = computed(() => filtered.value.slice(page.value * size, (page.value + 1) * size))
-watch([scope, status, keyword], () => { page.value = 0 })
-const context = computed(() => [props.workspaceId, props.userId, ...props.permissions].join('/'))
+const hasMore = ref(false)
+const filtering = computed(() => Boolean(scope.value || status.value || keyword.value.trim()))
+watch([scope, status, keyword], () => { page.value = 0 }, { flush: 'sync' })
+const context = computed(() => [props.workspaceId, props.userId, props.timezone, ...props.permissions].join('/'))
 let listSequence = 0
 let detailSequence = 0
 onBeforeUnmount(() => { listSequence++; detailSequence++ })
@@ -92,9 +86,9 @@ async function select(id: string) {
   }
 }
 
-/** 避免以首屏或部分成功的分页结果代替完整报表。 */
+/** 每次只查询当前标签，撤权、切换空间和再次筛选都会使旧结果失效。 */
 async function refresh() {
-  if (!canRead.value || busy.value) return
+  if (!canRead.value || busy.value || tab.value === 'export') return
   const request = ++listSequence
   const workspace = props.workspaceId
   const current = () => request === listSequence && canRead.value && workspace === props.workspaceId
@@ -105,12 +99,21 @@ async function refresh() {
   detail.value = undefined
   detailError.value = ''
   rows.value = []
+  hasMore.value = false
+  report.value = undefined
   try {
-    const data = await collectPages((page, size) => props.api.listFeedback(workspace, '', page, size), row => row.id, current)
+    if (tab.value === 'report') {
+      const data = await props.api.feedbackReport(workspace, period.value, source.value)
+      if (current()) report.value = data
+      return
+    }
+    const pending = status.value === 'pending'
+    const data = await props.api.listFeedback(workspace, status.value === 'pending' ? '' : status.value,
+      page.value, size, { ...scope.value, keyword: keyword.value.trim(), pending })
     if (!current()) return
-    rows.value = data.filter(row => row.workspaceId === workspace)
-    if (page.value * size >= filtered.value.length) page.value = 0
-    observed.value = distributionTime(new Date().toISOString(), props.timezone)
+    rows.value = data.items.filter(row => row.workspaceId === workspace)
+    hasMore.value = data.hasMore
+    if (!data.items.length && page.value > 0) page.value = 0
   } catch (cause) {
     if (current()) error.value = errorMessageOf(cause)
   } finally {
@@ -133,7 +136,7 @@ function clearFilters() {
   keyword.value = status.value = ''
 }
 
-/** 以写入响应更新明细与统计，不为已确认的写入重复发起请求。 */
+/** 同页写入直接采用已确认的结果，跨页或不再匹配时按新条件重读首页。 */
 function saved(value: FeedbackDetail) {
   const row = value.feedback
   if (row.workspaceId !== props.workspaceId || !canRead.value) return
@@ -143,9 +146,15 @@ function saved(value: FeedbackDetail) {
   detailSequence++
   reading.value = false
   page.value = 0
-  observed.value = distributionTime(new Date().toISOString(), props.timezone)
-  rows.value = [row, ...rows.value.filter(item => item.id !== row.id)]
-  if (!filtered.value.some(item => item.id === row.id)) clearFilters()
+  const item = datedFeedback([row], props.timezone)[0]!
+  if ((scope.value && !inScope(item, scope.value))
+    || (status.value && (status.value === 'pending' ? !pending(row.status) : status.value !== row.status))
+    || !matchesText(keyword.value, row.scenario, row.content, row.assetId, row.assetVersionId, row.releaseId ?? '', row.claimId ?? '')) {
+    clearFilters()
+  }
+  const updated = [row, ...rows.value.filter(item => item.id !== row.id)]
+  hasMore.value ||= updated.length > size
+  rows.value = updated.slice(0, size)
   selected.value = row.id
   detail.value = value
 }
@@ -161,13 +170,23 @@ watch(context, () => {
   source.value = ''
   page.value = 0
   tab.value = canRead.value ? 'queue' : 'export'
-  if (canRead.value) void refresh()
+  report.value = undefined
+}, { immediate: true })
+
+/** 同一轮条件变更只发一次查询，例如从场景图切回第一页。 */
+watch([context, tab, page, status, scope, keyword, period, source], () => {
+  if (tab.value === 'export') {
+    listSequence++
+    loading.value = false
+    return
+  }
+  void refresh()
 }, { immediate: true })
 
 /** 优先保留当前选择，列表过滤掉该条时才请求首个匹配项。 */
-watch([visible, tab, loading, creating], () => {
+watch([rows, tab, loading, creating], () => {
   if (loading.value || creating.value || tab.value !== 'queue' || !canRead.value) return
-  const id = visible.value.find(row => row.id === selected.value)?.id ?? visible.value[0]?.id ?? ''
+  const id = rows.value.find(row => row.id === selected.value)?.id ?? rows.value[0]?.id ?? ''
   if (id !== selected.value || (id && !detail.value && !reading.value && !detailError.value)) void select(id)
 })
 </script>
@@ -194,12 +213,12 @@ watch([visible, tab, loading, creating], () => {
       <BusinessExportPanel v-if="tab === 'export' && canExport" :key="context" v-model:busy="busy" v-bind="{ api, workspaceId, timezone, permissions }" />
       <template v-else-if="canRead">
         <RequestFeedback :error="error" :notice="tab === 'queue' ? notice : ''" :pending="loading || busy" reload-label="重新读取当前状态" @reload="refresh" />
-        <p v-if="loading" role="status" class="muted">正在汇总可见反馈…</p>
-        <FeedbackReport v-else-if="!error && tab === 'report'" v-model:period="period" v-model:source="source" v-bind="{ records, observed, timezone }" :printable="canExport" @inspect="inspect" />
-        <div v-else-if="!error" class="queue">
+        <p v-if="loading" role="status" class="muted">{{ tab === 'report' ? '正在汇总可见反馈…' : '正在读取反馈记录…' }}</p>
+        <FeedbackReport v-if="report && tab === 'report'" v-model:period="period" v-model:source="source" :report="report" :printable="canExport" @inspect="inspect" />
+        <div v-else-if="tab === 'queue'" class="queue">
           <aside class="form-stack">
             <div class="fb-row">
-              <h2>反馈记录 · {{ filtered.length }}</h2>
+              <h2>反馈记录 · 本页 {{ rows.length }} 条</h2>
               <button v-if="scope || keyword || status" class="quiet" :disabled="busy" @click="clearFilters">清空筛选</button>
             </div>
             <div v-if="scope" class="range">
@@ -212,18 +231,18 @@ watch([visible, tab, loading, creating], () => {
               <option value="">全部状态</option><option value="pending">待跟进</option>
               <option v-for="(label,key) in feedbackStatuses" :key="key" :value="key">{{ label }}</option>
             </select>
-            <div v-if="visible.length" :key="page" class="choices">
-              <button v-for="row in visible" :key="row.id" class="choice" :aria-pressed="selected === row.id" :disabled="busy" @click="choose(row.id)">
+            <div v-if="rows.length" :key="page" class="choices">
+              <button v-for="row in rows" :key="row.id" class="choice" :aria-pressed="selected === row.id" :disabled="busy" @click="choose(row.id)">
                 <span class="fb-row"><strong>{{ row.scenario }}</strong><span class="status-tag" :class="row.status">{{ feedbackStatuses[row.status] }}</span></span>
                 <span class="excerpt">{{ row.content }}</span>
                 <small>{{ distributionTime(row.updatedAt, timezone) }} · 版本 {{ row.assetVersionId.slice(0,8) }}</small>
               </button>
             </div>
-            <UiPager v-if="filtered.length > size" v-model="page" :count="visible.length" :size="size" :has-more="(page + 1) * size < filtered.length" :inert="busy" />
+            <UiPager v-if="page || hasMore" v-model="page" :count="rows.length" :size="size" :has-more="hasMore" :inert="busy || loading" />
           </aside>
-          <div v-if="!filtered.length" class="panel empty-state">
-            <strong>{{ rows.length ? '没有匹配的反馈' : '当前没有可见反馈' }}</strong>
-            <p>{{ rows.length ? '尝试清空筛选或更换关键词。' : canCreate ? '点击「登记反馈」，从领取记录带入内容版本。' : '收到反馈后，可在这里查看处理进度。' }}</p>
+          <div v-if="!loading && !error && !rows.length" class="panel empty-state">
+            <strong>{{ filtering ? '没有匹配的反馈' : '当前没有可见反馈' }}</strong>
+            <p>{{ filtering ? '尝试清空筛选或更换关键词。' : canCreate ? '点击「登记反馈」，从领取记录带入内容版本。' : '收到反馈后，可在这里查看处理进度。' }}</p>
           </div>
           <p v-else-if="reading" role="status" class="empty-state">正在读取反馈详情…</p>
           <RequestFeedback v-else-if="detailError" :error="detailError" reload-label="重新读取详情" @reload="select(selected)" />

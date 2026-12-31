@@ -40,11 +40,14 @@ public class FeedbackRepositoryImpl implements FeedbackRepository {
 
     /** 按可选反馈人与状态分页查询反馈，并还原为领域对象。 */
     @Override
-    public List<Feedback> list(UUID workspaceId, UUID reporterId, FeedbackStatus status, long offset, int limit) {
-        // 空状态不参与过滤，枚举值转换为数据库字符串
-        return mapper.list(workspaceId, reporterId, status == null ? null : status.name(), offset, limit).stream()
-                .map(this::feedback)
-                .toList();
+    public List<Feedback> list(Filter filter, long offset, int limit) {
+        return mapper.list(filter, offset, limit).stream().map(this::feedback).toList();
+    }
+
+    /** 直接返回统计投影，避免还原全部反馈。 */
+    @Override
+    public List<Group> aggregate(Filter filter, String zone) {
+        return mapper.aggregate(filter, zone);
     }
 
     /** 写入新反馈。 */

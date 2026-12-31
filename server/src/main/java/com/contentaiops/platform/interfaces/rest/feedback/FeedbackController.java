@@ -14,6 +14,7 @@ import com.contentaiops.platform.interfaces.rest.feedback.dto.FeedbackResponses;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import java.time.LocalDate;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.validation.annotation.Validated;
@@ -46,16 +47,32 @@ public class FeedbackController {
     public ApiResponse<PageResponse<FeedbackResponses.FeedbackView>> list(
             @PathVariable UUID workspaceId,
             @RequestParam(required = false) FeedbackStatus status,
+            @RequestParam(defaultValue = "false") boolean pending,
+            @RequestParam(required = false) String source,
+            @RequestParam(required = false) String scenario,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) LocalDate start,
+            @RequestParam(required = false) LocalDate end,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
         return ApiResponse.success(PageResponse.from(
                 feedbacks.list(
                         workspaceId,
-                        status,
+                        new FeedbackApplicationService.Query(status, pending, source, scenario, keyword, start, end),
                         new PageRequest(page, size),
                         user.requireId(),
                         RequestMetadataFactory.current()),
                 FeedbackResponses.FeedbackView::from));
+    }
+
+    /** 按当前读取权限汇总登记趋势、状态和高频场景。 */
+    @GetMapping("/report")
+    public ApiResponse<FeedbackResponses.Report> report(
+            @PathVariable UUID workspaceId,
+            @RequestParam(defaultValue = "30") int period,
+            @RequestParam(required = false) String source) {
+        return ApiResponse.success(FeedbackResponses.Report.from(
+                feedbacks.report(workspaceId, period, source, user.requireId(), RequestMetadataFactory.current())));
     }
 
     /** 登记反馈，要求通过 Idempotency-Key 请求头提供幂等键并返回完整反馈详情。 */

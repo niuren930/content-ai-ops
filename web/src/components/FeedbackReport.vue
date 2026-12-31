@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { feedbackStatuses, inScope, shiftDate, trendBuckets, type datedFeedback, type FeedbackScope } from './feedbackReport'
+import { feedbackStatuses, trendBuckets, type FeedbackScope } from './feedbackReport'
+import type { FeedbackSummary } from '../types/api'
+import { distributionTime } from './distribution'
 
 const props = defineProps<{
-  /** 当前成员可以读取的全部反馈及其本地登记日期。 */
-  records: ReturnType<typeof datedFeedback>
-  /** 读取完成时的空间本地时间。 */
-  observed: string
-  /** 统计区间使用的时区。 */
-  timezone: string
+  /** 服务端按当前成员权限和空间时区生成的汇总。 */
+  report: FeedbackSummary
   /** 按导出权限显示打印入口。 */
   printable: boolean
 }>()
@@ -17,35 +15,21 @@ const emit = defineEmits<{ inspect: [scope: FeedbackScope] }>()
 const period = defineModel<number>('period', { required: true })
 const source = defineModel<FeedbackScope['source']>('source', { required: true })
 const active = ref<number>()
-const scope = computed<FeedbackScope>(() => {
-  const today = props.observed.slice(0, 10)
-  if (period.value) return { start: shiftDate(today, 1 - period.value), end: today, source: source.value }
-  // 全部区间不依赖本机时间，避免时钟偏差漏掉最新的服务端记录。
-  let start = props.records[0]?.date ?? today
-  let end = start
-  for (const { date } of props.records) {
-    if (date < start) start = date
-    if (date > end) end = date
-  }
-  return { start, end, source: source.value }
-})
-const records = computed(() => props.records.filter(item => inScope(item, scope.value)))
-const trend = computed(() => trendBuckets(records.value, scope.value))
+const scope = computed<FeedbackScope>(() => ({
+  start: props.report.start, end: props.report.end, source: source.value,
+}))
+const trend = computed(() => trendBuckets(
+  Object.entries(props.report.days).map(([date, count]) => ({ date, count })), scope.value,
+))
 const hovered = computed(() => active.value === undefined ? undefined : trend.value.buckets[active.value])
-/** 状态使用当前快照，按场景原文聚合，不合并相似名称。 */
+const total = computed(() => Object.values(props.report.counts).reduce((sum, count) => sum + count, 0))
 const stats = computed(() => {
-  const counts = { OPEN: 0, TRIAGED: 0, ACTIONED: 0, CLOSED: 0, REJECTED: 0 }
-  const scenarios = new Map<string, number>()
-  for (const { row } of records.value) {
-    counts[row.status]++
-    scenarios.set(row.scenario, (scenarios.get(row.scenario) ?? 0) + 1)
-  }
-  const ranked = [...scenarios].sort((a, b) => b[1] - a[1]).slice(0, 5)
-  return { counts, ranked, pending: counts.OPEN + counts.TRIAGED + counts.ACTIONED }
+  const { counts, scenarios } = props.report
+  return { counts, ranked: scenarios, pending: counts.OPEN + counts.TRIAGED + counts.ACTIONED }
 })
 /** 分母为所选区间登记的全部反馈，空集没有占比。 */
 function ratio(count: number) {
-  return records.value.length ? (count * 100 / records.value.length).toFixed(1) + '%' : '—'
+  return total.value ? (count * 100 / total.value).toFixed(1) + '%' : '—'
 }
 /** 打开与当前图表口径一致的反馈记录。 */
 function inspect(filter: Partial<FeedbackScope>) {
@@ -67,16 +51,16 @@ function printReport() {
         <select v-model="source" aria-label="反馈来源">
           <option value="">全部来源</option><option value="linked">关联领取</option><option value="direct">未关联领取</option>
         </select>
-        <button v-if="printable" class="secondary" :disabled="!records.length" @click="printReport">打印报表</button>
+        <button v-if="printable" class="secondary" :disabled="!total" @click="printReport">打印报表</button>
       </div>
     </div>
     <div class="fb-row muted">
-      <span>{{ scope.start }} 至 {{ scope.end }} · {{ timezone }}<span class="print-source"> · {{ source === 'linked' ? '关联领取' : source ? '未关联领取' : '全部来源' }}</span></span>
-      <span>更新于 {{ observed }}</span>
+      <span>{{ scope.start }} 至 {{ scope.end }} · {{ report.timezone }}<span class="print-source"> · {{ source === 'linked' ? '关联领取' : source ? '未关联领取' : '全部来源' }}</span></span>
+      <span>更新于 {{ distributionTime(report.observedAt, report.timezone) }}</span>
     </div>
-    <template v-if="records.length">
+    <template v-if="total">
       <div class="figures">
-        <button @click="inspect({})">登记反馈<strong>{{ records.length }}</strong></button>
+        <button @click="inspect({})">登记反馈<strong>{{ total }}</strong></button>
         <button @click="inspect({ status: 'pending' })">待跟进<strong>{{ stats.pending }}</strong></button>
         <button @click="inspect({ status: 'CLOSED' })">已关闭<strong>{{ stats.counts.CLOSED }}</strong></button>
         <div>关闭率<strong>{{ ratio(stats.counts.CLOSED) }}</strong></div>
@@ -106,7 +90,7 @@ function printReport() {
       </div>
       <section class="panel scenarios">
         <div class="fb-row"><h2>高频使用场景</h2><span class="muted">按登记量排序 · 前 5 项</span></div>
-        <button v-for="([scenario, count], index) in stats.ranked" :key="scenario" class="bar" @click="inspect({ scenario })">
+        <button v-for="({ scenario, count }, index) in stats.ranked" :key="scenario" class="bar" @click="inspect({ scenario })">
           <small>{{ index + 1 }}</small><span :title="scenario">{{ scenario }}</span>
           <i><b :style="{ width: ratio(count) }" /></i><strong>{{ count }}</strong><small>{{ ratio(count) }}</small>
         </button>
@@ -114,8 +98,8 @@ function printReport() {
       <p class="muted">按当前可见反馈的登记日期统计。待跟进包括待处理、已分流和已转行动。关闭率为当前已关闭数除以登记总数，不采纳单独列示。</p>
     </template>
     <div v-else class="panel empty-state">
-      <strong>{{ records.length === props.records.length ? '暂无可统计的反馈' : '所选范围没有反馈' }}</strong>
-      <button v-if="props.records.length" class="quiet" @click="period = 0; source = ''">查看全部来源与日期</button>
+      <strong>暂无可统计的反馈</strong>
+      <button v-if="period || source" class="quiet" @click="period = 0; source = ''">查看全部来源与日期</button>
       <p v-else>登记使用反馈后，这里将展示趋势和处理进度。</p>
     </div>
   </section>

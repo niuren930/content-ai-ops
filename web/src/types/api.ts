@@ -665,7 +665,33 @@ export interface ReleaseView {
   openBlockers: string[]
 }
 
+/** 领取明细的服务端筛选条件。 */
+export interface ClaimQuery {
+  /** 限定当前成员本人。 */
+  mine?: boolean
+  /** 曾经确认使用。 */
+  confirmed?: boolean
+  /** 仅查询失效记录。 */
+  invalidated?: boolean
+  /** 按清单、内容标题或标识匹配。 */
+  keyword?: string
+}
+
+/** 单个清单内容项的可见领取情况。 */
+export interface ClaimCount {
+  /** 清单内容项。 */
+  releaseItemId: string
+  /** 历史领取记录数。 */
+  claimed: number
+  /** 已确认使用的领取数，可与已失效重叠。 */
+  confirmed: number
+  /** 失效领取数。 */
+  invalidated: number
+}
+
 export interface CatalogView {
+  /** 该目录项内的内容项标识到本人最近领取记录标识的映射。 */
+  myClaims: Record<string, string>
   releaseId: string
   status: ReleaseStatus
   title: string
@@ -718,6 +744,40 @@ export interface ClaimView {
 }
 
 export type FeedbackStatus = 'OPEN' | 'TRIAGED' | 'ACTIONED' | 'CLOSED' | 'REJECTED'
+
+/** 按登记时间和来源回查报表明细。 */
+export interface FeedbackQuery {
+  /** 空间起始自然日，含当天。 */
+  start?: string
+  /** 空间截止自然日，含当天。 */
+  end?: string
+  /** 关联领取、直接登记或全部来源。 */
+  source?: '' | 'linked' | 'direct'
+  /** 原文匹配场景。 */
+  scenario?: string
+  /** 搜索场景、反馈内容及关联标识。 */
+  keyword?: string
+  /** 仅含待处理、已分流和已转行动。 */
+  pending?: boolean
+}
+
+/** 当前成员可见范围内的反馈汇总，不含反馈内容。 */
+export interface FeedbackSummary {
+  /** 空间起始自然日。 */
+  start: string
+  /** 空间截止自然日。 */
+  end: string
+  /** 统计使用的工作空间时区。 */
+  timezone: string
+  /** 服务端统计时间。 */
+  observedAt: string
+  /** 全部状态的登记数，含零值。 */
+  counts: Record<FeedbackStatus, number>
+  /** 非空自然日的登记数。 */
+  days: Record<string, number>
+  /** 高频场景原文与登记量，至多五项。 */
+  scenarios: Array<{ scenario: string, count: number }>
+}
 export type FeedbackActionType = 'REVISION' | 'NEXT_ROUND' | 'NO_ACTION'
 
 export interface FeedbackView {

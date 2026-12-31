@@ -6,6 +6,7 @@ import type { PlatformApi } from '../api/platform'
 import type { ExternalCopyDisposition, ReceiptStatus, ReleaseView } from '../types/api'
 import { channelItems, distributionTime, receiptLabels, requestKeyForSubmission } from './distribution'
 import RequestFeedback from './RequestFeedback.vue'
+import ReleaseClaims from './ReleaseClaims.vue'
 
 const props = defineProps<{
   /** 按空间鉴权的接口。 */
@@ -20,6 +21,8 @@ const props = defineProps<{
   manage: boolean
   /** 能否变更状态、核验渠道和处置副本。 */
   control: boolean
+  /** 读取清单不自动获得领取名单权限。 */
+  canClaim: boolean
 }>()
 const emit = defineEmits<{
   (event: 'saved', row: ReleaseView, message: string): void
@@ -29,6 +32,9 @@ const busy = defineModel<boolean>('busy', { required: true })
 const revision = computed(() => props.release.revision)
 const rows = computed(() => channelItems(props.release))
 const verified = computed(() => rows.value.filter(row => row.status === 'VERIFIED').length)
+/** 未核实的外部副本独立于平台内的失效领取。 */
+const pendingCopies = computed(() => props.release.dispositions.filter(copy => copy.status === 'PENDING_DISPOSITION'))
+const onlyPending = ref(false)
 const uncertain = ref(false)
 const ready = computed(() => !uncertain.value && rows.value.length > 0 && verified.value === rows.value.length && !props.release.openBlockers.length)
 const recordable = computed(() => props.control && props.release.status === 'LOCKED')
@@ -180,9 +186,13 @@ function resolve(copy: ExternalCopyDisposition) {
       </div>
     </article>
 
+    <ReleaseClaims v-if="canClaim && ['OPEN', 'CLOSED', 'INVALIDATED'].includes(release.status)"
+      :key="[release.workspaceId, release.id, release.lockVersion].join('/')" :api="api" :release="release" />
     <article v-if="release.dispositions.length" class="panel">
-      <h2>外部副本处置</h2>
-      <section v-for="copy in release.dispositions" :key="copy.id" class="dist-row">
+      <h2>外部副本处置 · 待处置 {{ pendingCopies.length }} / {{ release.dispositions.length }}</h2>
+      <p class="muted">撤回会停止平台内的访问。外部副本仍需人工停用或收回，并登记核实证据。</p>
+      <label v-if="pendingCopies.length"><input v-model="onlyPending" type="checkbox" />仅看待处置</label>
+      <section v-for="copy in onlyPending && pendingCopies.length ? pendingCopies : release.dispositions" :key="copy.id" class="dist-row">
         <div>
           <strong>{{ copy.targetIdentity }}</strong>
           <p class="muted">{{ copy.entryUrl }} · 版本 {{ copy.assetVersionId }}</p>
@@ -219,7 +229,8 @@ function resolve(copy: ExternalCopyDisposition) {
       </section>
     </article>
     <form v-if="recordable && !stale" ref="form" class="panel release-form" @submit.prevent="submitReceipt">
-      <h2>录入人工渠道回执</h2>
+      <h2>人工登记渠道回执</h2>
+      <p class="muted">请先在目标渠道完成投放和核验，再登记回执。保存回执不会自动上传或投放内容。</p>
       <div class="config-grid">
         <label>内容项<select v-model="receiptForm.releaseItemId" required :disabled="busy"><option value="" disabled>请选择内容项</option><option v-for="item in release.items" :key="item.id" :value="item.id">{{ item.title }}</option></select></label>
         <label>核验结论<select v-model="receiptForm.status" name="verdict" required :disabled="busy"><option value="" disabled>请选择结论</option><option value="VERIFIED">已核验通过</option><option value="REJECTED">核验拒绝</option></select></label>

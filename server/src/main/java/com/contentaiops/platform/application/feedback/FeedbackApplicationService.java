@@ -12,6 +12,7 @@ import com.contentaiops.platform.application.port.out.asset.AssetVersionReposito
 import com.contentaiops.platform.application.port.out.distribution.DistributionRepository;
 import com.contentaiops.platform.application.port.out.feedback.FeedbackRepository;
 import com.contentaiops.platform.application.port.out.planning.PlanningRepository;
+import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
 import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.application.workspace.WorkspaceContext;
 import com.contentaiops.platform.domain.asset.AssetStatus;
@@ -31,9 +32,14 @@ import com.contentaiops.platform.domain.planning.PreparationPlan;
 import com.contentaiops.platform.domain.planning.RequirementSnapshot;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import java.time.Clock;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -50,6 +56,8 @@ public class FeedbackApplicationService {
     private final WorkspaceAccessService access;
     private final AuditService audit;
     private final Clock clock;
+    /** 以空间配置为准确定登记日期，不依赖浏览器时钟。 */
+    private final WorkspaceRepository workspaces;
 
     /** 创建反馈应用服务并注入反馈、分发、计划、资产、权限、审计与时钟依赖。 */
     public FeedbackApplicationService(
@@ -61,7 +69,9 @@ public class FeedbackApplicationService {
             AssetVersionRepository versions,
             WorkspaceAccessService access,
             AuditService audit,
-            Clock clock) {
+            Clock clock,
+            WorkspaceRepository workspaces) {
+        this.workspaces = workspaces;
         this.feedbacks = feedbacks;
         this.distribution = distribution;
         this.planning = planning;
@@ -150,15 +160,129 @@ public class FeedbackApplicationService {
         return detail(feedback);
     }
 
-    /** 分页查询工作空间反馈列表，仅具备广泛阅读角色时可查看全部反馈。 */
+    /**
+     * 反馈查询条件，使用空间自然日。
+     * @param status 单一处理状态
+     * @param pending 仅查询未结案记录
+     * @param source 关联领取或直接登记
+     * @param scenario 精确场景名
+     * @param keyword 字面搜索词
+     * @param start 起始日，含
+     * @param end 截止日，含
+     */
+    public record Query(
+            FeedbackStatus status,
+            boolean pending,
+            String source,
+            String scenario,
+            String keyword,
+            LocalDate start,
+            LocalDate end) {
+        /** 分别取两端的本地零点，夏令时切换日也不会多算或漏算一小时。 */
+        FeedbackRepository.Filter filter(UUID workspaceId, UUID reporterId, ZoneId zone) {
+            if (start != null && end != null && start.isAfter(end)) {
+                throw new ApplicationExceptions.BadRequest("起始日不能晚于截止日");
+            }
+            if ((start != null && (start.getYear() < 1 || start.getYear() > 9999))
+                    || (end != null && (end.getYear() < 1 || end.getYear() > 9999))) {
+                throw new ApplicationExceptions.BadRequest("反馈日期超出有效范围");
+            }
+            Boolean linked =
+                    switch (source == null ? "" : source) {
+                        case "" -> null;
+                        case "linked" -> true;
+                        case "direct" -> false;
+                        default -> throw new ApplicationExceptions.BadRequest("反馈来源无效");
+                    };
+            return new FeedbackRepository.Filter(
+                    workspaceId,
+                    reporterId,
+                    status,
+                    pending,
+                    linked,
+                    scenario,
+                    keyword == null || keyword.isBlank() ? null : keyword.strip(),
+                    start == null ? null : start.atStartOfDay(zone).toOffsetDateTime(),
+                    end == null ? null : end.plusDays(1).atStartOfDay(zone).toOffsetDateTime());
+        }
+    }
+
+    /** 广域读者可汇总整个空间，其他成员只可查询本人登记的反馈。 */
+    private UUID reporter(UUID workspaceId, UUID actorId, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FEEDBACK_READ, request);
+        return context.membership().broadRead(WorkspacePermission.FEEDBACK_READ) ? null : actorId;
+    }
+
+    /** 仅在已鉴权且涉及日期换算时查询时区。 */
+    private ZoneId timezone(UUID workspaceId) {
+        return ZoneId.of(workspaces
+                .findById(workspaceId)
+                .orElseThrow(() -> new ApplicationExceptions.NotFound("工作空间不存在"))
+                .timezone());
+    }
+
+    /** 服务端筛选后取一页，未传日期的原有调用无需加载空间配置。 */
     @Transactional(readOnly = true)
     public PageResult<Feedback> list(
-            UUID workspaceId, FeedbackStatus status, PageRequest page, UUID actorId, RequestMetadata request) {
-        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.FEEDBACK_READ, request);
-        // 非运营/发布/查看角色仅能查询本人提交的反馈
-        UUID reporterId = context.membership().broadRead(WorkspacePermission.FEEDBACK_READ) ? null : actorId;
-        return PageResult.fromFetched(
-                feedbacks.list(workspaceId, reporterId, status, page.offset(), page.fetchSize()), page);
+            UUID workspaceId, Query query, PageRequest page, UUID actorId, RequestMetadata request) {
+        UUID reporterId = reporter(workspaceId, actorId, request);
+        ZoneId zone = query.start() == null && query.end() == null ? null : timezone(workspaceId);
+        var filter = query.filter(workspaceId, reporterId, zone);
+        return PageResult.fromFetched(feedbacks.list(filter, page.offset(), page.fetchSize()), page);
+    }
+
+    /**
+     * 可见反馈统计快照。
+     * @param start 区间首日
+     * @param end 区间末日
+     * @param timezone 空间时区
+     * @param observedAt 统计时刻
+     * @param counts 含零值的状态计数
+     * @param days 非空自然日计数
+     * @param scenarios 按频次降序的前五个场景
+     */
+    public record Report(
+            LocalDate start,
+            LocalDate end,
+            String timezone,
+            OffsetDateTime observedAt,
+            Map<String, Long> counts,
+            Map<String, Long> days,
+            Map<String, Long> scenarios) {}
+
+    /** 以服务端时钟划定最近若干日，全部时间按筛选后的实际首末日确定。 */
+    @Transactional(readOnly = true)
+    public Report report(UUID workspaceId, int period, String source, UUID actorId, RequestMetadata request) {
+        UUID reporterId = reporter(workspaceId, actorId, request);
+        if (period != 0 && period != 7 && period != 30 && period != 90) {
+            throw new ApplicationExceptions.BadRequest("统计周期仅支持 7、30、90 天或全部");
+        }
+        ZoneId zone = timezone(workspaceId);
+        var now = OffsetDateTime.now(clock.withZone(zone));
+        LocalDate today = now.toLocalDate();
+        var query = new Query(
+                null,
+                false,
+                source,
+                null,
+                null,
+                period == 0 ? null : today.minusDays(period - 1),
+                period == 0 ? null : today);
+        var counts = new LinkedHashMap<String, Long>();
+        for (FeedbackStatus status : FeedbackStatus.values()) counts.put(status.name(), 0L);
+        var days = new TreeMap<String, Long>();
+        var scenarios = new LinkedHashMap<String, Long>();
+        for (var group : feedbacks.aggregate(query.filter(workspaceId, reporterId, zone), zone.getId())) {
+            switch (group.dimension()) {
+                case "day" -> days.put(group.label(), group.amount());
+                case "status" -> counts.put(group.label(), group.amount());
+                case "scenario" -> scenarios.put(group.label(), group.amount());
+                default -> throw new IllegalStateException("未知反馈统计维度");
+            }
+        }
+        LocalDate start = period == 0 ? (days.isEmpty() ? today : LocalDate.parse(days.firstKey())) : query.start();
+        LocalDate end = period == 0 && !days.isEmpty() ? LocalDate.parse(days.lastKey()) : today;
+        return new Report(start, end, zone.getId(), now, counts, days, scenarios);
     }
 
     /** 查询单条反馈详情（含行动与时间线），并校验可见范围。 */

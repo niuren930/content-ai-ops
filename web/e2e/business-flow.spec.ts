@@ -239,7 +239,7 @@ test('浏览器贯通成员、上传、CSV、版本审核、制作返工、整�
       await expect(consumer.locator('.release-card')).toHaveCount(0)
       await expect(consumer.getByText('当前没有匹配你受众组的开放清单，或尚未到开放窗口。', { exact: true })).toBeVisible()
       for (const item of release.items) {
-        const receipt = publisher.locator('form').filter({ has: publisher.getByRole('heading', { name: '录入人工渠道回执' }) })
+        const receipt = publisher.locator('form').filter({ has: publisher.getByRole('heading', { name: '人工登记渠道回执' }) })
         await receipt.getByRole('combobox', { name: '内容项', exact: true }).selectOption(item.id)
         await expect(receipt.getByRole('button', { name: '保存回执' })).toBeDisabled()
         await receipt.getByLabel('核验结论').selectOption('VERIFIED')

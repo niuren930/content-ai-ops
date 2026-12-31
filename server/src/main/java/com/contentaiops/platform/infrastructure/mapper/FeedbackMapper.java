@@ -1,5 +1,6 @@
 package com.contentaiops.platform.infrastructure.mapper;
 
+import com.contentaiops.platform.application.port.out.feedback.FeedbackRepository;
 import com.contentaiops.platform.infrastructure.persistence.entity.FeedbackRows;
 import java.util.List;
 import java.util.UUID;
@@ -31,24 +32,60 @@ public interface FeedbackMapper {
             @Param("reporterId") UUID reporterId,
             @Param("requestKey") UUID requestKey);
 
-    /** 按工作空间分页查询反馈，可按反馈人和状态过滤，结果按更新时间倒序、ID 升序排列。 */
-    @Select(
+    /** 统一授权和筛选条件，关键词中的百分号与下划线按字面匹配。 */
+    String SCOPE =
             """
-            <script>
-            SELECT * FROM feedback
-            WHERE workspace_id = #{workspaceId}
-              <if test="reporterId != null">AND reporter_id = #{reporterId}</if>
-              <if test="status != null">AND status = #{status}</if>
+            WHERE workspace_id = #{filter.workspaceId}
+              <if test="filter.reporterId != null">AND reporter_id = #{filter.reporterId}</if>
+              <if test="filter.status != null">AND status = #{filter.status}</if>
+              <if test="filter.pending">AND status IN ('OPEN', 'TRIAGED', 'ACTIONED')</if>
+              <if test="filter.linked != null">AND (claim_id IS NOT NULL) = #{filter.linked}</if>
+              <if test="filter.since != null">AND created_at >= #{filter.since}</if>
+              <if test="filter.until != null">AND created_at &lt; #{filter.until}</if>
+              <if test="filter.scenario != null">AND scenario = #{filter.scenario}</if>
+              <if test="filter.keyword != null">
+                AND EXISTS (SELECT FROM unnest(ARRAY[scenario, content, asset_id::text, asset_version_id::text,
+                            release_id::text, claim_id::text]) AS field(value)
+                            WHERE strpos(lower(field.value), lower(#{filter.keyword})) > 0)
+              </if>
+            """;
+
+    /** 按更新时间倒序、ID 升序稳定分页。 */
+    @Select(
+            "<script> SELECT * FROM feedback " + SCOPE
+                    + """
             ORDER BY updated_at DESC, id
             LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
     List<FeedbackRows.FeedbackRow> list(
-            @Param("workspaceId") UUID workspaceId,
-            @Param("reporterId") UUID reporterId,
-            @Param("status") String status,
-            @Param("offset") long offset,
-            @Param("limit") int limit);
+            @Param("filter") FeedbackRepository.Filter filter, @Param("offset") long offset, @Param("limit") int limit);
+
+    /** 同频场景沿用明细中首次出现的顺序，避免前五名随查询变化。 */
+    @Select(
+            """
+            <script>
+            WITH scoped AS (
+                SELECT (created_at AT TIME ZONE #{zone})::date AS day, status, scenario,
+                       row_number() OVER (ORDER BY updated_at DESC, id) AS position
+                FROM feedback
+            """
+                    + SCOPE
+                    + """
+            ), ranked AS (
+                SELECT scenario, count(*) AS amount, min(position) AS first_seen
+                FROM scoped GROUP BY scenario ORDER BY amount DESC, first_seen LIMIT 5
+            ), groups AS (
+                SELECT 'day' AS dimension, day::text AS label, count(*) AS amount, NULL::bigint AS first_seen
+                FROM scoped GROUP BY day
+                UNION ALL SELECT 'status', status, count(*), NULL FROM scoped GROUP BY status
+                UNION ALL SELECT 'scenario', scenario, amount, first_seen FROM ranked
+            )
+            SELECT dimension, label, amount FROM groups ORDER BY amount DESC, first_seen
+            </script>
+            """)
+    List<FeedbackRepository.Group> aggregate(
+            @Param("filter") FeedbackRepository.Filter filter, @Param("zone") String zone);
 
     /** 新增反馈记录及其状态、幂等请求键与乐观锁版本号。 */
     @Insert(

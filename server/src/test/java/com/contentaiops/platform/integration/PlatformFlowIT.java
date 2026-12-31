@@ -4215,6 +4215,23 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.data.downloadable").value(true))
                 .andReturn();
         String claimId = dataValue(claimed, "id");
+        String claimsRoot = "/api/v1/workspaces/" + workspaceId + "/claims";
+        String reportUrl = claimsRoot + "/report?releaseId=" + releaseId;
+        mockMvc.perform(get("/api/v1/workspaces/" + workspaceId + "/claim-catalog")
+                        .header("satoken", consumer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].myClaims['" + releaseItemId + "']")
+                        .value(claimId));
+        mockMvc.perform(get(reportUrl).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].claimed").value(1))
+                .andExpect(jsonPath("$.data[0].confirmed").value(0));
+        mockMvc.perform(get(claimsRoot + "?mine=true").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+        mockMvc.perform(get(claimsRoot + "?confirmed=true").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(0));
         mockMvc.perform(get(
                                 "/api/v1/workspaces/{workspaceId}/claims/{claimId}/files/{fileId}/content",
                                 workspaceId,
@@ -4230,6 +4247,24 @@ class PlatformFlowIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("note", "已用于顾问培训"))))
                 .andExpect(status().isOk());
+        // 同一条领取重复确认使用时，名单和统计仍按领取去重。
+        mockMvc.perform(post(claimsRoot + "/" + claimId + "/confirm-use")
+                        .header("satoken", consumer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("note", "再次用于培训"))))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(reportUrl).header("satoken", consumer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].releaseItemId").value(releaseItemId))
+                .andExpect(jsonPath("$.data[0].claimed").value(1))
+                .andExpect(jsonPath("$.data[0].confirmed").value(1))
+                .andExpect(jsonPath("$.data[0].invalidated").value(0));
+        mockMvc.perform(get(claimsRoot + "?confirmed=true&mine=true&size=1")
+                        .param("keyword", "期中案例")
+                        .header("satoken", consumer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(claimId))
+                .andExpect(jsonPath("$.data.hasMore").value(false));
         MvcResult feedback = mockMvc.perform(post("/api/v1/workspaces/" + workspaceId + "/feedback")
                         .header("satoken", consumer)
                         .header("Idempotency-Key", UUID.randomUUID())
@@ -4250,6 +4285,7 @@ class PlatformFlowIT {
                 .path("id")
                 .asText();
         var ownerId = currentMembership(owner, workspaceId).path("userId").asText();
+        verifyFeedbackReport(workspaceId, owner, ownerId, consumer, feedbackId);
         MvcResult nextPlan = mockMvc.perform(post(plansRoot)
                         .header("satoken", owner)
                         .header("Idempotency-Key", UUID.randomUUID())
@@ -4298,6 +4334,15 @@ class PlatformFlowIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("INVALIDATED"))
                 .andExpect(jsonPath("$.data.dispositions[0].status").value("PENDING_DISPOSITION"));
+        mockMvc.perform(get(reportUrl).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].confirmed").value(1))
+                .andExpect(jsonPath("$.data[0].invalidated").value(1));
+        mockMvc.perform(get(claimsRoot + "?confirmed=true&invalidated=true&releaseId=" + releaseId)
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(claimId))
+                .andExpect(jsonPath("$.data.items[0].invalidationReason").value("内容发现需补充授权"));
         mockMvc.perform(get("/api/v1/workspaces/{workspaceId}/claims/{claimId}", workspaceId, claimId)
                         .header("satoken", consumer))
                 .andExpect(status().isOk())
@@ -4315,6 +4360,100 @@ class PlatformFlowIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.counts.releases").value(1))
                 .andExpect(jsonPath("$.data.fileManifest[0].sha256").isNotEmpty());
+        String second = registerAndLogin("report-second-consumer");
+        String secondId = addMember(owner, workspaceId, second, List.of("CONSUMER"))
+                .path("userId")
+                .asText();
+        mockMvc.perform(get(reportUrl).header("satoken", second))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+        updateMember(owner, workspaceId, secondId, List.of("CONSUMER"), "DISABLED", 0)
+                .andExpect(status().isOk());
+        mockMvc.perform(get(reportUrl).header("satoken", second)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/workspaces/" + workspaceId + "/feedback/report")
+                        .header("satoken", second))
+                .andExpect(status().isForbidden());
+    }
+
+    /** 用真实领取反馈与另一提交人的直接反馈对账，覆盖夏令时短日、来源、待办和跨页筛选。 */
+    private void verifyFeedbackReport(
+            String workspaceId, String owner, String ownerId, String consumer, String feedbackId) throws Exception {
+        String root = "/api/v1/workspaces/" + workspaceId + "/feedback";
+        mockMvc.perform(get(root + "/report?period=7&source=linked").header("satoken", consumer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.counts.OPEN").value(1))
+                .andExpect(jsonPath("$.data.counts.REJECTED").value(0))
+                .andExpect(jsonPath("$.data.timezone").value("UTC"));
+        var transaction = lifecycleTransactions.getTransaction(null);
+        try {
+            jdbcTemplate.update(
+                    "UPDATE workspace SET timezone = 'America/New_York' WHERE id = ?", UUID.fromString(workspaceId));
+            jdbcTemplate.update(
+                    "UPDATE feedback SET created_at = '2026-03-08 05:00:00Z' WHERE id = ?",
+                    UUID.fromString(feedbackId));
+            jdbcTemplate.update(
+                    """
+                    INSERT INTO feedback (id, workspace_id, asset_id, asset_version_id, scenario, content,
+                       reporter_id, status, resolution, request_key, created_at, updated_by, updated_at)
+                    SELECT gen_random_uuid(), workspace_id, asset_id, asset_version_id,
+                       CASE WHEN n = 1 THEN scenario ELSE scenario || '新版' END, '反馈%_' || n,
+                       ?, CASE WHEN n = 2 THEN 'CLOSED' ELSE 'ACTIONED' END, '', gen_random_uuid(),
+                       '2026-03-09 03:59:57Z'::timestamptz + n * interval '1 second', updated_by, updated_at
+                    FROM feedback CROSS JOIN generate_series(1,3) AS n WHERE id = ?
+                    """,
+                    UUID.fromString(ownerId), UUID.fromString(feedbackId));
+            mockMvc.perform(get(root + "/report?period=0").header("satoken", consumer))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.counts.OPEN").value(1))
+                    .andExpect(jsonPath("$.data.counts.ACTIONED").value(0))
+                    .andExpect(jsonPath("$.data.end").value("2026-03-08"))
+                    .andExpect(jsonPath("$.data.scenarios[0].count").value(1));
+            mockMvc.perform(get(root + "/report?period=0").header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.days['2026-03-08']").value(3))
+                    .andExpect(jsonPath("$.data.days['2026-03-09']").value(1))
+                    .andExpect(jsonPath("$.data.counts.ACTIONED").value(2))
+                    .andExpect(jsonPath("$.data.counts.CLOSED").value(1))
+                    .andExpect(jsonPath("$.data.scenarios.length()").value(2))
+                    .andExpect(jsonPath("$.data.scenarios[0].count").value(2));
+            mockMvc.perform(get(root + "/report?period=0&source=direct").header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.counts.OPEN").value(0))
+                    .andExpect(jsonPath("$.data.days['2026-03-08']").value(2))
+                    .andExpect(jsonPath("$.data.scenarios[0].scenario").value("顾问培训使用新版"));
+            String range = "?start=2026-03-08&end=2026-03-08";
+            mockMvc.perform(get(root + range).header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.items.length()").value(3));
+            mockMvc.perform(get(root + range + "&pending=true&size=1").header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.hasMore").value(true));
+            mockMvc.perform(get(root + range + "&pending=true&size=1&page=1").header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.items.length()").value(1))
+                    .andExpect(jsonPath("$.data.hasMore").value(false));
+            mockMvc.perform(get(root + range)
+                            .param("scenario", "顾问培训使用")
+                            .param("keyword", "%_")
+                            .header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.items.length()").value(1))
+                    .andExpect(jsonPath("$.data.items[0].content").value("反馈%_1"));
+            mockMvc.perform(get(root + range + "&source=linked").header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.items.length()").value(1))
+                    .andExpect(jsonPath("$.data.items[0].id").value(feedbackId));
+            mockMvc.perform(get(root + range + "&source=direct").header("satoken", consumer))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.items.length()").value(0));
+        } finally {
+            lifecycleTransactions.rollback(transaction);
+        }
+        mockMvc.perform(get(root + "?start=2026-03-09&end=2026-03-08").header("satoken", owner))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get(root + "/report?period=2").header("satoken", owner)).andExpect(status().isBadRequest());
+        mockMvc.perform(get(root + "/report?source=other").header("satoken", owner))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

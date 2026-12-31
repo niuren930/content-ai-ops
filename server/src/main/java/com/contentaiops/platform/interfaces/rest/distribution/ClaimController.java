@@ -12,6 +12,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.ContentDisposition;
@@ -88,8 +89,25 @@ public class ClaimController {
                 workspaceId, releaseId, itemId, requestKey, user.requireId(), RequestMetadataFactory.current())));
     }
 
+    /** 以领取记录为单位按清单内容项汇总，已确认与已失效可以重叠。 */
+    @GetMapping("/claims/report")
+    public ApiResponse<List<DistributionResponses.ClaimCount>> claimReport(
+            @PathVariable UUID workspaceId, @RequestParam UUID releaseId) {
+        return ApiResponse.success(
+                distribution
+                        .claimCounts(workspaceId, releaseId, user.requireId(), RequestMetadataFactory.current())
+                        .stream()
+                        .map(row -> new DistributionResponses.ClaimCount(
+                                row.releaseItemId(), row.claimed(), row.confirmed(), row.invalidated()))
+                        .toList());
+    }
+
     /**
      * 分页查询领取记录，可按发布清单筛选；普通消费者仅能看到本人领取。
+     * @param mine 仅限本人
+     * @param confirmed 仅限已确认使用
+     * @param invalidated 仅限已失效
+     * @param keyword 领取关联标识或标题
      *
      * @param workspaceId 工作空间 ID
      * @param releaseId 发布清单 ID 筛选条件，可为空
@@ -101,12 +119,20 @@ public class ClaimController {
     public ApiResponse<PageResponse<DistributionResponses.ClaimView>> claims(
             @PathVariable UUID workspaceId,
             @RequestParam(required = false) UUID releaseId,
+            @RequestParam(defaultValue = "false") boolean mine,
+            @RequestParam(defaultValue = "false") boolean confirmed,
+            @RequestParam(defaultValue = "false") boolean invalidated,
+            @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
         return ApiResponse.success(PageResponse.from(
                 distribution.listClaims(
                         workspaceId,
                         releaseId,
+                        mine,
+                        confirmed,
+                        invalidated,
+                        keyword,
                         new PageRequest(page, size),
                         user.requireId(),
                         RequestMetadataFactory.current()),

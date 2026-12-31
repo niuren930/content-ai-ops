@@ -175,10 +175,23 @@ public class DistributionRepositoryImpl implements DistributionRepository {
 
     /** 按可选领取人与发布清单分页查询领取记录。 */
     @Override
-    public List<Claim> listClaims(UUID workspaceId, UUID consumerId, UUID releaseId, long offset, int limit) {
-        return mapper.listClaims(workspaceId, consumerId, releaseId, offset, limit).stream()
+    public List<Claim> listClaims(
+            UUID workspaceId, UUID consumerId, UUID releaseId, ClaimFilter filter, long offset, int limit) {
+        return mapper.listClaims(workspaceId, consumerId, releaseId, filter, offset, limit).stream()
                 .map(this::claim)
                 .toList();
+    }
+
+    /** 按领取可见性返回清单聚合。 */
+    @Override
+    public List<ClaimCount> claimCounts(UUID workspaceId, UUID consumerId, UUID releaseId) {
+        return mapper.claimCounts(workspaceId, consumerId, releaseId);
+    }
+
+    /** 空目录不生成空的 SQL 列表。 */
+    @Override
+    public List<OwnClaim> ownClaims(UUID workspaceId, UUID actorId, List<UUID> releaseIds) {
+        return releaseIds.isEmpty() ? List.of() : mapper.ownClaims(workspaceId, actorId, releaseIds);
     }
 
     /** 写入受控领取记录。 */

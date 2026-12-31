@@ -46,7 +46,7 @@ export function inScope({ row, date }: ReturnType<typeof datedFeedback>[number],
 }
 
 /** 将连续自然日分成至多十组，补齐无反馈的日期，末组截到截止日。 */
-export function trendBuckets(rows: ReturnType<typeof datedFeedback>, { start, end }: FeedbackScope) {
+export function trendBuckets(rows: Array<{ date: string, count?: number }>, { start, end }: FeedbackScope) {
   const first = Date.parse(start)
   const days = (Date.parse(end) - first) / dayMs + 1
   const step = Math.ceil(days / 10)
@@ -55,9 +55,9 @@ export function trendBuckets(rows: ReturnType<typeof datedFeedback>, { start, en
     end: shiftDate(start, Math.min(days, (index + 1) * step) - 1),
     count: 0,
   }))
-  for (const { date } of rows) {
+  for (const { date, count = 1 } of rows) {
     const bucket = buckets[Math.floor((Date.parse(date) - first) / dayMs / step)]
-    if (bucket) bucket.count++
+    if (bucket) bucket.count += count
   }
   return { step, buckets, peak: Math.max(1, ...buckets.map(item => item.count)) }
 }

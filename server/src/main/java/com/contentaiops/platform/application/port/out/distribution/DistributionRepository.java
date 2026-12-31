@@ -188,11 +188,43 @@ public interface DistributionRepository {
      * @param workspaceId 工作空间 ID
      * @param consumerId 消费者 ID，为空时查询全部消费者
      * @param releaseId 发布清单 ID，为空时不过滤
+     * @param filter 领取历史筛选
      * @param offset 跳过的记录数
      * @param limit 最多返回的记录数
      * @return 领取记录列表
      */
-    List<Claim> listClaims(UUID workspaceId, UUID consumerId, UUID releaseId, long offset, int limit);
+    List<Claim> listClaims(
+            UUID workspaceId, UUID consumerId, UUID releaseId, ClaimFilter filter, long offset, int limit);
+
+    /**
+     * 领取历史条件，不改变当前访问资格的实时判定。
+     * @param confirmed 仅保留曾经确认使用的记录
+     * @param invalidated 仅保留已失效记录
+     * @param keyword 清单、内容或关联标识中的字面片段
+     */
+    record ClaimFilter(boolean confirmed, boolean invalidated, String keyword) {}
+
+    /**
+     * 同一领取重复确认使用也只计一次。
+     * @param releaseItemId 清单内容项
+     * @param claimed 领取记录总数，含失效记录
+     * @param confirmed 有确认使用事件的领取记录数
+     * @param invalidated 已失效领取记录数
+     */
+    record ClaimCount(UUID releaseItemId, long claimed, long confirmed, long invalidated) {}
+
+    /** 按当前成员可见范围统计单个清单。 */
+    List<ClaimCount> claimCounts(UUID workspaceId, UUID consumerId, UUID releaseId);
+
+    /**
+     * 目录只需要本人最近的领取标识，无需载入文件与事件。
+     * @param releaseItemId 已领取的清单内容项
+     * @param claimId 本人领取记录
+     */
+    record OwnClaim(UUID releaseItemId, UUID claimId) {}
+
+    /** 批量查询当前目录页内本人的领取标识。 */
+    List<OwnClaim> ownClaims(UUID workspaceId, UUID actorId, List<UUID> releaseIds);
 
     /**
      * 新建领取记录。

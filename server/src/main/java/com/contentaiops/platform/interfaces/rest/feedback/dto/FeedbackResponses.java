@@ -1,17 +1,60 @@
 package com.contentaiops.platform.interfaces.rest.feedback.dto;
 
+import com.contentaiops.platform.application.feedback.FeedbackApplicationService;
 import com.contentaiops.platform.application.feedback.FeedbackDetail;
 import com.contentaiops.platform.domain.feedback.Feedback;
 import com.contentaiops.platform.domain.feedback.FeedbackAction;
 import com.contentaiops.platform.domain.feedback.FeedbackEvent;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** 反馈、行动与时间线响应。 */
 public final class FeedbackResponses {
     /** 工具类不允许实例化。 */
     private FeedbackResponses() {}
+
+    /**
+     * 高频场景按数组传递，纯数字名称也能保留排名。
+     * @param scenario 场景原文
+     * @param count 登记条数
+     */
+    public record Scenario(String scenario, long count) {}
+
+    /**
+     * 统计响应只传递汇总值。
+     * @param start 首日
+     * @param end 末日
+     * @param timezone 工作空间时区
+     * @param observedAt 统计时刻
+     * @param counts 各状态条数
+     * @param days 各登记日条数，省略零值
+     * @param scenarios 高频场景排名
+     */
+    public record Report(
+            LocalDate start,
+            LocalDate end,
+            String timezone,
+            OffsetDateTime observedAt,
+            Map<String, Long> counts,
+            Map<String, Long> days,
+            List<Scenario> scenarios) {
+        /** 在接口边界固定排名顺序。 */
+        public static Report from(FeedbackApplicationService.Report report) {
+            return new Report(
+                    report.start(),
+                    report.end(),
+                    report.timezone(),
+                    report.observedAt(),
+                    report.counts(),
+                    report.days(),
+                    report.scenarios().entrySet().stream()
+                            .map(entry -> new Scenario(entry.getKey(), entry.getValue()))
+                            .toList());
+        }
+    }
 
     /** 反馈主体响应视图，包含绑定信息、状态、解决结果与并发版本号。 */
     public record FeedbackView(

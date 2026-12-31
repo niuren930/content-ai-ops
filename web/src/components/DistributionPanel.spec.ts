@@ -18,6 +18,7 @@ function api(overrides: Partial<Record<keyof PlatformApi, unknown>>) {
 }
 
 const catalog: CatalogView = {
+  myClaims: {},
   releaseId: 'release-1',
   status: 'OPEN',
   title: '期中顾问资料',
@@ -266,7 +267,8 @@ describe('DistributionPanel', () => {
   it('区分本人和团队领取，切换记录不会带入使用说明', async () => {
     const other = { ...owned, id: 'other', consumerId: 'colleague', releaseItemId: 'other-item' }
     const client = api({
-      listClaimCatalog: async () => page([catalog]), listClaims: async () => page([owned, other]),
+      listClaimCatalog: async () => page([{ ...catalog, myClaims: { 'item-1': 'mine' } }]),
+      listClaims: async (_space: string, _release: string, _index: number, _size: number, filter: { mine: boolean }) => page(filter.mine ? [owned] : [owned, other]),
       getClaim: async (_space: string, id: string) => id === 'other' ? other : owned,
     })
     const wrapper = await render(client, ['CLAIM_READ', 'CLAIM_USE'])
@@ -280,6 +282,7 @@ describe('DistributionPanel', () => {
     expect(wrapper.find('.claim-detail form').exists()).toBe(false)
     expect(wrapper.find('.dist-row button').exists()).toBe(false)
     await wrapper.get('[aria-label="筛选领取记录"]').setValue('mine')
+    await flushPromises()
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     await click(wrapper, '查看详情')
     expect(wrapper.get<HTMLInputElement>('.claim-detail input').element.value).toBe('')
@@ -301,6 +304,78 @@ describe('DistributionPanel', () => {
     expect(wrapper.get('tbody').text()).toContain('已失效')
     expect(wrapper.find('.claim-detail form').exists()).toBe(false)
     expect(wrapper.find('.dist-row button').exists()).toBe(false)
+  })
+
+  it('按需加载领取分组，区分未领取内容和待处置副本，撤权后隐藏名单', async () => {
+    const pending = { id: 'copy', releaseId: release.id, releaseItemId: owned.releaseItemId,
+      assetVersionId: owned.assetVersionId, targetIdentity: '未收回渠道', entryUrl: '', status: 'PENDING_DISPOSITION' as const,
+      note: '', lockVersion: 0 }
+    const row: ReleaseView = { ...release, status: 'INVALIDATED',
+      items: [...release.items, { ...release.items[0]!, id: 'unused', title: '未发放讲义' }],
+      dispositions: [pending, { ...pending, id: 'done', targetIdentity: '已收回渠道', status: 'VERIFIED' }] }
+    const claimReport = vi.fn(async () => [{ releaseItemId: owned.releaseItemId, claimed: 1, confirmed: 1, invalidated: 1 }])
+    const listClaims = vi.fn(async () => page([{ ...owned, status: 'INVALIDATED', invalidationReason: '授权已撤回' }]))
+    const wrapper = await render(api({ listReleases: async () => page([row]), getRelease: async () => row, claimReport, listClaims }),
+      ['RELEASE_READ', 'CLAIM_READ'])
+    expect(claimReport).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('外部副本处置 · 待处置 1 / 2')
+    await wrapper.get('input[type="checkbox"]').setValue(true)
+    expect(wrapper.text()).toContain('未收回渠道')
+    expect(wrapper.text()).not.toContain('已收回渠道')
+    await click(wrapper, '查看领取情况')
+    expect(claimReport).toHaveBeenCalledExactlyOnceWith(release.workspaceId, release.id)
+    await click(wrapper, '未领取内容项 · 1')
+    expect(wrapper.text()).toContain('未发放讲义 · 版本')
+    expect(listClaims).not.toHaveBeenCalled()
+    await click(wrapper, '已确认使用 · 1')
+    expect(listClaims).toHaveBeenLastCalledWith(release.workspaceId, release.id, 0, 10, { confirmed: true, invalidated: false })
+    expect(wrapper.text()).toContain('授权已撤回')
+    await click(wrapper, '已失效 · 1')
+    expect(listClaims).toHaveBeenLastCalledWith(release.workspaceId, release.id, 0, 10, { confirmed: false, invalidated: true })
+    await wrapper.setProps({ permissions: ['RELEASE_READ'] })
+    expect(wrapper.text()).not.toContain('查看领取情况')
+    expect(wrapper.text()).not.toContain('授权已撤回')
+  })
+
+  it('目录不预读团队历史，领取列表按需翻页，搜索后回到第一页', async () => {
+    const listClaims = vi.fn().mockResolvedValueOnce({ ...page([owned]), hasMore: true })
+      .mockResolvedValueOnce(page([{ ...owned, id: 'two', title: '第二页领取' }]))
+      .mockResolvedValueOnce(page([owned]))
+    const wrapper = await render(api({ listClaims }), ['CLAIM_READ'])
+    expect(listClaims).not.toHaveBeenCalled()
+    await click(wrapper, '领取记录')
+    expect(listClaims).toHaveBeenCalledTimes(1)
+    await wrapper.get('[aria-label="下一页"]').trigger('click')
+    await flushPromises()
+    expect(listClaims).toHaveBeenLastCalledWith(release.workspaceId, '', 1, 12, expect.any(Object))
+    expect(wrapper.get('tbody').text()).toContain('第二页领取')
+    await wrapper.get('[aria-label="搜索领取记录"]').setValue('期中')
+    await flushPromises()
+    expect(listClaims).toHaveBeenLastCalledWith(release.workspaceId, '', 0, 12, expect.objectContaining({ keyword: '期中' }))
+    expect(wrapper.get('tbody').text()).not.toContain('第二页领取')
+  })
+
+  it('动态访问筛选继续读取后续页，失效记录不能算作可访问', async () => {
+    const listClaims = vi.fn().mockResolvedValueOnce(page([owned]))
+      .mockResolvedValueOnce({ ...page([{ ...owned, status: 'INVALIDATED' }]), hasMore: true })
+      .mockResolvedValueOnce(page([{ ...owned, id: 'live', title: '仍可使用' }]))
+    const wrapper = await render(api({ listClaims }), ['CLAIM_READ'])
+    await click(wrapper, '领取记录')
+    await wrapper.get('[aria-label="筛选领取记录"]').setValue('可访问')
+    await flushPromises()
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    expect(wrapper.get('tbody').text()).toContain('仍可使用')
+    expect(listClaims).toHaveBeenCalledTimes(3)
+  })
+
+  it('访问资格筛选遇到重复页时停止请求，避免陷入无限翻页', async () => {
+    const listClaims = vi.fn(async () => ({ ...page([owned]), hasMore: true }))
+    const wrapper = await render(api({ listClaims }), ['CLAIM_READ'])
+    await click(wrapper, '领取记录')
+    await wrapper.get('[aria-label="筛选领取记录"]').setValue('当前不可访问')
+    await flushPromises()
+    expect(listClaims).toHaveBeenCalledTimes(3)
+    expect(wrapper.get('[role="alert"]').text()).toContain('领取分页没有返回新记录')
   })
 
   it('刷新渠道列表不请求详情，返回清单时恢复之前选择', async () => {
@@ -326,6 +401,7 @@ describe('DistributionPanel', () => {
     const wrapper = await render(api({ listReleases: async () => page([verified]), getRelease, recordReceipt }))
     await click(wrapper, '重新核验')
     const form = wrapper.get('form.release-form')
+    expect(form.text()).toContain('保存回执不会自动上传或投放内容')
     await form.findAll('select')[1]!.setValue('REJECTED')
     await form.get('input').setValue('目标')
     await form.findAll('input')[2]!.setValue('入口已停用')

@@ -45,8 +45,12 @@ import type {
   ExternalCopyDisposition,
   CatalogView,
   ClaimView,
+  ClaimCount,
+  ClaimQuery,
   ClaimEvent,
   FeedbackView,
+  FeedbackQuery,
+  FeedbackSummary,
   FeedbackStatus,
   FeedbackDetail,
   BusinessExport,
@@ -761,11 +765,18 @@ export class PlatformApi {
     )
   }
 
-  listClaims(workspaceId: string, releaseId = '', page = 0, size = 50) {
-    const filter = releaseId ? `&releaseId=${releaseId}` : ''
-    return this.client.request<PageResult<ClaimView>>(
-      `/workspaces/${workspaceId}/claims?page=${page}&size=${size}${filter}`,
-    )
+  /** 查阅单页领取历史，权限和下载资格由服务端独立计算。 */
+  listClaims(workspaceId: string, releaseId = '', page = 0, size = 50, filter: ClaimQuery = {}) {
+    const params = new URLSearchParams({ page: String(page), size: String(size) })
+    for (const [key, value] of Object.entries({ releaseId, ...filter })) {
+      if (value) params.set(key, String(value))
+    }
+    return this.client.request<PageResult<ClaimView>>(`/workspaces/${workspaceId}/claims?${params}`)
+  }
+
+  /** 仅在展开清单统计时汇总领取，不读取领取文件和事件。 */
+  claimReport(workspaceId: string, releaseId: string) {
+    return this.client.request<ClaimCount[]>(`/workspaces/${workspaceId}/claims/report?releaseId=${releaseId}`)
   }
 
   getClaim(workspaceId: string, claimId: string) {
@@ -795,11 +806,20 @@ export class PlatformApi {
     )
   }
 
-  listFeedback(workspaceId: string, status: FeedbackStatus | '' = '', page = 0, size = 50) {
-    const filter = status ? `&status=${status}` : ''
-    return this.client.request<PageResult<FeedbackView>>(
-      `/workspaces/${workspaceId}/feedback?page=${page}&size=${size}${filter}`,
-    )
+  /** 将队列筛选和图表范围传给服务端，避免浏览器扫描全部明细。 */
+  listFeedback(workspaceId: string, status: FeedbackStatus | '' = '', page = 0, size = 50, filter: FeedbackQuery = {}) {
+    const params = new URLSearchParams({ page: String(page), size: String(size) })
+    for (const [key, value] of Object.entries({ status, ...filter })) {
+      if (value) params.set(key, String(value))
+    }
+    return this.client.request<PageResult<FeedbackView>>(`/workspaces/${workspaceId}/feedback?${params}`)
+  }
+
+  /** 读取独立于队列搜索和分页的统计快照。 */
+  feedbackReport(workspaceId: string, period: number, source: FeedbackQuery['source']) {
+    const params = new URLSearchParams({ period: String(period) })
+    if (source) params.set('source', source)
+    return this.client.request<FeedbackSummary>(`/workspaces/${workspaceId}/feedback/report?${params}`)
   }
 
   createFeedback(

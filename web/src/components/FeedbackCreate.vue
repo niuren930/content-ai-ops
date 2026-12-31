@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { collectPages } from '../api/pagination'
 import { errorMessageOf } from '../api/feedback'
 import type { PlatformApi } from '../api/platform'
 import type { ClaimView, FeedbackDetail, WorkspacePermission } from '../types/api'
-import { distributionTime, matchesText, requestKeyForSubmission } from './distribution'
+import { distributionTime, requestKeyForSubmission } from './distribution'
 import RequestFeedback from './RequestFeedback.vue'
 
 const props = defineProps<{
@@ -29,6 +28,8 @@ const error = ref('')
 const loadError = ref('')
 const loading = ref(false)
 const retry = ref(0)
+const page = ref(0)
+const more = ref(false)
 const key = requestKeyForSubmission()
 let mounted = true
 onBeforeUnmount(() => { mounted = false })
@@ -37,21 +38,32 @@ const manual = reactive({ assetId: '', versionId: '', releaseId: '' })
 const scenario = ref('')
 const content = ref('')
 const selected = computed(() => claims.value.find(row => row.id === claimId.value))
-const options = computed(() => claims.value.filter(row => row.id === claimId.value ||
-  matchesText(keyword.value, row.title, row.assetVersionId, row.releaseId, row.id)))
 const canRead = computed(() => props.permissions.includes('CLAIM_READ'))
 const ready = computed(() => scenario.value.trim() && content.value.trim()
   && (claimId.value ? selected.value : manual.assetId.trim() && manual.versionId.trim()))
 
-watch([canRead, retry], async ([read], _, onCleanup) => {
+/** 新搜索重置页码，按需追加领取记录，普通登记人只查询本人。 */
+watch(keyword, () => { page.value = 0 }, { flush: 'sync' })
+watch([canRead, retry, keyword, page], async ([read], _, onCleanup) => {
   if (!read) return
   let live = true
   onCleanup(() => { live = false })
   loading.value = true
   loadError.value = ''
+  // 首屏搜索失败时只保留当前绑定，防止把上次的搜索结果当作本次匹配。
+  if (!page.value) {
+    claims.value = selected.value ? [selected.value] : []
+    more.value = false
+  }
   try {
-    const rows = await collectPages((page, size) => props.api.listClaims(props.workspaceId, '', page, size), item => item.id, () => live)
-    if (live) claims.value = rows.filter(row => row.consumerId === props.userId || props.permissions.includes('FEEDBACK_MANAGE'))
+    const manage = props.permissions.includes('FEEDBACK_MANAGE')
+    const result = await props.api.listClaims(props.workspaceId, '', page.value, 20, {
+      keyword: keyword.value.trim(), mine: !manage,
+    })
+    if (!live) return
+    const rows = result.items.filter(row => row.consumerId === props.userId || manage)
+    claims.value = [...new Map([...claims.value, ...rows].map(row => [row.id, row])).values()]
+    more.value = result.hasMore
   } catch (cause) {
     if (live) loadError.value = errorMessageOf(cause)
   } finally {
@@ -90,14 +102,15 @@ async function submit() {
     <fieldset class="form-stack" :disabled="busy">
       <template v-if="canRead">
         <RequestFeedback :error="loadError" reload-label="重新读取领取记录" @reload="retry++" />
-        <input v-if="claims.length > 6" v-model="keyword" type="search" aria-label="搜索领取记录" placeholder="搜索标题、版本或清单 ID" />
+        <input v-model="keyword" :disabled="busy" type="search" aria-label="搜索领取记录" placeholder="搜索标题、版本或清单 ID" />
         <label>从领取记录带入
           <select v-model="claimId" :disabled="loading">
             <option value="">{{ loading ? '正在读取领取记录…' : '不关联领取记录，手动填写版本' }}</option>
-            <option v-for="row in options" :key="row.id" :value="row.id">{{ row.title }} · {{ distributionTime(row.claimedAt, timezone) }} · {{ row.assetVersionId.slice(0,8) }}{{ row.consumerId === userId ? '' : ' · 团队' }}</option>
+            <option v-for="row in claims" :key="row.id" :value="row.id">{{ row.title }} · {{ distributionTime(row.claimedAt, timezone) }} · {{ row.assetVersionId.slice(0,8) }}{{ row.consumerId === userId ? '' : ' · 团队' }}</option>
           </select>
         </label>
-        <p v-if="!loading && !loadError && !options.length" class="muted">{{ keyword ? '没有匹配的领取记录' : '暂无领取记录，可直接填写资产和版本。' }}</p>
+        <button v-if="more && !loadError" type="button" class="quiet" :disabled="loading || busy" @click="page++">加载更多领取记录</button>
+        <p v-if="!loading && !loadError && !claims.length && !more" class="muted">{{ keyword ? '没有匹配的领取记录' : '暂无领取记录，可直接填写资产和版本。' }}</p>
       </template>
       <div v-if="selected" class="binding">
         <strong>{{ selected.title }}</strong>

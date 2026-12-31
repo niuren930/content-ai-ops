@@ -2450,6 +2450,29 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/claims/report":
+    get:
+      summary: "按清单内容项汇总领取与使用"
+      description: "需要 CLAIM_READ 权限，读取范围同领取记录。仅返回有可见领取记录的内容项，重复确认只计一次，已失效领取仍保留历史确认。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: claimReport
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: releaseId
+          in: query
+          required: true
+          description: "需要汇总的发布清单 ID。"
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: "可见领取统计，清单不存在或无可见记录时返回空数组。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseClaimReport' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
   "/api/v1/workspaces/{workspaceId}/claims":
     get:
       summary: "分页查询受控领取记录"
@@ -2458,6 +2481,22 @@ paths:
       tags: ["发布与领取"]
       operationId: listClaims
       parameters:
+        - name: mine
+          in: query
+          description: "仅查看本人领取，关闭时仍受现有权限限制。"
+          schema: { type: boolean, default: false }
+        - name: confirmed
+          in: query
+          description: "只返回有确认使用事件的领取，含后续失效的记录。"
+          schema: { type: boolean, default: false }
+        - name: invalidated
+          in: query
+          description: "只返回已失效领取，可与其他条件同时使用。"
+          schema: { type: boolean, default: false }
+        - name: keyword
+          in: query
+          description: "按清单或内容标题、领取人、版本、清单或领取标识做不区分大小写的字面包含搜索。"
+          schema: { type: string }
         - $ref: '#/components/parameters/WorkspacePathId'
         - name: releaseId
           in: query
@@ -2583,6 +2622,32 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/feedback/report":
+    get:
+      summary: "汇总可见反馈"
+      description: "需要 FEEDBACK_READ 权限，读取范围与反馈列表一致。按工作空间登记自然日汇总当前状态、趋势和前五个场景，不返回正文或提交人。"
+      security: [{ SaToken: [] }]
+      tags: ["反馈与导出"]
+      operationId: feedbackReport
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: period
+          in: query
+          description: "最近自然日数，含今天。0 表示全部时间，空集的首末日均为今天。"
+          schema: { type: integer, default: 30, enum: [0, 7, 30, 90] }
+        - name: source
+          in: query
+          description: "按是否关联领取筛选，linked 表示关联，direct 表示未关联，省略时不限。"
+          schema: { type: string, enum: [linked, direct] }
+      responses:
+        '200':
+          description: "可见反馈汇总"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseFeedbackReport' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
   "/api/v1/workspaces/{workspaceId}/feedback":
     get:
       summary: "分页查询使用反馈"
@@ -2591,6 +2656,30 @@ paths:
       tags: ["反馈与导出"]
       operationId: listFeedback
       parameters:
+        - name: source
+          in: query
+          description: "按是否关联领取筛选，linked 表示关联，direct 表示未关联，省略时不限。"
+          schema: { type: string, enum: [linked, direct] }
+        - name: pending
+          in: query
+          description: "仅看待处理、已分流和已转行动的记录，与状态条件取交集。"
+          schema: { type: boolean, default: false }
+        - name: scenario
+          in: query
+          description: "按场景原文精确匹配。"
+          schema: { type: string }
+        - name: keyword
+          in: query
+          description: "按场景、正文、资产、版本、清单或领取标识做不区分大小写的字面包含搜索。"
+          schema: { type: string }
+        - name: start
+          in: query
+          description: "登记起始日，按空间时区，含当天。"
+          schema: { type: string, format: date }
+        - name: end
+          in: query
+          description: "登记截止日，按空间时区，含当天，不能早于起始日。"
+          schema: { type: string, format: date }
         - $ref: '#/components/parameters/WorkspacePathId'
         - name: status
           in: query
@@ -6117,8 +6206,12 @@ components:
       description: "仅包含当前成员受众组可领取的开放清单，不暴露渠道回执和内部证据。"
       type: object
       additionalProperties: false
-      required: [releaseId, status, title, audience, channel, timezone, openFrom, openUntil, items]
+      required: [releaseId, status, title, audience, channel, timezone, openFrom, openUntil, items, myClaims]
       properties:
+        myClaims:
+          type: object
+          description: "当前目录中内容项 ID 到本人最近领取 ID 的映射，未领取的内容项省略。"
+          additionalProperties: { type: string, format: uuid }
         releaseId: { type: string, format: uuid, description: "开放发布清单 ID。" }
         status: { type: string, enum: [OPEN], description: "清单状态，目录项固定为 OPEN。" }
         title: { type: string, description: "清单标题。" }
@@ -6385,6 +6478,28 @@ components:
           required: [data]
           properties:
             data: { $ref: '#/components/schemas/ClaimCatalogPage', description: "接口返回的开放领取目录分页。" }
+    ClaimCount:
+      title: "清单内容项领取统计"
+      description: "同一领取可同时计入已确认使用和已失效。"
+      type: object
+      required: [releaseItemId, claimed, confirmed, invalidated]
+      properties:
+        releaseItemId: { type: string, format: uuid, description: "清单内容项 ID。" }
+        claimed: { type: integer, format: int64, minimum: 1, description: "历史领取记录数，含已失效。" }
+        confirmed: { type: integer, format: int64, minimum: 0, description: "有确认使用事件的领取记录数。" }
+        invalidated: { type: integer, format: int64, minimum: 0, description: "已失效的领取记录数。" }
+    ApiResponseClaimReport:
+      title: "清单领取统计响应"
+      description: "统一响应信封，data 为按内容项分组的可见领取计数。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: array
+              description: "至少有一条可见领取记录的清单内容项统计。"
+              items: { $ref: '#/components/schemas/ClaimCount' }
     ApiResponseClaimPage:
       title: "领取记录分页响应"
       description: "统一响应信封，data 为当前权限范围内的领取记录。"
@@ -6403,6 +6518,52 @@ components:
           required: [data]
           properties:
             data: { $ref: '#/components/schemas/ClaimEventPage', description: "接口返回的领取访问事件分页。" }
+    FeedbackScenarioCount:
+      title: "反馈场景统计"
+      description: "一个场景的登记总量。"
+      type: object
+      required: [scenario, count]
+      properties:
+        scenario: { type: string, description: "登记时填写的场景原文。" }
+        count: { type: integer, format: int64, minimum: 1, description: "区间内可见反馈条数。" }
+    FeedbackReport:
+      title: "使用反馈汇总"
+      description: "按当前成员读取权限、登记日期和来源计算的反馈快照。"
+      type: object
+      required: [start, end, timezone, observedAt, counts, days, scenarios]
+      properties:
+        start: { type: string, format: date, description: "统计首日，含当天。" }
+        end: { type: string, format: date, description: "统计末日，含当天。" }
+        timezone: { type: string, description: "工作空间时区。" }
+        observedAt: { type: string, format: date-time, description: "服务端统计时刻。" }
+        counts:
+          type: object
+          description: "按当前处理状态分组的反馈条数，无记录的状态返回零。"
+          required: [OPEN, TRIAGED, ACTIONED, CLOSED, REJECTED]
+          properties:
+            OPEN: { type: integer, format: int64, minimum: 0, description: "待处理条数。" }
+            TRIAGED: { type: integer, format: int64, minimum: 0, description: "已分流条数。" }
+            ACTIONED: { type: integer, format: int64, minimum: 0, description: "已转行动条数。" }
+            CLOSED: { type: integer, format: int64, minimum: 0, description: "已关闭条数。" }
+            REJECTED: { type: integer, format: int64, minimum: 0, description: "不采纳条数。" }
+        days:
+          type: object
+          description: "按工作空间自然日分组，键为 YYYY-MM-DD，省略没有反馈的日期。"
+          additionalProperties: { type: integer, format: int64, minimum: 1 }
+        scenarios:
+          type: array
+          description: "按反馈量降序排列的前五个场景，同量时按最近更新的反馈顺序排列。"
+          maxItems: 5
+          items: { $ref: '#/components/schemas/FeedbackScenarioCount' }
+    ApiResponseFeedbackReport:
+      title: "反馈汇总响应"
+      description: "统一响应信封，data 为可见反馈汇总。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/FeedbackReport', description: "当前成员可见的反馈汇总。" }
     ApiResponseFeedbackPage:
       title: "反馈分页响应"
       description: "统一响应信封，data 为使用反馈分页。"

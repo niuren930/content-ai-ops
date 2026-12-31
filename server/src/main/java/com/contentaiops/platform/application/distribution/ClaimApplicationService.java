@@ -108,10 +108,23 @@ public class ClaimApplicationService {
                 .limit(page.fetchSize())
                 .toList();
         PageResult<Release> pageResult = PageResult.fromFetched(ordered, page);
+        Map<UUID, UUID> owned = new LinkedHashMap<>();
+        for (var claim : distribution.ownClaims(
+                workspaceId,
+                actorId,
+                pageResult.items().stream().map(Release::id).toList())) {
+            owned.put(claim.releaseItemId(), claim.claimId());
+        }
         return new PageResult<>(
                 pageResult.items().stream()
-                        .map(release -> new AvailableReleaseView(
-                                release, lookup.currentRevision(release), lookup.currentItems(release)))
+                        .map(release -> {
+                            var items = lookup.currentItems(release);
+                            Map<UUID, UUID> myClaims = new LinkedHashMap<>();
+                            for (ReleaseItem item : items) {
+                                if (owned.containsKey(item.id())) myClaims.put(item.id(), owned.get(item.id()));
+                            }
+                            return new AvailableReleaseView(release, lookup.currentRevision(release), items, myClaims);
+                        })
                         .toList(),
                 pageResult.page(),
                 pageResult.size(),
@@ -295,8 +308,25 @@ public class ClaimApplicationService {
         }
     }
 
+    /** 服务端限定本人或全空间，客户端只能主动缩小读取范围。 */
+    private UUID consumer(UUID workspaceId, UUID actorId, boolean mine, RequestMetadata request) {
+        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_READ, request);
+        return !mine && context.membership().broadRead(WorkspacePermission.CLAIM_READ) ? null : actorId;
+    }
+
+    /** 只返回当前身份在该清单可读取的领取计数，空结果不泄露清单是否存在。 */
+    @Transactional(readOnly = true)
+    public List<DistributionRepository.ClaimCount> claimCounts(
+            UUID workspaceId, UUID releaseId, UUID actorId, RequestMetadata request) {
+        return distribution.claimCounts(workspaceId, consumer(workspaceId, actorId, false, request), releaseId);
+    }
+
     /**
      * 分页查询领取记录；管理类角色可查看全部，普通消费者仅能查看自己的领取。
+     * @param mine 仅限本人领取
+     * @param confirmed 仅限曾确认使用
+     * @param invalidated 仅限失效记录
+     * @param keyword 标题或关联标识搜索词
      *
      * @param workspaceId 工作空间 ID
      * @param releaseId 发布清单 ID 筛选条件，可为空
@@ -307,12 +337,20 @@ public class ClaimApplicationService {
      */
     @Transactional(readOnly = true)
     public PageResult<ClaimView> listClaims(
-            UUID workspaceId, UUID releaseId, PageRequest page, UUID actorId, RequestMetadata request) {
-        WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_READ, request);
-        // 运营、发布、只读角色可查看全部领取记录；其他角色限定为本人消费的领取
-        UUID consumerId = context.membership().broadRead(WorkspacePermission.CLAIM_READ) ? null : actorId;
+            UUID workspaceId,
+            UUID releaseId,
+            boolean mine,
+            boolean confirmed,
+            boolean invalidated,
+            String keyword,
+            PageRequest page,
+            UUID actorId,
+            RequestMetadata request) {
+        UUID consumerId = consumer(workspaceId, actorId, mine, request);
+        var filter = new DistributionRepository.ClaimFilter(
+                confirmed, invalidated, keyword == null || keyword.isBlank() ? null : keyword.strip());
         List<Claim> fetched =
-                distribution.listClaims(workspaceId, consumerId, releaseId, page.offset(), page.fetchSize());
+                distribution.listClaims(workspaceId, consumerId, releaseId, filter, page.offset(), page.fetchSize());
         PageResult<Claim> pageResult = PageResult.fromFetched(fetched, page);
         return new PageResult<>(
                 pageResult.items().stream().map(this::claimView).toList(),

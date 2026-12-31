@@ -1,5 +1,6 @@
 package com.contentaiops.platform.infrastructure.mapper;
 
+import com.contentaiops.platform.application.port.out.distribution.DistributionRepository;
 import com.contentaiops.platform.infrastructure.persistence.entity.DistributionRows;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -250,24 +251,86 @@ public interface DistributionMapper {
             @Param("consumerId") UUID consumerId,
             @Param("requestKey") UUID requestKey);
 
-    /** 按工作空间分页查询领取记录，可按领取人与发布清单过滤，按领取时间与 ID 排序。 */
+    /** 明细与统计统一限制空间、清单及领取人。 */
+    String CLAIM_SCOPE =
+            """
+            WHERE c.workspace_id = #{workspaceId}
+              <if test="consumerId != null">AND c.consumer_id = #{consumerId}</if>
+              <if test="releaseId != null">AND c.release_id = #{releaseId}</if>
+            """;
+
+    /** 以全部历史事件认定曾确认使用，不受详情页事件数量和撤回影响。 */
+    String CONFIRMED =
+            """
+            EXISTS (SELECT 1 FROM claim_access_event e WHERE e.workspace_id = c.workspace_id
+                    AND e.claim_id = c.id AND e.event_type = 'CONFIRMED_USE')
+            """;
+
+    /** 只在搜索时关联清单和内容，分页后仍由应用层检查实时下载资格。 */
     @Select(
             """
             <script>
-            SELECT * FROM content_claim
-            WHERE workspace_id = #{workspaceId}
-              <if test="consumerId != null">AND consumer_id = #{consumerId}</if>
-              <if test="releaseId != null">AND release_id = #{releaseId}</if>
-            ORDER BY claimed_at DESC, id
-            LIMIT #{limit} OFFSET #{offset}
+            SELECT c.* FROM content_claim c
+            <if test="filter.keyword != null">
+                JOIN release_revision r ON r.workspace_id = c.workspace_id AND r.id = c.release_revision_id
+                JOIN release_item i ON i.workspace_id = c.workspace_id AND i.id = c.release_item_id
+            </if>
+            """
+                    + CLAIM_SCOPE
+                    + """
+            <if test="filter.keyword != null">
+                AND EXISTS (SELECT FROM unnest(ARRAY[r.title, i.title, c.consumer_id::text, c.asset_version_id::text,
+                            c.id::text, c.release_id::text]) AS field(value)
+                            WHERE strpos(lower(field.value), lower(#{filter.keyword})) > 0)
+            </if>
+            <if test="filter.invalidated">AND c.status = 'INVALIDATED'</if>
+            <if test="filter.confirmed">AND
+            """
+                    + CONFIRMED
+                    + """
+            </if>
+            ORDER BY c.claimed_at DESC, c.id LIMIT #{limit} OFFSET #{offset}
             </script>
             """)
     List<DistributionRows.ClaimRow> listClaims(
             @Param("workspaceId") UUID workspaceId,
             @Param("consumerId") UUID consumerId,
             @Param("releaseId") UUID releaseId,
+            @Param("filter") DistributionRepository.ClaimFilter filter,
             @Param("offset") long offset,
             @Param("limit") int limit);
+
+    /** 每条领取只参与一次计数，已确认与已失效可以重叠。 */
+    @Select(
+            """
+            <script>
+            SELECT c.release_item_id, count(*) AS claimed, count(*) FILTER (WHERE
+            """
+                    + CONFIRMED
+                    + """
+            ) AS confirmed, count(*) FILTER (WHERE c.status = 'INVALIDATED') AS invalidated
+            FROM content_claim c
+            """
+                    + CLAIM_SCOPE + " GROUP BY c.release_item_id ORDER BY c.release_item_id </script>")
+    List<DistributionRepository.ClaimCount> claimCounts(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("consumerId") UUID consumerId,
+            @Param("releaseId") UUID releaseId);
+
+    /** 仅取本人的记录，不让目录暴露同组其他成员的领取。 */
+    @Select(
+            """
+            <script>
+            SELECT DISTINCT ON (release_item_id) release_item_id, id AS claim_id FROM content_claim
+            WHERE workspace_id = #{workspaceId} AND consumer_id = #{actorId} AND release_id IN
+            <foreach collection="releaseIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+            ORDER BY release_item_id, claimed_at DESC, id
+            </script>
+            """)
+    List<DistributionRepository.OwnClaim> ownClaims(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("actorId") UUID actorId,
+            @Param("releaseIds") List<UUID> releaseIds);
 
     /** 插入受控领取记录。 */
     @Insert(
