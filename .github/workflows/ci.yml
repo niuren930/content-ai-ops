@@ -141,7 +141,7 @@ jobs:
       - name: 保留隔离验收报告和浏览器失败证据
         # 即使失败也保存合成日志、截图和轨迹；仅保留三天，包含合成账号的浏览器状态。
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: isolated-acceptance-evidence
           path: |
