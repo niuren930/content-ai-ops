@@ -24,6 +24,7 @@ import com.contentaiops.platform.domain.distribution.Release;
 import com.contentaiops.platform.domain.distribution.ReleaseItem;
 import com.contentaiops.platform.domain.distribution.ReleaseRevision;
 import com.contentaiops.platform.domain.file.ContentFile;
+import com.contentaiops.platform.domain.insights.Metric;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import java.time.Clock;
 import java.time.OffsetDateTime;
@@ -41,6 +42,9 @@ import org.springframework.transaction.support.TransactionOperations;
 /** 编排受众可见清单、受控领取、查看、下载和使用确认。 */
 @Service
 public class ClaimApplicationService {
+    /** 取用提交前与管理员停用操作串行，等待结束后复查资格。 */
+    private final com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository spaces;
+
     private final DistributionRepository distribution;
     private final ReleaseLookup lookup;
     private final ReleaseEligibility eligibility;
@@ -64,7 +68,9 @@ public class ClaimApplicationService {
             WorkspaceAccessService access,
             AuditService audit,
             Clock clock,
-            TransactionOperations transactions) {
+            TransactionOperations transactions,
+            com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository spaces) {
+        this.spaces = spaces;
         this.distribution = distribution;
         this.lookup = lookup;
         this.eligibility = eligibility;
@@ -167,6 +173,8 @@ public class ClaimApplicationService {
             }
             return claimView(existing);
         }
+        spaces.lockQualification(workspaceId);
+        context = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_USE, request);
         // 锁定发布清单行，确保领取判定期间清单状态和当前修订不被并发修改
         distribution.lockRelease(workspaceId, releaseId);
         Release release = lookup.requireRelease(workspaceId, releaseId);
@@ -230,6 +238,7 @@ public class ClaimApplicationService {
     @Transactional
     public ClaimView recordView(UUID workspaceId, UUID claimId, UUID actorId, RequestMetadata request) {
         Claim claim = requireOwnClaim(workspaceId, claimId, actorId, request);
+        spaces.lockQualification(workspaceId);
         // 查看先判断清单是否开放，避免在关闭后透露修订信息。
         Release release = requireActiveClaimRelease(claim, actorId, request);
         requireOpen(release, actorId, request);
@@ -255,6 +264,7 @@ public class ClaimApplicationService {
     @Transactional
     public ClaimView confirmUse(UUID workspaceId, UUID claimId, String note, UUID actorId, RequestMetadata request) {
         Claim claim = requireOwnClaim(workspaceId, claimId, actorId, request);
+        spaces.lockQualification(workspaceId);
         requireCurrentAccess(claim, actorId, request);
         String detail = note == null || note.isBlank() ? "确认已经使用领取内容" : note.trim();
         OffsetDateTime now = OffsetDateTime.now(clock);
@@ -282,6 +292,7 @@ public class ClaimApplicationService {
                 file,
                 "文件内容暂时不可读取",
                 () -> transactions.executeWithoutResult(status -> {
+                    spaces.lockQualification(workspaceId);
                     DownloadedFile.requireSameObject(
                             file, requireClaimFile(workspaceId, claimId, fileId, actorId, request));
                     distribution.appendClaimEvent(ClaimAccessEvent.create(
@@ -322,6 +333,135 @@ public class ClaimApplicationService {
     private UUID consumer(UUID workspaceId, UUID actorId, boolean mine, RequestMetadata request) {
         WorkspaceContext context = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_READ, request);
         return !mine && context.membership().broadRead(WorkspacePermission.CLAIM_READ) ? null : actorId;
+    }
+
+    /** 人员和单位统计共用相同的权限边界，明细另需成员管理权。 */
+    private boolean canReadProgressDetails(UUID workspaceId, UUID releaseId, UUID actorId, RequestMetadata request) {
+        var member = access.require(workspaceId, actorId, WorkspacePermission.CLAIM_READ, request)
+                .membership();
+        if (!member.broadRead(WorkspacePermission.CLAIM_READ) || !member.broadRead(WorkspacePermission.RELEASE_READ)) {
+            denyClaim(workspaceId, actorId, releaseId, "查看应领进度需要整个空间的清单和领取读取权限", AuditAction.CLAIM_ACCESS, request);
+        }
+        return member.isAdministrator();
+    }
+    /**
+     * 组织归属历史报表，明细与数量按同一个数据库快照生成。
+     * @param counts 单位汇总，历史未知时为空
+     * @param units 单位分页，未获授权或无快照时为空
+     */
+    public record UnitProgress(
+            DistributionRepository.UnitCounts counts, PageResult<DistributionRepository.UnitLine> units) {}
+
+    /** 只根据指定空间的开放修订汇总，不能根据今日成员推测历史。 */
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public UnitProgress unitProgress(
+            UUID workspaceId,
+            UUID releaseId,
+            PageRequest page,
+            UUID actorId,
+            RequestMetadata request,
+            DistributionRepository.UnitFilter filter) {
+        boolean details = canReadProgressDetails(workspaceId, releaseId, actorId, request);
+        var revision = lookup.currentRevision(lookup.requireRelease(workspaceId, releaseId));
+        var counts = distribution.unitCounts(workspaceId, revision.id());
+        if (counts == null || !details) return new UnitProgress(counts, null);
+        return new UnitProgress(
+                counts,
+                PageResult.fromFetched(
+                        distribution.unitLines(workspaceId, revision.id(), page.offset(), page.fetchSize(), filter),
+                        page));
+    }
+
+    /**
+     * 名单统计与待跟进分页取自同一快照，人员明细另需管理权限。
+     * @param counts 开放时名单的进度，历史清单无快照时为空
+     * @param missing 仅成员管理员可见的未领齐名单，未授权或无快照时为空
+     */
+    public record TargetProgress(
+            DistributionRepository.TargetCounts counts, PageResult<DistributionRepository.MissingRecipient> missing) {}
+
+    /** 清单与领取均须全空间读取，不从本人记录倒推团队进度；无名单时不使用今天的成员替代历史。 */
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public TargetProgress targetProgress(
+            UUID workspaceId, UUID releaseId, PageRequest page, UUID actorId, RequestMetadata request) {
+        boolean details = canReadProgressDetails(workspaceId, releaseId, actorId, request);
+        var revision = lookup.currentRevision(lookup.requireRelease(workspaceId, releaseId));
+        var counts = distribution.targetCounts(workspaceId, revision.id());
+        if (counts == null || !details) return new TargetProgress(counts, null);
+        return new TargetProgress(
+                counts,
+                PageResult.fromFetched(
+                        distribution.missingRecipients(workspaceId, revision.id(), page.offset(), page.fetchSize()),
+                        page));
+    }
+
+    /** 以同一冻结名单核对整包和单项，只有平台内事件可作为确认使用的依据。
+     * @param workspaceId 当前空间
+     * @param releaseId 选择的清单
+     * @param revisionId 锁定修订标识
+     * @param revisionNo 清单修订序号
+     * @param observedAt 本次观察时刻
+     * @param capturedAt 应领名单捕获时刻，无快照时缺省
+     * @param claimRate 至少领取一项的应领人数占比
+     * @param useRate 至少确认使用一项的应领人数占比
+     * @param downloaded 至少有过一次下载事件的应领人数
+     * @param complete 领齐整个清单的人数
+     * @param allConfirmed 全部内容项均确认使用的人数
+     * @param items 每个内容项的领取、下载和确认去重人数
+     */
+    public record UsageReport(
+            UUID workspaceId,
+            UUID releaseId,
+            UUID revisionId,
+            int revisionNo,
+            OffsetDateTime observedAt,
+            OffsetDateTime capturedAt,
+            Metric claimRate,
+            Metric useRate,
+            Long downloaded,
+            Long complete,
+            Long allConfirmed,
+            List<DistributionRepository.Usage> items) {}
+    /** 不依据当前受众推断历史分母，无快照时不将缺记录误报为零使用。 */
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public UsageReport usage(UUID workspaceId, UUID releaseId, UUID actorId, RequestMetadata request) {
+        canReadProgressDetails(workspaceId, releaseId, actorId, request);
+        var revision = lookup.currentRevision(lookup.requireRelease(workspaceId, releaseId));
+        var now = OffsetDateTime.now(clock);
+        var counts = distribution.targetCounts(workspaceId, revision.id());
+        var rows = counts == null
+                ? List.<DistributionRepository.Usage>of()
+                : distribution.usage(workspaceId, revision.id());
+        audit.recordReadSuccess(
+                AuditContext.actor(workspaceId, actorId, request), AuditAction.USAGE_REPORT, "Release", releaseId);
+        if (counts == null)
+            return new UsageReport(
+                    workspaceId,
+                    releaseId,
+                    revision.id(),
+                    revision.revisionNo(),
+                    now,
+                    null,
+                    Metric.unavailable("core.claim_rate", "PERCENT", "NO_SNAPSHOT"),
+                    Metric.unavailable("core.use_rate", "PERCENT", "NO_SNAPSHOT"),
+                    null,
+                    null,
+                    null,
+                    List.of());
+        var total = rows.getFirst();
+        return new UsageReport(
+                workspaceId,
+                releaseId,
+                revision.id(),
+                revision.revisionNo(),
+                now,
+                counts.capturedAt(),
+                Metric.percent("core.claim_rate", total.claimed(), counts.expected()),
+                Metric.percent("core.use_rate", total.confirmed(), counts.expected()),
+                total.downloaded(),
+                counts.complete(),
+                counts.confirmed(),
+                List.copyOf(rows.subList(1, rows.size())));
     }
 
     /** 只返回当前身份在该清单可读取的领取计数，空结果不泄露清单是否存在。 */

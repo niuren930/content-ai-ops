@@ -55,6 +55,10 @@ class AssetVersionApplicationServiceTest {
     @Mock
     ContentInvalidationPort distributionInvalidation;
 
+    /** 既有人工路径无需调用整理服务。 */
+    @Mock
+    com.contentaiops.platform.application.asset.MetadataAdviceService metadataAdvice;
+
     AssetVersionApplicationService service;
     final RequestMetadata request = new RequestMetadata("request", "trace");
 
@@ -70,7 +74,9 @@ class AssetVersionApplicationServiceTest {
                 audit,
                 fileAccess,
                 distributionInvalidation,
-                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC));
+                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC),
+                metadataAdvice,
+                org.mockito.Mockito.mock(com.contentaiops.platform.application.extension.IndustryQuality.class));
     }
 
     void writable(UUID actor, WorkspacePermission permission) {
@@ -127,6 +133,29 @@ class AssetVersionApplicationServiceTest {
         assertThrows(
                 ApplicationExceptions.Conflict.class,
                 () -> service.create(WORKSPACE, ASSET, existing.requestKey(), null, different, AUTHOR, request));
+        verify(versions, never()).create(any());
+    }
+
+    /** 配置变更后重放使用原审核要求；同键缺失当时必填字段仍返回冲突。 */
+    @Test
+    void replayUsesFrozenDefinition() {
+        writable(AUTHOR, WorkspacePermission.ASSET_WRITE);
+        var rule = new ContentTypeRule(
+                "guide",
+                "指引",
+                1,
+                true,
+                List.of(new ContentTypeRule.Field("型号", ContentTypeRule.Kind.TEXT, true, List.of())),
+                List.of(new ContentTypeRule.Check("MODEL", "核对型号")));
+        var input = new VersionContent("手册", "guide", Set.of(), List.of(FILE), license(), null, Map.of("型号", "001"));
+        var key = UUID.randomUUID();
+        var existing = AssetVersion.create(WORKSPACE, ASSET, 1, null, key, input.governedBy(rule), AUTHOR, NOW);
+        when(versions.findRequest(WORKSPACE, ASSET, AUTHOR, key)).thenReturn(Optional.of(existing));
+        assertSame(existing, service.create(WORKSPACE, ASSET, key, null, input, AUTHOR, request));
+        assertThrows(
+                ApplicationExceptions.Conflict.class,
+                () -> service.create(WORKSPACE, ASSET, key, null, content(), AUTHOR, request));
+        verify(workspaces, never()).contentType(any(), any());
         verify(versions, never()).create(any());
     }
 
@@ -233,7 +262,9 @@ class AssetVersionApplicationServiceTest {
                 audit,
                 fileAccess,
                 distributionInvalidation,
-                Clock.fixed(NOW.plusDays(30).toInstant(), ZoneOffset.UTC));
+                Clock.fixed(NOW.plusDays(30).toInstant(), ZoneOffset.UTC),
+                metadataAdvice,
+                org.mockito.Mockito.mock(com.contentaiops.platform.application.extension.IndustryQuality.class));
         when(versions.find(WORKSPACE, ASSET, published.id())).thenReturn(Optional.of(published));
         assertThrows(
                 ApplicationExceptions.Forbidden.class,

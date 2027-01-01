@@ -1,11 +1,33 @@
 import { test, expect } from '@playwright/test'
-import { Sessions, act, createWorkspace, fill, login, navigate } from './support'
+import { Sessions, act, createWorkspace, downloadBytes, fill, login, navigate } from './support'
 
 /** 多会话真实冲突、离线恢复、空间切换和键盘出口不使用响应伪造。 */
 test('浏览器验证键盘导航、离线输入保留、策略冲突恢复和退出后旧会话隔离', async ({ page, browser, request }, info) => {
   const sessions = new Sessions(browser, info, page)
   try {
     await sessions.prepare(request)
+    await test.step('按任务配置工作空间，导出再导入不带入空间名称或个人授权', async () => {
+      await page.locator('.space-create > summary').click()
+      await page.getByRole('button', { name: '自定义', exact: true }).click()
+      await page.getByRole('button', { name: '定向发放和跟进', exact: true }).click()
+      await page.getByLabel('工作空间名称').fill('不应导出的名称')
+      await page.getByLabel(/我也要上传和制作内容/).check()
+      await page.getByText('另存为本机模板', { exact: true }).click()
+      await page.getByLabel('本机模板名称').fill('分发组')
+      await page.getByRole('button', { name: '保存', exact: true }).click()
+      const buffer = await downloadBytes(page, page.getByRole('button', { name: '导出本机模板 分发组' }))
+      expect(JSON.parse(buffer.toString())).toEqual({ format: 'content-ai-ops.workspace.v1', label: '分发组', code: '', mode: 'SIMPLE', enabled: ['PLANNING', 'DISTRIBUTION', 'FEEDBACK'], roles: [] })
+      await page.getByRole('button', { name: '删除本机模板 分发组' }).click()
+      await page.getByText('导入团队模板', { exact: true }).click()
+      await page.getByLabel('选择团队模板文件').setInputFiles({ name: 'team.json', mimeType: 'application/json', buffer })
+      await page.getByRole('button', { name: '确认套用' }).click()
+      await expect(page.getByLabel(/我也要上传和制作内容/)).not.toBeChecked()
+      await expect(page.getByLabel('工作空间名称')).toHaveValue('不应导出的名称')
+      await expect(page.locator('.creation-fields .preview')).toContainText('计划与缺口 · 发布与领取 · 反馈与统计')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      await page.getByRole('button', { name: '通用团队', exact: true }).click()
+      await page.locator('.space-create > summary').click()
+    })
     const first = await createWorkspace(page, '交互状态空间 A')
     await page.reload()
     await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false')
@@ -61,11 +83,11 @@ test('浏览器验证键盘导航、离线输入保留、策略冲突恢复和�
     })
 
     const second = await createWorkspace(page, '交互状态空间 B')
-    await page.locator('.space-create summary').click()
+    await page.locator('.space-create > summary').click()
     await page.getByLabel('工作空间名称').fill('只属于空间 B 的未提交输入')
     await page.getByRole('combobox', { name: '当前工作空间', exact: true }).selectOption(first.id)
     await expect(page.locator('.topbar h2')).toHaveText('交互状态空间 A')
-    await page.locator('.space-create summary').click()
+    await page.locator('.space-create > summary').click()
     await expect(page.getByLabel('工作空间名称')).toHaveValue('')
     await fill(page, { '工作空间名称': '离线保留的未提交输入' })
     const before = sessions.requests.filter(item => item.method !== 'GET').length

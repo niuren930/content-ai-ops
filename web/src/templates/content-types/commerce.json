@@ -1,0 +1,57 @@
+{
+  "format": "content-ai-ops.content-type.v1",
+  "code": "main_image",
+  "name": "商品主图",
+  "fields": [
+    {
+      "name": "SKU",
+      "kind": "TEXT",
+      "required": true,
+      "options": []
+    },
+    {
+      "name": "含税价格",
+      "kind": "NUMBER",
+      "required": false,
+      "options": []
+    },
+    {
+      "name": "颜色",
+      "kind": "SINGLE",
+      "required": false,
+      "options": [
+        "红色",
+        "蓝色",
+        "黑色"
+      ]
+    },
+    {
+      "name": "上架日期",
+      "kind": "DATE",
+      "required": false,
+      "options": []
+    },
+    {
+      "name": "预售",
+      "kind": "BOOLEAN",
+      "required": false,
+      "options": []
+    },
+    {
+      "name": "销售渠道",
+      "kind": "MULTI",
+      "required": false,
+      "options": [
+        "旗舰店",
+        "直播间",
+        "自营店"
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "code": "PRICE",
+      "label": "核对商品与价格"
+    }
+  ]
+}

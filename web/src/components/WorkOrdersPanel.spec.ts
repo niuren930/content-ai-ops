@@ -391,12 +391,12 @@ describe('制作单筛选与逐项审核', () => {
     await vi.waitFor(() => expect(form.get('pre').text()).toBe('正文'))
     expect(api.downloadDeliverableFile).toHaveBeenCalledWith(workspaceId, order.id, submitted.id, 'file-a')
     await form.get('dialog').trigger('close')
-    await form.get('[aria-label="CONTENT_CORRECT"]').setValue('PASS')
+    await form.get('[aria-label="内容准确完整"]').setValue('PASS')
     expect(form.text()).toContain('已检查 1 / 2')
     expect(approve.attributes('disabled')).toBeDefined()
     expect(reject.attributes('disabled')).toBeDefined()
     const verdict = approved ? 'PASS' : 'ISSUE'
-    await form.get('[aria-label="FORMAT_READABLE"]').setValue(verdict)
+    await form.get('[aria-label="格式完整可读"]').setValue(verdict)
     expect(approve.attributes('disabled')).toBeDefined()
     expect(reject.attributes('disabled')).toBeDefined()
     const reason = approved ? '逐项通过' : '请修正排版'

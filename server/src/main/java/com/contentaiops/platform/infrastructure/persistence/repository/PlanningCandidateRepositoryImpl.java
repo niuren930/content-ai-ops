@@ -49,17 +49,20 @@ public class PlanningCandidateRepositoryImpl implements PlanningCandidateReposit
                         row.currentVersion,
                         VersionStatus.valueOf(row.versionStatus),
                         LicenseStatus.valueOf(row.licenseStatus),
-                        readContent(row.content),
+                        read(row.content, VersionContent.class),
                         row.logicalDigest == null ? "" : row.logicalDigest,
                         row.filesSafe,
-                        row.versionCreatedAt))
+                        row.versionCreatedAt,
+                        row.publication == null
+                                ? null
+                                : read(row.publication, com.contentaiops.platform.domain.asset.PublicationScope.class)))
                 .toList();
     }
 
     /** 反序列化版本内容 JSON，解析失败时抛出非法状态异常。 */
-    private VersionContent readContent(String value) {
+    private <T> T read(String value, Class<T> type) {
         try {
-            return json.readValue(value, VersionContent.class);
+            return json.readValue(value, type);
         } catch (JsonProcessingException exception) {
             // JSON 解析失败时转换为非法状态异常并保留原始异常
             throw new IllegalStateException("覆盖候选版本内容无法读取", exception);

@@ -16,6 +16,10 @@ public enum AuditAction {
     UPLOAD_POLICY_UPDATE,
     /** 上传尝试因网络或后台超时收敛而失败。 */
     UPLOAD_JOB_INTERRUPTED,
+    /** 本人登记可恢复上传的有序摘要清单。 */
+    UPLOAD_PARTS_BEGIN,
+    /** 本人已核对全部分片并开始合并。 */
+    UPLOAD_PARTS_ASSEMBLE,
     /** 用户注册。 */
     AUTH_REGISTER,
     /** 用户登录。 */
@@ -28,6 +32,16 @@ public enum AuditAction {
     WORKSPACE_CREATE,
     /** 管理员变更空间模式或启用的模块。 */
     WORKSPACE_FEATURES_UPDATE,
+    /** 新增、修订或停用工作空间资料类型。 */
+    CONTENT_TYPE_SAVE,
+    /** 新建、改名、停用或恢复单位。 */
+    UNIT_SAVE,
+    /** 成员主动将自己的站内提醒标为已读。 */
+    INBOX_READ,
+    /** 成员加入组织单位。 */
+    UNIT_ASSIGN,
+    /** 成员移出组织单位。 */
+    UNIT_REMOVE,
     /** 非工作空间有效成员访问被拒绝。 */
     WORKSPACE_ACCESS,
     /** 工作空间成员权限不足导致操作被拒绝。 */
@@ -74,6 +88,10 @@ public enum AuditAction {
     ASSET_PUBLISH,
     /** 下架资产。 */
     ASSET_WITHDRAW,
+    /** 申请整理建议时记录本人和来源版本，不写模型输入输出。 */
+    METADATA_SUGGEST,
+    /** 采纳建议并成功登记草稿时关联运行记录。 */
+    METADATA_ADOPT,
     VERSION_CREATE,
     VERSION_SUBMIT,
     VERSION_REVIEW,
@@ -88,6 +106,10 @@ public enum AuditAction {
     FILE_DOWNLOAD,
     /** 在线读取受保护的文件。 */
     FILE_PREVIEW,
+    /** 读取受控正文检索结果，不在审计记录中保存输入和片段。 */
+    FILE_TEXT_SEARCH,
+    /** 按正式版授权查询问答原文，不保存问题。 */
+    KNOWLEDGE_ASK,
     /** 读取小尺寸图片封面。 */
     FILE_THUMBNAIL,
     /** 创建独立上传任务并完成服务端预检。 */
@@ -118,6 +140,10 @@ public enum AuditAction {
     COVERAGE_RUN,
     /** 创建制作单并预占缺口。 */
     WORK_ORDER_CREATE,
+    /** 按当前可见范围核对制作与审核指标。 */
+    PRODUCTION_REPORT,
+    /** 按清单开放快照核对领取与实际使用。 */
+    USAGE_REPORT,
     /** 分派、接单、拒接或取消制作单。 */
     WORK_ORDER_UPDATE,
     /** 提交不可变制作稿件。 */
@@ -165,5 +191,31 @@ public enum AuditAction {
     /** 撤销未接受的邀请。 */
     INVITATION_REVOKE,
     /** 受邀账号确认加入空间。 */
-    INVITATION_ACCEPT
+    INVITATION_ACCEPT,
+    /** 预览报告。 */
+    REPORT_PREVIEW,
+    /** 生成报告。 */
+    REPORT_GENERATE,
+    /** 查看报告版本。 */
+    REPORT_READ,
+    /** 导出报告。 */
+    REPORT_EXPORT,
+    /** 下载报告。 */
+    REPORT_DOWNLOAD,
+    /** 分享报告。 */
+    REPORT_SHARE,
+    /** 撤销报告分享。 */
+    REPORT_REVOKE,
+    /** 重试报告作业。 */
+    REPORT_RETRY,
+    /** 反馈报告问题。 */
+    REPORT_FEEDBACK,
+    /** 预检行业规则变更。 */
+    INDUSTRY_PREVIEW,
+    /** 变更行业规则绑定。 */
+    INDUSTRY_CHANGE,
+    /** 查阅已冻结行业统计和需求证据。 */
+    INDUSTRY_INSIGHTS,
+    /** 已授权的只读行业证据查询。 */
+    INDUSTRY_TOOL
 }

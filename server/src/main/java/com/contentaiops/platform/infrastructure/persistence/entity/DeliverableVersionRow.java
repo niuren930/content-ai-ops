@@ -15,6 +15,9 @@ public class DeliverableVersionRow {
     public String fileDigests;
     public String sourceLicense;
     public String evidence;
+    /** 按稿件标识关联的行业字段，历史稿件为空。 */
+    public String businessFields;
+
     public String notes;
     public String status;
     public UUID submittedBy;

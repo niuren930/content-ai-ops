@@ -7,5 +7,13 @@ public enum CommandOperation {
     /** 创建上传分组容器。 */
     UPLOAD_BATCH_CREATE,
     /** 接收 CSV 并冻结逐行预览。 */
-    IMPORT_PREVIEW_CREATE
+    IMPORT_PREVIEW_CREATE,
+    /** 确认一次预览。 */
+    REPORT_GENERATE,
+    /** 导出指定报告版本。 */
+    REPORT_EXPORT,
+    /** 定向分享报告。 */
+    REPORT_SHARE,
+    /** 确认预检过的行业规则变更。 */
+    INDUSTRY_CHANGE
 }

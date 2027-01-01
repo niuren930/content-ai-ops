@@ -326,78 +326,73 @@ public class UploadPrechecker {
                 && input.position() + result.length() == data.length;
     }
 
-    /**
-     * 判断 PDF 是否通过 /Encrypt 字典引用加密。
-     *
-     * <p>只接受独立名称 /Encrypt 后紧跟间接引用（n n R）或字典起始（&lt;&lt;），避免把正文、注释中的
-     * 字面量或 /Encrypted 等更长名称误判为加密；文件大小受上传策略限制，按字节读取检查。
-     */
-    private boolean hasPdfEncryptReference(Path content) throws IOException {
-        byte[] data = Files.readAllBytes(content);
-        byte[] token = PDF_ENCRYPT_TOKEN;
-        int searchFrom = 0;
-        while (searchFrom <= data.length - token.length) {
-            int index = indexOf(data, token, searchFrom);
-            if (index < 0) {
-                return false;
-            }
-            searchFrom = index + token.length;
-            if (index > 0 && !isPdfDelimiter(data[index - 1])) {
-                continue;
-            }
-            int cursor = index + token.length;
-            if (cursor >= data.length) {
-                continue;
-            }
-            if (!isPdfWhitespace(data[cursor]) && !isPdfDelimiter(data[cursor]) && data[cursor] != '<') {
-                continue;
-            }
-            while (cursor < data.length && isPdfWhitespace(data[cursor])) {
-                cursor++;
-            }
-            if (cursor >= data.length) {
-                continue;
-            }
-            if (data[cursor] == '<' && cursor + 1 < data.length && data[cursor + 1] == '<') {
-                return true;
-            }
-            int firstDigits = skipDigits(data, cursor);
-            if (firstDigits == cursor) {
-                continue;
-            }
-            int firstSpace = skipPdfWhitespace(data, firstDigits);
-            if (firstSpace == firstDigits) {
-                continue;
-            }
-            int secondDigits = skipDigits(data, firstSpace);
-            if (secondDigits == firstSpace) {
-                continue;
-            }
-            int secondSpace = skipPdfWhitespace(data, secondDigits);
-            if (secondSpace == secondDigits) {
-                continue;
-            }
-            if (secondSpace < data.length
-                    && data[secondSpace] == 'R'
-                    && (secondSpace + 1 == data.length || isPdfDelimiter(data[secondSpace + 1]))) {
-                return true;
-            }
-        }
-        return false;
+    /** 流式检查 PDF 加密标记后的字典或间接引用，候选可以跨任意数量的缓冲区。 */
+    private enum PdfReference {
+        /** 尚未匹配独立名称。 */
+        NONE,
+        /** 已匹配名称，等待分隔符。 */
+        NAME,
+        /** 名称后有空白，可接字典或对象编号。 */
+        VALUE,
+        /** 已读到第一个小于号。 */
+        DICTIONARY,
+        /** 正在读取对象编号。 */
+        OBJECT,
+        /** 对象编号后等待代号。 */
+        BEFORE_GENERATION,
+        /** 正在读取代号。 */
+        GENERATION,
+        /** 代号后等待引用标记。 */
+        BEFORE_REFERENCE,
+        /** 已读到 R，仍须核对右边界。 */
+        REFERENCE
     }
 
-    /** 在字节数组指定起点后查找完整 ASCII 标记。 */
-    private int indexOf(byte[] data, byte[] token, int from) {
-        outer:
-        for (int start = from; start <= data.length - token.length; start++) {
-            for (int offset = 0; offset < token.length; offset++) {
-                if (data[start + offset] != token[offset]) {
-                    continue outer;
+    /** 逐块检查独立的 /Encrypt 名称及其引用，避免大文件预检占用与文件等大的堆内存。 */
+    private boolean hasPdfEncryptReference(Path content) throws IOException {
+        byte[] buffer = new byte[HEADER_SIZE];
+        int matched = 0;
+        boolean boundary = true;
+        PdfReference state = PdfReference.NONE;
+        try (var input = Files.newInputStream(content)) {
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                for (int i = 0; i < count; i++) {
+                    byte value = buffer[i];
+                    if ((state == PdfReference.REFERENCE && isPdfDelimiter(value))
+                            || (state == PdfReference.DICTIONARY && value == '<')) return true;
+                    if (state != PdfReference.NONE) state = advanceReference(state, value);
+                    // 不完整的候选后仍可能紧跟新的独立名称，不能消耗下一处的起始斜杠。
+                    if (boundary && value == '/') matched = 1;
+                    else if (matched > 0 && value == PDF_ENCRYPT_TOKEN[matched]) {
+                        if (++matched == PDF_ENCRYPT_TOKEN.length) {
+                            state = PdfReference.NAME;
+                            matched = 0;
+                        }
+                    } else matched = 0;
+                    boundary = isPdfDelimiter(value);
                 }
             }
-            return start;
         }
-        return -1;
+        return state == PdfReference.REFERENCE;
+    }
+
+    /** 数字组之间以及 R 之前必须有空白，字典起始符可以直接跟在名称后。 */
+    private PdfReference advanceReference(PdfReference state, byte value) {
+        boolean digit = value >= '0' && value <= '9';
+        boolean space = isPdfWhitespace(value);
+        return switch (state) {
+            case NAME, VALUE -> {
+                if (value == '<') yield PdfReference.DICTIONARY;
+                if (space) yield PdfReference.VALUE;
+                yield digit && state == PdfReference.VALUE ? PdfReference.OBJECT : PdfReference.NONE;
+            }
+            case OBJECT -> digit ? state : space ? PdfReference.BEFORE_GENERATION : PdfReference.NONE;
+            case BEFORE_GENERATION -> space ? state : digit ? PdfReference.GENERATION : PdfReference.NONE;
+            case GENERATION -> digit ? state : space ? PdfReference.BEFORE_REFERENCE : PdfReference.NONE;
+            case BEFORE_REFERENCE -> space ? state : value == 'R' ? PdfReference.REFERENCE : PdfReference.NONE;
+            default -> PdfReference.NONE;
+        };
     }
 
     /** 判断 PDF 空白字节（规范第 7.2 节）。 */
@@ -418,23 +413,5 @@ public class UploadPrechecker {
                 || value == '}'
                 || value == '/'
                 || value == '%';
-    }
-
-    /** 跳过连续数字字节。 */
-    private int skipDigits(byte[] data, int index) {
-        int cursor = index;
-        while (cursor < data.length && data[cursor] >= '0' && data[cursor] <= '9') {
-            cursor++;
-        }
-        return cursor;
-    }
-
-    /** 跳过连续 PDF 空白字节。 */
-    private int skipPdfWhitespace(byte[] data, int index) {
-        int cursor = index;
-        while (cursor < data.length && isPdfWhitespace(data[cursor])) {
-            cursor++;
-        }
-        return cursor;
     }
 }

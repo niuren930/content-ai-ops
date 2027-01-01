@@ -601,6 +601,15 @@ public class UploadApplicationService {
                         ? List.of()
                         : uploadJobs.findLinkedAssets(
                                 job.workspaceId(), job.duplicateFileId(), ContentScope.restrictedActor(context));
-        return new UploadJobDetail(job, securityStatus, duplicates);
+        Long received =
+                job.status() == UploadJobStatus.UPLOADING && job.createdBy().equals(context.actorId())
+                        ? uploadJobs.receivedPartBytes(context.workspaceId(), job.id())
+                        : null;
+        return new UploadJobDetail(
+                job,
+                securityStatus,
+                duplicates,
+                received,
+                received == null ? null : uploadJobs.declaredSize(context.workspaceId(), job.id()));
     }
 }

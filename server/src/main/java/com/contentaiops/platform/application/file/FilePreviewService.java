@@ -4,6 +4,8 @@ import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.pagination.PageRequest;
+import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.file.AssetFileRepository;
 import com.contentaiops.platform.application.port.out.file.FileStorage;
 import com.contentaiops.platform.application.port.out.file.PreviewRenderer;
@@ -12,6 +14,7 @@ import com.contentaiops.platform.application.workspace.WorkspaceAccessService;
 import com.contentaiops.platform.domain.audit.AuditAction;
 import com.contentaiops.platform.domain.file.AssetFile;
 import com.contentaiops.platform.domain.file.ContentFile;
+import com.contentaiops.platform.domain.file.DocumentText;
 import com.contentaiops.platform.domain.workspace.WorkspacePermission;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -20,6 +23,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 /** 批量候选不读取字节。打开每份预览时重新核验当前授权、关联、许可与扫描。 */
 @Service
@@ -31,6 +36,8 @@ public class FilePreviewService {
     /** 禁止将其他类型按网页执行。 */
     private static final Set<String> MEDIA =
             Set.of("image/png", "image/jpeg", "application/pdf", "audio/mpeg", "video/mp4");
+    /** 与调度器一致的正文范围，用于提示当前部署是否开放图片识别。 */
+    private final TextIndexPolicy textPolicy;
     /** 数据隔离与角色检查。 */
     private final WorkspaceAccessService access;
     /** 资产文件候选。 */
@@ -48,7 +55,9 @@ public class FilePreviewService {
             AssetFileRepository attachments,
             FileStorage storage,
             PreviewRenderer renderer,
-            AuditService audit) {
+            AuditService audit,
+            TextIndexPolicy textPolicy) {
+        this.textPolicy = textPolicy;
         this.access = access;
         this.attachments = attachments;
         this.storage = storage;
@@ -76,6 +85,34 @@ public class FilePreviewService {
                 ContentScope.restrictedReader(context, WorkspacePermission.FILE_READ) != null);
     }
 
+    /** 结果和覆盖数共用一次授权快照。查询词不写入日志和审计。
+     * @param hits 当前页的已授权匹配
+     * @param coverage 同空间可预览的受支持附件提取进度
+     * @param ocrEnabled 当前部署是否允许检索图像识别结果
+     */
+    public record SearchResult(
+            PageResult<AssetFileRepository.TextHit> hits,
+            AssetFileRepository.TextCoverage coverage,
+            boolean ocrEnabled) {}
+    /** 查询只接受非空字面片段，兼容中英文和含百分号的型号。 */
+    @Transactional(isolation = Isolation.REPEATABLE_READ)
+    public SearchResult search(
+            UUID ws, String keyword, boolean currentOnly, PageRequest page, UUID actor, RequestMetadata request) {
+        var context = access.require(ws, actor, WorkspacePermission.ASSET_READ, request);
+        access.require(ws, actor, WorkspacePermission.FILE_READ, request);
+        String query = DocumentText.normalize(keyword);
+        if (query.isBlank() || query.codePointCount(0, query.length()) > 128)
+            throw new ApplicationExceptions.BadRequest("请输入 1 至 128 个字符的正文片段");
+        boolean assets = ContentScope.restrictedActor(context) != null;
+        boolean files = ContentScope.restrictedReader(context, WorkspacePermission.FILE_READ) != null;
+        var hits = PageResult.fromFetched(
+                attachments.searchText(ws, actor, assets, files, query, currentOnly, page.offset(), page.fetchSize()),
+                page);
+        var coverage = attachments.textCoverage(ws, actor, assets, files, currentOnly);
+        audit.recordSuccess(AuditContext.actor(ws, actor, request), AuditAction.FILE_TEXT_SEARCH, "Workspace", ws);
+        return new SearchResult(hits, coverage, textPolicy.ocr());
+    }
+
     /** 没有可用附件的内容省略，不能通过批量标识探测不可见内容。 */
     public List<AssetFile> covers(UUID ws, List<UUID> ids, UUID actor, RequestMetadata request) {
         var result = eligible(ws, ids, null, actor, request);
@@ -83,24 +120,63 @@ public class FilePreviewService {
         return result;
     }
 
+    /** 只接受仍然关联且当前可预览的准确附件，派生内容与每次播放定位共用同一资格。 */
+    private ContentFile requireFile(
+            UUID ws, UUID asset, UUID fileId, UUID actor, RequestMetadata request, AuditAction action) {
+        var file = eligible(ws, List.of(asset), fileId, actor, request).stream()
+                .findFirst()
+                .orElseThrow(() -> {
+                    audit.recordDenied(AuditContext.actor(ws, actor, request), action, "FileObject", fileId);
+                    return new ApplicationExceptions.NotFound("文件已不可预览，请刷新后检查访问权限、许可和扫描状态");
+                })
+                .file();
+        FileDownloadPolicy.ASSET.requireClean(file);
+        return file;
+    }
+
+    /** 交付给原生播放器的受控片段。
+     * @param range 实际读取的闭区间及原件大小
+     * @param type 经过白名单校验的音视频类型
+     * @param bytes 核对完成的单段字节
+     */
+    public record Segment(PlaybackRange range, String type, byte[] bytes) {}
+
+    /** 每段独立鉴权，读取完成后再次确认关联和修订，防止拖动时拼接其他原件。 */
+    public Segment playback(
+            UUID ws,
+            UUID asset,
+            UUID fileId,
+            int revision,
+            Long first,
+            Long last,
+            UUID actor,
+            RequestMetadata request) {
+        var file = requireFile(ws, asset, fileId, actor, request, AuditAction.FILE_PREVIEW);
+        if (!Set.of("audio/mpeg", "video/mp4").contains(file.mimeType()))
+            throw new ApplicationExceptions.BadRequest("仅支持 MP3 和 MP4 分段播放");
+        if (revision != file.storageRevision()) throw new ApplicationExceptions.Conflict("文件已更新，请刷新后重新打开");
+        var range = PlaybackRange.resolve(first, last, file.sizeBytes());
+        try {
+            byte[] bytes = storage.readRange(file.objectKey(), range.total(), range.start(), range.length());
+            if (bytes.length != range.length()) throw new IOException("媒体片段长度不符");
+            var current = requireFile(ws, asset, fileId, actor, request, AuditAction.FILE_PREVIEW);
+            DownloadedFile.requireSameObject(file, current);
+            audit.recordReadSuccess(
+                    AuditContext.actor(ws, actor, request), AuditAction.FILE_PREVIEW, "FileObject", fileId);
+            return new Segment(range, file.mimeType(), bytes);
+        } catch (IOException e) {
+            throw new ApplicationExceptions.Conflict("无法读取媒体片段，请检查原件状态");
+        }
+    }
+
     /** 复核当前文件，无授权或失效统一隐藏，禁止自动改用原件下载。 */
     public Preview open(UUID ws, UUID asset, UUID fileId, boolean thumbnail, UUID actor, RequestMetadata request) {
         var action = thumbnail ? AuditAction.FILE_THUMBNAIL : AuditAction.FILE_PREVIEW;
         var context = AuditContext.actor(ws, actor, request);
         // 生成缩略图或读取较慢的原件期间可能发生撤回，交付结果前必须重读精确关联。
-        java.util.function.Supplier<ContentFile> authorized =
-                () -> eligible(ws, List.of(asset), fileId, actor, request).stream()
-                        .findFirst()
-                        .orElseThrow(() -> {
-                            audit.recordDenied(context, action, "FileObject", fileId);
-                            return new ApplicationExceptions.NotFound("文件已不可预览，请刷新后检查访问权限、许可和扫描状态");
-                        })
-                        .file();
-        var file = authorized.get();
-        FileDownloadPolicy.ASSET.requireClean(file);
+        var file = requireFile(ws, asset, fileId, actor, request, action);
         Runnable beforeDelivery = () -> {
-            var current = authorized.get();
-            FileDownloadPolicy.ASSET.requireClean(current);
+            var current = requireFile(ws, asset, fileId, actor, request, action);
             DownloadedFile.requireSameObject(file, current);
             audit.recordReadSuccess(context, action, "FileObject", fileId);
         };

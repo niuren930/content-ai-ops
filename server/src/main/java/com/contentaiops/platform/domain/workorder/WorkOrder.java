@@ -1,9 +1,12 @@
 package com.contentaiops.platform.domain.workorder;
 
+import com.contentaiops.platform.domain.asset.BusinessFields;
+import com.contentaiops.platform.domain.asset.ContentTypeRule;
 import com.contentaiops.platform.domain.asset.PublicationScope;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -20,6 +23,10 @@ public record WorkOrder(
         WorkOrderPath path,
         String title,
         String typeCode,
+        /** 派单时的业务条件，发布时写入新版本，不跟随需求后续修改。 */
+        Map<String, String> businessFields,
+        /** 原始需求修订所用类型定义，所有状态流转保持不变。 */
+        ContentTypeRule typeRule,
         String formatSpec,
         int quantity,
         String purpose,
@@ -61,6 +68,7 @@ public record WorkOrder(
         if (typeCode == null || !typeCode.matches("[A-Za-z0-9._-]{1,64}")) {
             throw new IllegalArgumentException("资料类型编码不合法");
         }
+        businessFields = BusinessFields.freeze(businessFields);
         formatSpec = required(formatSpec, 1000, "交付格式");
         if (quantity != 1) throw new IllegalArgumentException("首期每张制作单固定为 1 份，多份需求须拆成多张制作单");
         purpose = required(purpose, 32, "用途").toUpperCase(java.util.Locale.ROOT);
@@ -107,6 +115,8 @@ public record WorkOrder(
             WorkOrderPath path,
             String title,
             String typeCode,
+            Map<String, String> businessFields,
+            ContentTypeRule typeRule,
             String formatSpec,
             int quantity,
             String purpose,
@@ -136,6 +146,8 @@ public record WorkOrder(
                 path,
                 title,
                 typeCode,
+                businessFields,
+                typeRule,
                 formatSpec,
                 quantity,
                 purpose,
@@ -388,6 +400,8 @@ public record WorkOrder(
                 path,
                 title,
                 typeCode,
+                businessFields,
+                typeRule,
                 formatSpec,
                 quantity,
                 purpose,

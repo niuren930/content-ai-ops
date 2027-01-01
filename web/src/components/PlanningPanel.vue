@@ -1,11 +1,19 @@
 <script setup lang="ts">
+import type { ReportParameters } from '../types/reports'
+import type { IndustryChoice } from '../types/industry'
+import { contentCatalogKey, useContentType } from '../composables/useContentTypes'
+import BusinessFieldsEditor from './BusinessFieldsEditor.vue'
+import { fieldRows, fieldSnapshot, fieldSummary } from './businessFields'
+import ContentCodeInput from './ContentCodeInput.vue'
+import { channelLabel, defaultPurpose, defaultType, itemLabel, localChannel, purposes, typeLabel } from '../constants/contentDictionary'
 import UiIcon from './UiIcon.vue'
 import PlanAudience from './PlanAudience.vue'
+import ReadinessOverview from './ReadinessOverview.vue'
 import PlanCoverage from './PlanCoverage.vue'
 import { planningItems, withPlanGaps } from '../api/planning'
 import RequestFeedback from './RequestFeedback.vue'
 import { errorMessageOf as messageOf } from '../api/feedback'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { localInWorkspace, utcFromWorkspace } from '../api/time'
 import type { PlanPayload, RequirementPayload } from '../api/platform'
 import type { PlatformApi } from '../api/platform'
@@ -23,18 +31,21 @@ const props = defineProps<{
   api: PlatformApi
   /** 计划和需求所属空间。 */
   workspaceId: string
+  /** 问答中确认的具体计划，失效后不能偷偷选择其他计划。 */
+  initialPlanId?: string
   /** 新建计划的默认时区。 */
   timezone: string
   /** 当前空间成员权限。 */
   permissions: WorkspacePermission[]
 }>()
 const emit = defineEmits<{
+  (event: 'prepareReport', params: ReportParameters): void
   (event: 'openAsset', assetId: string): void
   (event: 'openWorkOrder', prefill: WorkOrderPrefill): void
 }>()
 
 const plans = ref<Plan[]>([])
-const selectedPlanId = ref('')
+const selectedPlanId = ref(props.initialPlanId ?? '')
 const requirements = ref<RequirementSnapshot[]>([])
 const coverage = ref<CoverageView | null>(null)
 const loading = ref(false)
@@ -53,11 +64,11 @@ const planForm = reactive({
   /** 可读的计划或需求名称。 */
   title: '',
   /** 内容允许使用的用途。 */
-  purpose: 'EXTERNAL' as Plan['purpose'],
+  purpose: defaultPurpose as Plan['purpose'],
   /** 目标受众编码。 */
   audience: '',
   /** 目标渠道编码。 */
-  channel: 'LOCAL',
+  channel: localChannel,
   /** 许可区域编码。 */
   region: 'CN',
   /** 计划时间窗口使用的时区。 */
@@ -79,7 +90,11 @@ const requirementForm = reactive({
   /** 可读的计划或需求名称。 */
   title: '',
   /** 与资产匹配的类型编码。 */
-  typeCode: 'guide',
+  typeCode: defaultType,
+  /** 当前修订精确匹配的业务字段。 */
+  fields: fieldRows(),
+  /** 共享为默认，独占须由用户明确选择。 */
+  exclusive: false,
   /** 目标内容份数。 */
   quantity: 1,
   /** 必需项计入缺口汇总。 */
@@ -92,14 +107,39 @@ const requirementForm = reactive({
   changeReason: '',
 })
 
+/** 当前输入使用最新目录，已有修订显示原快照。 */
+const formRule = useContentType(() => requirementForm.typeCode)
+/** 用户主动重读时保留原草稿，同时刷新可用字段。 */
+const directory = inject(contentCatalogKey, null)
 const selectedPlan = computed(() => plans.value.find((item) => item.id === selectedPlanId.value) ?? null)
 const canManagePlan = computed(() => props.permissions.includes('PLAN_MANAGE'))
+/** 本次读取到的默认行业规则，不从其他空间或本地缓存恢复。 */
+const industry = ref<IndustryChoice[]>([])
+/** 规则加载不影响通用计划的读取。 */
+const industryError = ref('')
+/** 加载期间禁止按未知版本保存行业需求。 */
+const readingRules = ref(false)
+/** 仅根据明确选择的类型查找默认规则。 */
+const selectedRule = computed(() => industry.value.find(row => row.types.includes(requirementForm.typeCode.trim())))
+/** 重新核对配置仅更新规则，保留用户录入的原表单。 */
+async function readRules() {
+  if (!canManagePlan.value || !props.api.industryChoices || readingRules.value) return
+  readingRules.value = true
+  industryError.value = ''
+  const ws = props.workspaceId
+  try {
+    const rules = await props.api.industryChoices(ws)
+    if (ws === props.workspaceId) industry.value = rules
+  } catch (cause) {
+    industry.value = []
+    industryError.value = messageOf(cause)
+  } finally { readingRules.value = false }
+}
 const canRunCoverage = computed(() => props.permissions.includes('COVERAGE_RUN'))
 const canCreateWorkOrder = computed(() => props.permissions.includes('WORK_ORDER_CREATE'))
 
 const planStatuses: Record<string, string> = { DRAFT: '草稿', ACTIVE: '已启用', ENDED: '已结束', CANCELLED: '已取消' }
 
-const purposeLabels = { EXTERNAL: '对外发放', INTERNAL: '仅内部', RESTRICTED: '受限使用' }
 /** 草稿先维护需求，已启用的计划优先处理缺口。 */
 const section = ref<'requirements' | 'analysis' | 'records'>('requirements')
 /** 窄屏按需展开计划列表，保留空间给当前选中计划。 */
@@ -115,9 +155,9 @@ const editable = computed(() => canManagePlan.value && ['DRAFT', 'ACTIVE'].inclu
 const activeCount = computed(() => requirements.value.filter(item => item.status === 'ACTIVE').length)
 const filteredPlans = computed(() => plans.value.filter(plan =>
   (!planFilter.value || plan.status === planFilter.value)
-  && matches(planSearch.value, plan.title, plan.audience, plan.channel)))
+  && matches(planSearch.value, plan.title, plan.audience, channelLabel(plan.channel))))
 const filteredRequirements = computed(() => requirements.value.filter(item => {
-  if (!matches(requirementSearch.value, item.title, item.typeCode, item.stableKey)) return false
+  if (!matches(requirementSearch.value, item.title, typeLabel(item.typeCode, item.typeRule), item.stableKey, fieldSummary(item.matchFields, item.typeRule))) return false
   if (requirementFilter.value === 'all') return true
   if (requirementFilter.value === 'inactive') return item.status === 'INACTIVE'
   return item.status === 'ACTIVE' && item.required === (requirementFilter.value === 'required')
@@ -153,9 +193,9 @@ function localAfter(days: number, timezone = props.timezone || 'UTC') {
 function resetPlanForm() {
   editingPlanId.value = ''
   planForm.title = ''
-  planForm.purpose = 'EXTERNAL'
+  planForm.purpose = defaultPurpose
   planForm.audience = ''
-  planForm.channel = 'LOCAL'
+  planForm.channel = localChannel
   planForm.region = 'CN'
   planForm.timezone = props.timezone || 'UTC'
   planForm.useFrom = localAfter(7, planForm.timezone)
@@ -200,7 +240,9 @@ function resetRequirementForm() {
   requirementForm.stableKey = ''
   requirementForm.status = 'ACTIVE'
   requirementForm.title = ''
-  requirementForm.typeCode = 'guide'
+  requirementForm.typeCode = defaultType
+  requirementForm.fields = []
+  requirementForm.exclusive = false
   requirementForm.quantity = 1
   requirementForm.required = true
   requirementForm.deadlineAt = selectedPlan.value
@@ -220,6 +262,8 @@ function openEditRequirement(item: RequirementSnapshot) {
   requirementForm.status = item.status
   requirementForm.title = item.title
   requirementForm.typeCode = item.typeCode
+  requirementForm.fields = fieldRows(item.matchFields)
+  requirementForm.exclusive = !!item.exclusive
   requirementForm.quantity = item.quantity
   requirementForm.required = item.required
   requirementForm.deadlineAt = local(item.deadlineAt, selectedPlan.value?.timezone)
@@ -242,8 +286,12 @@ async function loadPlans() {
     if (current !== request) return
     plans.value = result.filter(item => item.workspaceId === props.workspaceId)
     const previous = selectedPlanId.value
+    if (!selectedPlan.value && props.initialPlanId && previous === props.initialPlanId) {
+      selectedPlanId.value = ''
+      throw new Error('指定的计划已不可用，请重新选择。')
+    }
     if (!selectedPlan.value) selectedPlanId.value = plans.value[0]?.id ?? ''
-    await loadSelectedPlan(previous !== selectedPlanId.value)
+    await loadSelectedPlan(previous !== selectedPlanId.value || (previous === props.initialPlanId && !coverage.value))
   } catch (cause) {
     if (current === request) {
       error.value = messageOf(cause)
@@ -301,6 +349,8 @@ async function selectPlan(planId: string) {
 /** 清空新建草稿，与已选需求的修订状态隔离。 */
 function addRequirement() {
   resetRequirementForm()
+  // 网络失败重试沿用同一需求键，已有导入对账编码时允许手动指定。
+  requirementForm.stableKey = crypto.randomUUID()
   error.value = ''
   notice.value = ''
   showRequirementForm.value = true
@@ -422,6 +472,9 @@ function requirementBody(): RequirementPayload {
   return {
     title: requirementForm.title.trim(),
     typeCode: requirementForm.typeCode.trim(),
+    bindingEpoch: selectedRule.value?.epoch,
+    matchFields: fieldSnapshot(requirementForm.fields, formRule.value),
+    exclusive: requirementForm.exclusive,
     quantity,
     required: requirementForm.required,
     deadlineAt,
@@ -475,6 +528,9 @@ async function toggleRequirement(item: RequirementSnapshot) {
       status: nextStatus,
       title: item.title,
       typeCode: item.typeCode,
+      bindingEpoch: industry.value.find(row => row.types.includes(item.typeCode))?.epoch,
+      matchFields: item.matchFields,
+      exclusive: item.exclusive,
       quantity: item.quantity,
       required: item.required,
       deadlineAt: item.deadlineAt,
@@ -519,7 +575,7 @@ async function runCoverage() {
   }
 }
 
-onMounted(() => { void loadPlans() })
+onMounted(() => { void loadPlans(); void readRules() })
 </script>
 
 <template>
@@ -549,11 +605,11 @@ onMounted(() => { void loadPlans() })
         <label>{{ editingPlanId ? '负责人用户 ID' : '负责人用户 ID（留空为自己）' }}<input v-model="planForm.ownerId" /></label>
         <label>允许用途
           <select v-model="planForm.purpose">
-            <option value="EXTERNAL">对外发放</option><option value="INTERNAL">仅内部</option><option value="RESTRICTED">受限使用</option>
+            <option v-for="(name, code) in purposes" :key="code" :value="code">{{ name }}</option>
           </select>
         </label>
         <PlanAudience v-model="planForm.audience" :workspace-id="workspaceId" :api="api" />
-        <label>渠道<input v-model="planForm.channel" placeholder="例如 LOCAL" /></label>
+        <ContentCodeInput v-model="planForm.channel" kind="channel" label="渠道" />
         <label>地域<input v-model="planForm.region" placeholder="例如 CN" /></label>
       </fieldset>
       <fieldset class="config-grid" :disabled="busy">
@@ -576,8 +632,7 @@ onMounted(() => { void loadPlans() })
       <fieldset class="config-grid" :disabled="busy">
         <legend>需求与交付</legend>
         <label>资料标题<input v-model="requirementForm.title" maxlength="512" /></label>
-        <label>稳定键<input v-model="requirementForm.stableKey" :disabled="Boolean(editingRequirementId)" placeholder="例如 review-guide" maxlength="100" /></label>
-        <label>资料类型<input v-model="requirementForm.typeCode" maxlength="64" placeholder="guide" /></label>
+        <ContentCodeInput v-model="requirementForm.typeCode" kind="type" label="资料类型" />
         <label>目标数量<input v-model.number="requirementForm.quantity" type="number" min="1" max="10000" /></label>
         <label>交付截止<input v-model="requirementForm.deadlineAt" type="datetime-local" :max="local(selectedPlan.useFrom, selectedPlan.timezone)" /></label>
         <label class="checkbox-label"><input v-model="requirementForm.required" type="checkbox" /> 必需项（计入缺口）</label>
@@ -585,15 +640,33 @@ onMounted(() => { void loadPlans() })
           <select v-model="requirementForm.status"><option value="ACTIVE">有效</option><option value="INACTIVE">停用</option></select>
         </label>
       </fieldset>
-      <p class="muted">稳定键用于区分同一计划的需求，创建后不可修改。交付不得晚于 {{ displayTime(selectedPlan.useFrom) }}（{{ selectedPlan.timezone }}）。</p>
+      <details :open="Boolean(editingRequirementId)">
+        <summary>需求标识{{ editingRequirementId ? '（只读）' : '（自动生成，可调整）' }}</summary>
+        <label>稳定键<input v-model="requirementForm.stableKey" :disabled="Boolean(editingRequirementId)" placeholder="例如 review-guide" maxlength="100" /></label>
+        <p class="muted">稳定键仅用于区分需求，创建后不可修改。</p>
+      </details>
+      <section v-if="industry.length || industryError || error" aria-label="行业覆盖规则" class="industry-rule">
+        <label v-if="industry.length">行业需求类型<select :value="selectedRule ? requirementForm.typeCode : ''" :disabled="busy || readingRules" @change="requirementForm.typeCode = ($event.target as HTMLSelectElement).value">
+          <option disabled value="">可选择已启用的行业类型</option>
+          <optgroup v-for="item in industry" :key="item.key" :label="item.name">
+            <option v-for="code in item.types" :key="code" :value="code">{{ code }} · 规则 v{{ item.behavior }}</option>
+          </optgroup>
+        </select></label>
+        <p v-if="selectedRule">本次将绑定{{ selectedRule.name }} v{{ selectedRule.behavior }}，配置第 {{ selectedRule.epoch }} 版。可核对字段为 {{ (formRule?.industry?.searchable ?? selectedRule.fields).map(key => formRule?.industry?.labels?.[key] ?? key).join('、') }}。只填写需要精确匹配的条件。</p>
+        <p v-if="industryError" role="alert">{{ industryError }}</p>
+        <button type="button" class="quiet" :disabled="busy || readingRules" @click="readRules(); directory?.reload()">重读行业规则</button>
+      </section>
+      <BusinessFieldsEditor v-model="requirementForm.fields" :code="requirementForm.typeCode" matching :disabled="busy" />
+      <label class="checkbox-label"><input v-model="requirementForm.exclusive" type="checkbox" :disabled="busy" />独占入选内容，其他需求不可复用同一内容或副本</label>
+      <p class="muted">默认可复用。按必需项、条件数量、独占优先分配，顺序相同时按稳定键排序。交付不得晚于 {{ displayTime(selectedPlan.useFrom) }}（{{ selectedPlan.timezone }}）。</p>
       <fieldset class="config-grid" :disabled="busy">
         <legend>验收与修订</legend>
         <label>验收项（逗号分隔）<input v-model="requirementForm.acceptanceText" /></label>
         <label>修订原因<input v-model="requirementForm.changeReason" maxlength="1000" placeholder="说明创建或修改原因" /></label>
       </fieldset>
-      <p class="muted">每项填写一个大写编码，最多 10 项。已保存的覆盖批次保留原值。</p>
+      <p class="muted">审核时将检查{{ requirementForm.acceptanceText.split(/[,，]/).map(item => item.trim()).filter(Boolean).map(code => itemLabel(code, formRule)).join('、') || '所填项目' }}。最多 10 项，修改不影响历史批次。</p>
       <RequestFeedback :error="error" />
-      <button class="primary" type="button" :disabled="busy" @click="saveRequirement">{{ editingRequirementId ? '追加需求修订' : '添加需求' }}</button>
+      <button class="primary" type="button" :disabled="busy || readingRules" @click="saveRequirement">{{ editingRequirementId ? '追加需求修订' : '添加需求' }}</button>
     </article>
 
     <div v-else-if="!plans.length && !loading && !error" class="panel empty-state">
@@ -635,7 +708,7 @@ onMounted(() => { void loadPlans() })
                 </button>
               </div>
             </div>
-            <p class="muted">{{ purposeLabels[selectedPlan.purpose] }} · {{ selectedPlan.audience }} · {{ selectedPlan.channel }} · {{ selectedPlan.region }} · 第 {{ selectedPlan.revisionNo }} 版</p>
+            <p class="muted">{{ purposes[selectedPlan.purpose] }} · {{ selectedPlan.audience }} · {{ channelLabel(selectedPlan.channel) }} · {{ selectedPlan.region }} · 第 {{ selectedPlan.revisionNo }} 版</p>
             <div class="schedule">
               <span><UiIcon name="planning" />准备截止 <b>{{ displayTime(selectedPlan.preparationDeadline) }}</b></span>
               <span>使用窗口 <b>{{ displayTime(selectedPlan.useFrom) }} 至 {{ displayTime(selectedPlan.useUntil) }}</b></span>
@@ -667,11 +740,12 @@ onMounted(() => { void loadPlans() })
               <article v-for="item in filteredRequirements" :key="item.requirementId">
                 <div>
                   <h3>{{ item.title }} <small>{{ item.status === 'INACTIVE' ? '已停用' : item.required ? '必需' : '可选' }}</small></h3>
-                  <p class="muted">{{ item.typeCode }} · {{ item.quantity }} 份 · {{ displayTime(item.deadlineAt) }} 截止</p>
+                  <p class="muted">{{ typeLabel(item.typeCode, item.typeRule) }} · {{ item.quantity }} 份 · {{ displayTime(item.deadlineAt) }} 截止</p>
+                  <p v-if="item.exclusive || Object.keys(item.matchFields ?? {}).length" class="muted">{{ item.exclusive ? '独占' : '可共享' }} · {{ fieldSummary(item.matchFields, item.typeRule) || '不限业务字段' }}</p>
                   <details>
                     <summary>验收项 {{ item.acceptanceItems.length }} · 第 {{ item.revisionNo }} 版</summary>
                     <p>稳定键 {{ item.stableKey }} · {{ item.changeReason }}</p>
-                    <span v-for="code in item.acceptanceItems" :key="code" class="reason-chip">{{ code }}</span>
+                    <span v-for="code in item.acceptanceItems" :key="code" class="reason-chip">{{ itemLabel(code, item.typeRule) }}</span>
                   </details>
                 </div>
                 <div v-if="editable" class="inline-form">
@@ -683,16 +757,18 @@ onMounted(() => { void loadPlans() })
           </template>
           <template v-else-if="section === 'records'">
             <h3>备齐截止留档</h3>
-            <p class="muted">首次启用时确定基线。待核验项不计入按期准备率，截止后补录不会改变留档。</p>
+            <p class="muted">首次启用时确定基线。任一到期基线项待核验时，按期准备率整体待核验。截止后补录不会改变留档。</p>
+            <ReadinessOverview v-if="coverage.metrics" :metrics="coverage.metrics" history-only />
             <div v-for="entry in coverage.deadlines" :key="entry.requirementId" class="deadline">
               <div><strong>{{ entry.stableKey }}</strong>{{ entry.afterBaseline ? ' · 基线后新增' : '' }}
                 <p class="muted">{{ displayTime(entry.deadlineAt) }} 截止 · 冻结目标 {{ entry.requiredQuantity }} 份</p>
+                <p v-if="entry.evidenceRunId" class="muted">证据批次 {{ entry.evidenceRunId }} · {{ entry.frozenAt ? displayTime(entry.frozenAt) : '时间待核对' }} 留档</p>
               </div>
-              <span>{{ entry.status === 'VERIFIED' ? '已核实' : entry.status === 'UNVERIFIED' ? '待核验' : '未到截止' }}{{ entry.readyQuantity !== null ? ' · 就绪 ' + entry.readyQuantity + ' 份' : '' }}</span>
+              <span>{{ entry.status === 'VERIFIED' ? '已核实' : entry.status === 'UNVERIFIED' ? '待核验' : '未到截止' }}{{ entry.readyQuantity != null ? ' · 就绪 ' + entry.readyQuantity + ' 份' : '' }}</span>
             </div>
             <p v-if="!coverage.deadlines?.length" class="empty">暂无备齐截止记录</p>
           </template>
-          <PlanCoverage v-else :key="selectedPlan.id" :view="coverage" :api="api" :pending="pending" :can-create="canCreateWorkOrder"
+          <PlanCoverage v-else @prepare-report="emit('prepareReport', $event)" :key="selectedPlan.id" :view="coverage" :api="api" :pending="pending" :can-create="canCreateWorkOrder"
             @open-work-order="emit('openWorkOrder', $event)" @open-asset="emit('openAsset', $event)" />
         </template>
       </div>
@@ -701,6 +777,8 @@ onMounted(() => { void loadPlans() })
 </template>
 
 <style scoped>
+.industry-rule { padding: 12px; background: var(--soft); border-radius: 8px; min-width: 0; overflow-wrap: anywhere; }
+.industry-rule p { font-size: 14px; line-height: 1.6; margin: 8px 0; }
 .choose-plan { display: none; }
 .planning-page { overflow-wrap: anywhere; }
 .heading, .deadline, .requirement-table article { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }

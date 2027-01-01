@@ -87,7 +87,7 @@ public class ReleaseInvalidationService implements ContentInvalidationPort {
                 AuditAction.RELEASE_INVALIDATE,
                 "Release",
                 invalidated.id());
-        return queries.detail(invalidated);
+        return queries.detail(invalidated, actorId, request);
     }
 
     /**

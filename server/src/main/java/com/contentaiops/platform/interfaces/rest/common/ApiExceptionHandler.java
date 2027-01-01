@@ -74,6 +74,31 @@ public class ApiExceptionHandler {
         return error(HttpStatus.NOT_FOUND, "NOT_FOUND", detail, request);
     }
 
+    /** 整理服务失败只影响本次建议，由调用方决定是否保留手工输入。 */
+    @ExceptionHandler(ApplicationExceptions.AdviceUnavailable.class)
+    public ResponseEntity<ApiError> handleAdvice(
+            ApplicationExceptions.AdviceUnavailable failure, HttpServletRequest request) {
+        return error(
+                failure.quota ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.SERVICE_UNAVAILABLE,
+                failure.quota ? "QUOTA_EXCEEDED" : "ADVICE_UNAVAILABLE",
+                failure.getMessage(),
+                request);
+    }
+
+    /** 扩展预检独立标记过期、缺失前置条件与规则故障。 */
+    @ExceptionHandler(com.contentaiops.platform.application.extension.ExtensionFailure.class)
+    public ResponseEntity<ApiError> industry(
+            com.contentaiops.platform.application.extension.ExtensionFailure failure, HttpServletRequest request) {
+        var status =
+                switch (failure.code) {
+                    case STALE_VERSION -> HttpStatus.PRECONDITION_FAILED;
+                    case PRECONDITION_REQUIRED -> HttpStatus.PRECONDITION_REQUIRED;
+                    case EXT_TIMEOUT, EXT_BAD_RESULT -> HttpStatus.SERVICE_UNAVAILABLE;
+                    default -> HttpStatus.CONFLICT;
+                };
+        return error(status, failure.code.name(), failure.getMessage(), request);
+    }
+
     /** 将业务冲突和数据库唯一键冲突转换为 409 问题响应。 */
     @ExceptionHandler({ApplicationExceptions.Conflict.class, DuplicateKeyException.class})
     public ResponseEntity<ApiError> handleConflict(Exception exception, HttpServletRequest request) {

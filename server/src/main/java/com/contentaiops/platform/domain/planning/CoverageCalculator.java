@@ -5,8 +5,8 @@ import java.util.*;
 
 /** 纯领域覆盖算法：按用途、许可全期、类型、内容去重、需求上限和渠道回执计算覆盖。 */
 public final class CoverageCalculator {
-    /** 就绪优先与独立资产去重的稳定规则版本，历史批次保留旧值。 */
-    public static final String RULES_VERSION = "CORE-COVERAGE-3";
+    /** 业务字段匹配和跨需求分配使用新规则版本，历史批次保留旧值。 */
+    public static final String RULES_VERSION = "CORE-COVERAGE-4";
     /** 工具类不允许实例化。 */
     private CoverageCalculator() {}
 
@@ -22,6 +22,21 @@ public final class CoverageCalculator {
             List<RequirementSnapshot> snapshots,
             List<CoverageCandidate> candidates,
             Set<UUID> channelReadyVersionIds) {
+        return calculate(plan, snapshots, candidates, channelReadyVersionIds, (r, c) -> null);
+    }
+    /** 宿主先判断资格，附加规则只能进一步排除，不允许改变候选或计数。 */
+    @FunctionalInterface
+    public interface Restriction {
+        /** 返回排除原因，全部通过时为空。 */
+        CoverageReason exclude(RequirementRevision revision, CoverageCandidate candidate);
+    }
+    /** 同一套算法供计划和清单使用，行业判断在去重与分配之前执行。 */
+    public static CoverageCalculation calculate(
+            PreparationPlan plan,
+            List<RequirementSnapshot> snapshots,
+            List<CoverageCandidate> candidates,
+            Set<UUID> channelReadyVersionIds,
+            Restriction restriction) {
         // 仅对生效需求计算覆盖，并按稳定键排序保证输出顺序稳定
         List<RequirementSnapshot> active = snapshots.stream()
                 .filter(snapshot -> snapshot.requirement().status() == RequirementStatus.ACTIVE)
@@ -41,12 +56,21 @@ public final class CoverageCalculator {
                         .thenComparing(candidate -> candidate.assetId().toString()))
                 .toList();
         Map<UUID, DraftLine> linesByRequirement = new LinkedHashMap<>();
-        for (RequirementSnapshot snapshot : active) {
+        // 必需优先，条件更多的需求优先，随后独占优先。同优先级沿用稳定键顺序，结果仍按原顺序展示。
+        var allocation = new Allocation();
+        var priority = Comparator.<RequirementSnapshot, Boolean>comparing(
+                        s -> s.revision().required(), Comparator.reverseOrder())
+                .thenComparing(s -> s.revision().matchFields().size(), Comparator.reverseOrder())
+                .thenComparing(s -> s.revision().exclusive(), Comparator.reverseOrder());
+        for (RequirementSnapshot snapshot : active.stream().sorted(priority).toList()) {
             linesByRequirement.put(
-                    snapshot.requirement().id(), evaluate(plan, snapshot, ordered, channelReadyVersionIds));
+                    snapshot.requirement().id(),
+                    evaluate(plan, snapshot, ordered, channelReadyVersionIds, allocation, restriction));
         }
-        List<CoverageLine> lines =
-                linesByRequirement.values().stream().map(DraftLine::toDomain).toList();
+        List<CoverageLine> lines = active.stream()
+                .map(snapshot ->
+                        linesByRequirement.get(snapshot.requirement().id()).toDomain())
+                .toList();
         // 汇总仅统计必选需求的各项数量，非必选需求仅展示单行结果
         int requiredCount = (int) active.stream()
                 .filter(snapshot -> snapshot.revision().required())
@@ -86,12 +110,35 @@ public final class CoverageCalculator {
         return new CoverageCalculation(lines, summary);
     }
 
+    /** 本次计算内按资产和文件摘要分别记账，不能让另一个同文副本绕过独占。 */
+    private static final class Allocation {
+        /** 已入选的资产及其是否独占。 */
+        private final Map<UUID, Boolean> assets = new HashMap<>();
+        /** 已入选的内容摘要及其是否独占。 */
+        private final Map<String, Boolean> digests = new HashMap<>();
+
+        /** 任一方要求独占时，两条需求不可共享同一内容。 */
+        private boolean conflicts(CoverageCandidate candidate, boolean exclusive) {
+            Boolean asset = assets.get(candidate.assetId());
+            Boolean digest = digests.get(candidate.logicalDigest());
+            return asset != null && (exclusive || asset) || digest != null && (exclusive || digest);
+        }
+
+        /** 完成本行后登记，保持同一行内的去重原因和数量上限不变。 */
+        private void reserve(CoverageCandidate candidate, boolean exclusive) {
+            assets.put(candidate.assetId(), exclusive);
+            digests.put(candidate.logicalDigest(), exclusive);
+        }
+    }
+
     /** 针对单个需求评估候选：依次按排除原因、内容摘要去重、需求数量上限筛选，统计合格/就绪/缺口/待上架数量及排除分布。 */
     private static DraftLine evaluate(
             PreparationPlan plan,
             RequirementSnapshot snapshot,
             List<CoverageCandidate> candidates,
-            Set<UUID> channelReadyVersionIds) {
+            Set<UUID> channelReadyVersionIds,
+            Allocation allocation,
+            Restriction restriction) {
         RequirementRevision revision = snapshot.revision();
         EnumMap<CoverageReason, Integer> exclusions = new EnumMap<>(CoverageReason.class);
         Set<String> digests = new HashSet<>();
@@ -100,6 +147,9 @@ public final class CoverageCalculator {
         var scope = plan.publicationScope();
         for (CoverageCandidate candidate : candidates) {
             CoverageReason reason = exclusionReason(scope, revision, candidate);
+            if (reason == null) reason = restriction.exclude(revision, candidate);
+            if (reason == null && allocation.conflicts(candidate, revision.exclusive()))
+                reason = CoverageReason.ALREADY_ALLOCATED;
             // 先判断硬性排除条件，再按逻辑摘要去重，保证同一内容只入选一次
             if (reason == null && (!digests.add(candidate.logicalDigest()) || !assets.add(candidate.assetId()))) {
                 reason = CoverageReason.DUPLICATE_CONTENT;
@@ -114,6 +164,7 @@ public final class CoverageCalculator {
                 selected.add(candidate);
             }
         }
+        selected.forEach(candidate -> allocation.reserve(candidate, revision.exclusive()));
         int eligible = selected.size();
         // channelReadyVersionIds 为 null 时沿用内容就绪语义：全部合格候选均视为就绪；否则仅回执版本就绪
         int ready = channelReadyVersionIds == null
@@ -154,6 +205,14 @@ public final class CoverageCalculator {
         if (!license.coversDimensions(scope)) return CoverageReason.LICENSE_SCOPE_MISMATCH;
         if (!license.coversPeriod(scope)) return CoverageReason.LICENSE_PERIOD_MISMATCH;
         if (!candidate.filesSafe()) return CoverageReason.FILE_NOT_READY;
+        if (revision.typeRule() != null
+                && !revision.typeRule().acceptsReview(candidate.content().typeRule()))
+            return CoverageReason.REVIEW_RULE_MISMATCH;
+        if (!candidate
+                .content()
+                .businessFields()
+                .entrySet()
+                .containsAll(revision.matchFields().entrySet())) return CoverageReason.FIELD_MISMATCH;
         return null;
     }
 

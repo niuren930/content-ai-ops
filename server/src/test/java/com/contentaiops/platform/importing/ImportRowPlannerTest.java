@@ -59,6 +59,34 @@ class ImportRowPlannerTest {
     private final UUID importJobId = UUID.randomUUID();
     private final UUID actorId = UUID.randomUUID();
 
+    /** 扩展列按原名进入版本，格式错误在逐行预览时阻断，普通备注列不参与。 */
+    @Test
+    void importsOnlyExplicitFieldsAndRejectsAmbiguousKeys() {
+        assertEquals(
+                Map.of("SKU", "001", "年级", "初一"),
+                ImportRowPlanner.businessFields(
+                        Map.of("field.SKU", " 001 ", "field.年级", "初一", "field.颜色", "", "内部备注", "不导入")));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ImportRowPlanner.businessFields(Map.of("field.SKU", "A", "field. SKU", "B")));
+        var headers = new ArrayList<>(HEADERS);
+        headers.add("field.SKU");
+        var fields = new ArrayList<>(VALID_FIELDS);
+        fields.add("X".repeat(257));
+        var rows = planner.planRows(
+                workspaceId,
+                importJobId,
+                headers,
+                List.of(record(2, fields)),
+                planner.resolveMapping(headers, null),
+                List.of(),
+                ZONE,
+                new Lookup(),
+                NOW);
+        assertEquals(ImportSuggestion.FAILED, rows.getFirst().suggestedResult());
+        assertEquals("INVALID_FIELD", rows.getFirst().validationCode());
+    }
+
     @Test
     void suggestsCreateAssetAndConvertsBusinessDatesInWorkspaceZone() {
         UUID fileId = UUID.randomUUID();

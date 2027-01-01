@@ -133,6 +133,7 @@ public class FeedbackController {
                 body.planId(),
                 body.requirementTitle(),
                 body.requirementType(),
+                body.matchFields(),
                 body.quantity() == null ? 1 : body.quantity(),
                 body.deadlineAt(),
                 user.requireId(),

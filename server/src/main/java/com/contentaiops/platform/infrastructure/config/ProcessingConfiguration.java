@@ -1,5 +1,6 @@
 package com.contentaiops.platform.infrastructure.config;
 
+import com.contentaiops.platform.application.file.TextIndexPolicy;
 import com.contentaiops.platform.application.processing.ProcessingPolicy;
 import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,6 +22,24 @@ public class ProcessingConfiguration {
         return scheduler;
     }
 
+    /** 文本索引按单线程运行，不占用扫描和业务定时任务线程。 */
+    @Bean
+    public ThreadPoolTaskScheduler textIndexScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setThreadNamePrefix("text-index-");
+        scheduler.setErrorHandler(ProcessingConfiguration::logScheduledFailure);
+        return scheduler;
+    }
+
+    /** 向量推理独立于原件扫描和正文提取，默认关闭时不调度。 */
+    @Bean
+    public ThreadPoolTaskScheduler semanticScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setThreadNamePrefix("semantic-index-");
+        scheduler.setErrorHandler(ProcessingConfiguration::logScheduledFailure);
+        return scheduler;
+    }
+
     /** 数据库与文件卷、扫描引擎、实例摘要各可独立运行，慢依赖不阻塞业务调度。 */
     @Bean
     public ThreadPoolTaskScheduler monitoringScheduler() {
@@ -37,6 +56,12 @@ public class ProcessingConfiguration {
                 .error(
                         "event=scheduled_failure error_type={}",
                         failure.getClass().getSimpleName());
+    }
+
+    /** 只读取部署方提供的本地图像识别开关，默认关闭。 */
+    @Bean
+    public TextIndexPolicy textIndexPolicy(@Value("${content-ai-ops.processing.ocr-enabled:false}") boolean ocr) {
+        return new TextIndexPolicy(ocr);
     }
 
     /** 创建 Outbox 与任务重试策略。 */

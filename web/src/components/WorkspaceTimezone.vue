@@ -20,6 +20,6 @@ const zones = [...new Set([browserTimezone(), 'UTC', 'Asia/Shanghai', ...(Intl.s
 </template>
 
 <style scoped>
-.workspace-zone { display: grid; gap: 6px; margin: 12px 0; max-width: 100%; width: 24rem; }
+.workspace-zone { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 12px 0; max-width: 100%; width: 24rem; }
 .workspace-zone select { min-width: 0; width: 100%; }
 </style>

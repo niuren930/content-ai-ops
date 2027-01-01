@@ -9,6 +9,8 @@ import org.apache.ibatis.annotations.*;
 public interface WorkOrderMapper {
     String WORK_ORDER_COLUMNS =
             "id, workspace_id, plan_id, requirement_id, requirement_revision_id, coverage_run_id, gap_id, "
+                    + "(SELECT m.match_fields::text FROM requirement_matching m WHERE m.workspace_id=work_order.workspace_id AND m.revision_id=work_order.requirement_revision_id) AS business_fields, "
+                    + "(SELECT ct.definition::text FROM requirement_type_revision rt JOIN content_type_revision ct ON ct.workspace_id=rt.workspace_id AND ct.type_code=rt.type_code AND ct.revision=rt.type_revision WHERE rt.workspace_id=work_order.workspace_id AND rt.requirement_revision_id=work_order.requirement_revision_id) AS type_rule, "
                     + "request_key, path, title, type_code, format_spec, quantity, purpose, audience, channel, "
                     + "region, use_from, use_until, assignee_id, reviewer_id, due_at, requirement_deadline_at, "
                     + "acceptance_items::text AS acceptance_items, staging_asset_id, target_asset_id, status, "
@@ -18,7 +20,8 @@ public interface WorkOrderMapper {
     String DELIVERABLE_COLUMNS =
             "id, workspace_id, work_order_id, submission_number, request_key, title, file_ids::text AS file_ids, "
                     + "file_digests::text AS file_digests, source_license::text AS source_license, "
-                    + "evidence::text AS evidence, notes, status, submitted_by, submitted_at, lock_version";
+                    + "evidence::text AS evidence, notes, status, submitted_by, submitted_at, lock_version, "
+                    + "(SELECT d.fields::text FROM industry_delivery d WHERE d.workspace_id=deliverable_version.workspace_id AND d.deliverable_id=deliverable_version.id) AS business_fields";
     String REVIEW_COLUMNS = "id, workspace_id, work_order_id, deliverable_id, reviewer_id, approved, reason, "
             + "checks::text AS checks, created_at";
     String EVENT_COLUMNS = "id, workspace_id, work_order_id, actor_id, event_type, detail, created_at";

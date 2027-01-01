@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""仅在本轮隔离实例验证 V28 升级 V29 和从冻结备份切回 V28，不接收业务连接或卷路径。"""
+"""仅在本轮隔离实例验证 V28 升级 V44 和从冻结备份切回 V28，不接收业务连接或卷路径。"""
 
 import argparse
 import contextlib
 import datetime
+import hashlib
 import os
 import secrets
 from pathlib import Path
@@ -21,6 +22,65 @@ HISTORY = "flyway_schema_history"
 INDEX_MIGRATION = "V29__asset_workspace_created_order.sql"
 # 已发布迁移的 Flyway 校验值来自 V29 空库验收，避免同名脚本被替换。
 INDEX_CHECKSUM = -876818774
+# V30 只增加空的匹配条件表，固定空表摘要与迁移校验值，不忽略其他业务行差异。
+MATCHING_MIGRATION = 'V30__requirement_matching.sql'
+MATCHING_CHECKSUM = 557762890
+MATCHING_TABLE = 'requirement_matching'
+# V31 仅允许新增两张空的历史目标表，不能根据现状编造旧名单。
+TARGET_MIGRATION = 'V31__release_targets.sql'
+TARGET_CHECKSUM = 1274907619
+TARGET_TABLES = ('release_target_snapshot', 'release_target_member')
+# V32 只新增空类型目录及需求修订关联，不推断历史资料类型或审核要求。
+TYPE_MIGRATION = 'V32__content_type_revisions.sql'
+TYPE_CHECKSUM = 405174278
+TYPE_TABLES = ('content_type_revision', 'requirement_type_revision')
+# V33 只增加组织目录、成员归属和开放时单位快照，旧名单没有单位归属信息。
+UNIT_MIGRATION = 'V33__workspace_units.sql'
+UNIT_CHECKSUM = 1720288777
+UNIT_TABLES = ('workspace_unit', 'membership_unit', 'release_unit_capture', 'release_unit_member')
+# V34 个人已读只在本人查看时登记，不预置旧数据。
+INBOX_MIGRATION = 'V34__inbox_reads.sql'
+INBOX_CHECKSUM = -1606885316
+INBOX_TABLE = 'inbox_read'
+# V35 仅新增空正文索引表，迁移阶段禁止后台提取；启动调度后自动补齐已有附件。
+TEXT_MIGRATION = 'V35__file_text_index.sql'
+TEXT_CHECKSUM = 745866270
+TEXT_TABLE = 'file_text_index'
+# V36 新增未完成上传的分片表，旧任务没有可恢复的分片，禁止补造进度。
+PART_MIGRATION = 'V36__upload_job_parts.sql'
+PART_CHECKSUM = 1582311463
+PART_TABLE = 'upload_job_part'
+# V37 仅给 V35 的正文派生表增加 OCR 状态与页码，V28 冻结库没有正文行。
+OCR_MIGRATION = 'V37__text_recognition.sql'
+OCR_CHECKSUM = 1565343080
+# V38 只新增辅助整理运行表，升级时不能生成历史模型调用或补造采纳记录。
+ADVICE_MIGRATION = 'V38__metadata_suggestion.sql'
+ADVICE_CHECKSUM = 983496879
+ADVICE_TABLE = 'metadata_suggestion'
+# V39 仅新增模型选段的受保护运行记录，旧版不得凭空产生问答调用。
+ANSWER_MIGRATION = 'V39__knowledge_answer.sql'
+ANSWER_CHECKSUM = -1137794092
+ANSWER_TABLE = 'knowledge_answer'
+# V41 扩充命令回执允许的操作，新增三张空报告表。
+REPORT_MIGRATION = 'V41__report_center.sql'
+REPORT_CHECKSUM = 1804713644
+REPORT_TABLES = ('report_snapshot', 'report_job', 'report_share')
+# V40 仅增加三张语义索引和调用计量表，迁移不能访问模型或生成向量。
+SEMANTIC_MIGRATION = 'V40__semantic_index.sql'
+SEMANTIC_CHECKSUM = -768974201
+SEMANTIC_TABLES = ('semantic_index', 'semantic_chunk', 'embedding_call')
+# V44 增加行业统计快照，禁止根据新定义回填历史。
+INSIGHTS_MIGRATION = 'V44__industry_insights.sql'
+INSIGHTS_CHECKSUM = 1850089089
+INSIGHTS_TABLE = 'industry_snapshot'
+# V43 不自动绑定旧稿，不补造历史检查结论。
+QUALITY_MIGRATION = 'V43__industry_quality.sql'
+QUALITY_CHECKSUM = 1010482966
+QUALITY_TABLES = ('industry_version', 'industry_import', 'industry_delivery', 'industry_check')
+# V42 只增加四张行业配置和绑定表，既有空间保持原始语义。
+INDUSTRY_MIGRATION = 'V42__industry_rules.sql'
+INDUSTRY_CHECKSUM = -257660565
+INDUSTRY_TABLES = ('industry_binding', 'industry_preview', 'requirement_binding', 'release_binding')
 # 队列收敛检查的等待上限及轮询间隔，单位为秒。
 DRAIN_TIMEOUT_SECONDS = 10
 DRAIN_POLL_SECONDS = 0.2
@@ -56,6 +116,98 @@ def compare_upgrade(before, after):
     if original != upgraded:
         raise ValueError("升级后业务表集合、行数或摘要发生变化")
     return len(original)
+
+
+def verify_empty_addition(after, version, script, checksum, names):
+    """逐次核对只新增空表的迁移，返回用于比对上一个版本的原始业务表集合。"""
+    check_history(after['migrations'], version)
+    last = after['migrations'][-1]
+    if (last['script'] != script or last['checksum'] != checksum or last['installed_rank'] != version
+            or after['tables'][HISTORY]['rows'] != version):
+        raise ValueError(f'V{version} 迁移与预期不一致')
+    tables = dict(after['tables'])
+    counts = dict(after['workspaceCounts'])
+    for name in names:
+        if (tables.pop(name, None) != {'rows': 0, 'sha256': hashlib.sha256(b'').hexdigest()}
+                or counts.pop(name, None) != []):
+            raise ValueError(f'V{version} 新增表 {name} 必须为空')
+    tables[HISTORY] = {'rows': version - 1}
+    return dict(after, migrations=after['migrations'][:-1], tables=tables, workspaceCounts=counts)
+
+
+def compare_matching_upgrade(before, after):
+    """保留 V29 的全部校验并单独核对匹配条件表。"""
+    return compare_upgrade(before, verify_empty_addition(after, 30, MATCHING_MIGRATION, MATCHING_CHECKSUM, (MATCHING_TABLE,)))
+
+
+def compare_target_upgrade(before, after):
+    """逐项校验 V31 迁移和空名单，再核对 V30 与 V29。"""
+    return compare_matching_upgrade(before, verify_empty_addition(after, 31, TARGET_MIGRATION, TARGET_CHECKSUM, TARGET_TABLES))
+
+
+def compare_type_upgrade(before, after):
+    """校验类型配置迁移及历史绑定表，再逐项核对既有冻结数据。"""
+    return compare_target_upgrade(before, verify_empty_addition(after, 32, TYPE_MIGRATION, TYPE_CHECKSUM, TYPE_TABLES))
+
+
+def compare_unit_upgrade(before, after):
+    """核对新目录与单位快照为空，再验证之前全部迁移和冻结的业务数据。"""
+    return compare_type_upgrade(before, verify_empty_addition(after, 33, UNIT_MIGRATION, UNIT_CHECKSUM, UNIT_TABLES))
+
+
+def compare_inbox_upgrade(before, after):
+    """验证新回执表为空，保留既有每一项空间、归属及历史迁移核验。"""
+    return compare_unit_upgrade(before, verify_empty_addition(after, 34, INBOX_MIGRATION, INBOX_CHECKSUM, (INBOX_TABLE,)))
+
+
+def compare_text_upgrade(before, after):
+    """只排除本次新增且已验证为空的派生表，逐次核对原业务数据和权限。"""
+    return compare_inbox_upgrade(before, verify_empty_addition(after, 35, TEXT_MIGRATION, TEXT_CHECKSUM, (TEXT_TABLE,)))
+
+
+def compare_insights_upgrade(before, after):
+    """首次升级只允许增加空的统计表，原报告与批次保持不变。"""
+    return compare_quality_upgrade(before, verify_empty_addition(after, 44, INSIGHTS_MIGRATION, INSIGHTS_CHECKSUM, (INSIGHTS_TABLE,)))
+
+
+def compare_quality_upgrade(before, after):
+    """首次升级只增加空的行业字段绑定和质量记录。"""
+    return compare_industry_upgrade(before, verify_empty_addition(after, 43, QUALITY_MIGRATION, QUALITY_CHECKSUM, QUALITY_TABLES))
+
+
+def compare_industry_upgrade(before, after):
+    """首次升级不得启用扩展或为历史需求推断行业绑定。"""
+    return compare_report_upgrade(before, verify_empty_addition(after, 42, INDUSTRY_MIGRATION, INDUSTRY_CHECKSUM, INDUSTRY_TABLES))
+
+
+def compare_report_upgrade(before, after):
+    """报告中心首次升级为空，已有命令回执和原业务表必须逐行不变。"""
+    return compare_semantic_upgrade(before, verify_empty_addition(after, 41, REPORT_MIGRATION, REPORT_CHECKSUM, REPORT_TABLES))
+
+
+def compare_semantic_upgrade(before, after):
+    """仅允许 V40 新增空索引、片段和额度记录表，继续逐项核对旧版本。"""
+    return compare_answer_upgrade(before, verify_empty_addition(after, 40, SEMANTIC_MIGRATION, SEMANTIC_CHECKSUM, SEMANTIC_TABLES))
+
+
+def compare_answer_upgrade(before, after):
+    """核对问答迁移版本与空表，再验证 V28 以来的每项增量。"""
+    return compare_advice_upgrade(before, verify_empty_addition(after, 39, ANSWER_MIGRATION, ANSWER_CHECKSUM, (ANSWER_TABLE,)))
+
+
+def compare_advice_upgrade(before, after):
+    """先确认辅助整理运行表为空，再逐项核对之前的迁移和业务行。"""
+    return compare_recognition_upgrade(before, verify_empty_addition(after, 38, ADVICE_MIGRATION, ADVICE_CHECKSUM, (ADVICE_TABLE,)))
+
+
+def compare_recognition_upgrade(before, after):
+    """先核对 OCR 迁移，既有正文表仍须满足 V35 的空表真值。"""
+    return compare_part_upgrade(before, verify_empty_addition(after, 37, OCR_MIGRATION, OCR_CHECKSUM, ()))
+
+
+def compare_part_upgrade(before, after):
+    """核对分片表为空，再递归校验全部既有迁移及冻结业务表。"""
+    return compare_text_upgrade(before, verify_empty_addition(after, 36, PART_MIGRATION, PART_CHECKSUM, (PART_TABLE,)))
 
 
 class ObjectMismatch(ValueError):
@@ -162,22 +314,26 @@ def rehearse(previous, candidate, output, report, size=0):
             report["sampleMiB"] = size
             report["objectBytes"] = sum(item["sizeBytes"] for item in frozen["objects"].values())
 
-    scenario.begin("在新库恢复 V28，首次运行 V29 后停机核对")
-    with timed(report, "upgrade"), postgres("v29") as (database, port):
+    scenario.begin("在新库恢复 V28，首次运行 V44 后停机核对")
+    with timed(report, "upgrade"), postgres("v44") as (database, port):
         report["candidateRestore"] = restore(database, upgraded, bundle)
         # 首次启动只访问健康查询，业务登录会追加审计，因此先离线比较再重新登录。
         with api(candidate, port, upgraded, output / "migration.log", migration_only=True):
             pass
         with database.offline():
-            report["unchangedTables"] = compare_upgrade(frozen["database"], database.snapshot())
+            report["unchangedTables"] = compare_insights_upgrade(frozen["database"], database.snapshot())
             scenario.check(database.sql("SELECT EXISTS (SELECT 1 FROM pg_index WHERE "
                                         "indexrelid='public.idx_asset_workspace_created_id'::regclass "
                                         "AND indrelid='public.asset'::regclass AND indisvalid AND indisready)") == "t",
                            "V29 资产分页索引应已生效")
+            scenario.check(database.sql("SELECT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid='public.file_text_index_trgm'::regclass "
+                                        "AND indrelid='public.file_text_index'::regclass AND indisvalid AND indisready)") == 't',
+                           "正文检索索引应已生效")
             scenario.check(database.registered_files() == frozen["registeredFiles"], "升级后文件登记必须逐一相符")
             require_matching_objects(upgraded, frozen)
         with api(candidate, port, upgraded, output / "upgraded.log") as base:
-            scenario.after_restore(base, "V29 重新登录与业务复核")
+            scenario.after_restore(base, "V44 重新登录与业务复核")
+            scenario.check_searchable_guide()
             scenario.check(quotas(scenario, require_drained=True) == expected, "升级后各空间配额及占用保持不变")
         # 先证明业务复查没有破坏原件，避免把非预期变化归为后续故障注入。
         require_matching_objects(upgraded, frozen)
@@ -214,7 +370,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--previous-jar", type=Path, required=True, help="已核验来源的 V28 可执行包")
     parser.add_argument("--jar", type=Path, default=ROOT / "server/target/content-ai-ops-server-0.1.0-SNAPSHOT.jar",
-                        help="当前 V29 可执行包")
+                        help="当前 V44 可执行包")
     parser.add_argument("--artifacts", type=Path, help="不存在的本地演练目录，默认在临时目录新建")
     parser.add_argument("--sample-mib", type=sample_size, default=0, help="追加合成文本总量，0 到 1024 MiB，默认 0")
     args = parser.parse_args()

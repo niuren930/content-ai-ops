@@ -13,6 +13,9 @@ public class PlanningCandidateRow {
     public String versionStatus;
     public String licenseStatus;
     public String content;
+    /** 正式版本入库时批准的使用范围。 */
+    public String publication;
+
     public String logicalDigest;
     public boolean filesSafe;
     public OffsetDateTime versionCreatedAt;

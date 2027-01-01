@@ -20,6 +20,8 @@ function loadError() {
 
 /** 仅管理员进入对应标签时加载，避免增加普通用户首页脚本体积。 */
 const AudienceGroups = defineAsyncComponent({ loader: () => import('./AudienceGroups.vue'), errorComponent: loadError })
+const WorkspaceUnits = defineAsyncComponent({ loader: () => import('./WorkspaceUnits.vue'), errorComponent: loadError })
+/** 角色定义按需加载。 */
 const RoleManager = defineAsyncComponent({ loader: () => import('./RoleManager.vue'), errorComponent: loadError })
 
 const props = defineProps<{
@@ -107,7 +109,7 @@ function showAssignments(code: WorkspaceRole) {
 }
 
 /** 成员和角色视图共用当前空间管理上下文。 */
-const tab = ref<'list' | 'invite' | 'add' | 'roles' | 'groups'>(props.initialInvite ? 'invite' : 'list')
+const tab = ref<'list' | 'invite' | 'add' | 'roles' | 'groups' | 'units'>(props.initialInvite ? 'invite' : 'list')
 const username = ref('')
 const newRoles = ref<WorkspaceRole[]>(['CONSUMER'])
 const editing = ref(props.initialMember)
@@ -176,9 +178,13 @@ function refresh() {
         <button v-if="$slots.default" :class="{ active: tab === 'invite' }" :aria-pressed="tab === 'invite'" :disabled="busy || directoryBusy" @click="tab = 'invite'">邀请管理</button>
         <button :class="{ active: tab === 'roles' }" :aria-pressed="tab === 'roles'" :disabled="busy || directoryBusy" @click="tab = 'roles'">角色管理</button>
         <button v-if="api && workspaceId" :class="{ active: tab === 'groups' }" :aria-pressed="tab === 'groups'" :disabled="busy || directoryBusy" @click="tab = 'groups'">受众组</button>
+        <button v-if="api && workspaceId" :class="{ active: tab === 'units' }" :aria-pressed="tab === 'units'" :disabled="busy || directoryBusy" @click="tab = 'units'">组织单位</button>
         <button v-if="tab === 'add'" class="active" aria-pressed="true">直接添加</button>
       </nav>
       <slot v-if="tab === 'invite'" />
+      <WorkspaceUnits v-else-if="tab === 'units' && api && workspaceId" :key="workspaceId" :workspace-id="workspaceId"
+        :members="members" :api="api" :pending="!!loading" :failure="state?.error" @busy="directoryBusy = $event"
+        @refresh="refresh" @changed="groupsChanged" />
       <AudienceGroups v-else-if="tab === 'groups' && api && workspaceId" :key="workspaceId" :workspace-id="workspaceId"
         :members="members" :api="api" :pending="!!loading" :failure="state?.error" @busy="directoryBusy = $event"
         @refresh="refresh" @changed="groupsChanged" />
@@ -286,7 +292,7 @@ function refresh() {
 .role-guide dt { font-weight: 600; }
 .role-guide dd { margin: 0; color: var(--muted); }
 @media (max-width: 560px) {
-  .members > .subnav-tabs { gap: 0; }
+  .members > .subnav-tabs { gap: 0; flex-wrap: wrap; }
   .members > .subnav-tabs button { flex: auto; padding: 10px 3px; font-size: 13px; }
 }
 </style>

@@ -120,6 +120,13 @@ public class PlanningController {
                 PlanningResponses.Requirement::from));
     }
 
+    /** 需求编辑页只加载空间已启用的行业能力。 */
+    @GetMapping("/industry-rules")
+    public ApiResponse<java.util.List<com.contentaiops.platform.application.extension.CoverageExtensions.Choice>>
+            choices(@PathVariable UUID workspaceId) {
+        return ApiResponse.success(planning.choices(workspaceId, user.requireId(), RequestMetadataFactory.current()));
+    }
+
     /** 为计划新增需求并返回需求与首版修订快照。 */
     @PostMapping("/{planId}/requirements")
     @ResponseStatus(HttpStatus.CREATED)
@@ -133,6 +140,9 @@ public class PlanningController {
                 body.stableKey(),
                 body.title(),
                 body.typeCode(),
+                body.matchFields(),
+                body.exclusive(),
+                body.bindingEpoch(),
                 body.quantity(),
                 body.required(),
                 body.deadlineAt(),
@@ -157,6 +167,9 @@ public class PlanningController {
                 body.status(),
                 body.title(),
                 body.typeCode(),
+                body.matchFields(),
+                body.exclusive(),
+                body.bindingEpoch(),
                 body.quantity(),
                 body.required(),
                 body.deadlineAt(),
@@ -182,6 +195,48 @@ public class PlanningController {
             @RequestHeader("Idempotency-Key") UUID requestKey) {
         return ApiResponse.success(PlanningResponses.CoverageView.from(planning.recalculate(
                 workspaceId, planId, requestKey, user.requireId(), RequestMetadataFactory.current())));
+    }
+
+    /** 查阅已完成批次的原口径、汇总与贡献行，禁止缓存跨账号复用。 */
+    @GetMapping("/{planId}/coverage/runs/{runId}/industry-insights")
+    public org.springframework.http.ResponseEntity<ApiResponse<PlanningApplicationService.Insights>> insights(
+            @PathVariable UUID workspaceId, @PathVariable UUID planId, @PathVariable UUID runId) {
+        return org.springframework.http.ResponseEntity.ok()
+                .cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(ApiResponse.success(planning.insights(
+                        workspaceId, planId, runId, user.requireId(), RequestMetadataFactory.current())));
+    }
+
+    /** 工具参数不接收身份、SQL 或外部地址。
+     * @param key 已登记的工具键
+     * @param epoch 本次查看的原配置代次
+     * @param status 只允许缺件或待上架
+     * @param group 指定分组序号，从零开始，省略时取该配置的全部必需行
+     */
+    public record ToolQuery(
+            @NotBlank @Size(max = 64) String key,
+            @NotNull @Positive Long epoch,
+            @NotNull PlanningApplicationService.EvidenceStatus status,
+            @PositiveOrZero Integer group) {}
+    /** 按原计划和批次执行受控行业查询，不允许插件触发写动作。 */
+    @PostMapping("/{planId}/coverage/runs/{runId}/industry-tools")
+    public org.springframework.http.ResponseEntity<ApiResponse<PlanningApplicationService.ToolAnswer>> ask(
+            @PathVariable UUID workspaceId,
+            @PathVariable UUID planId,
+            @PathVariable UUID runId,
+            @Valid @RequestBody ToolQuery body) {
+        return org.springframework.http.ResponseEntity.ok()
+                .cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(ApiResponse.success(planning.ask(
+                        workspaceId,
+                        planId,
+                        runId,
+                        body.key(),
+                        body.epoch(),
+                        body.status(),
+                        body.group(),
+                        user.requireId(),
+                        RequestMetadataFactory.current())));
     }
 
     /** 分页查询计划的覆盖批次历史。 */

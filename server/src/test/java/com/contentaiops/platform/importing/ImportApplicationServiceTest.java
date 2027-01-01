@@ -160,8 +160,11 @@ class ImportApplicationServiceTest {
                 new ImportPolicy(100),
                 new FileUploadPolicy(4096),
                 CLOCK,
+                org.mockito.Mockito.mock(com.contentaiops.platform.application.command.CommandIdempotencyService.class),
+                org.mockito.Mockito.mock(com.contentaiops.platform.application.extension.IndustryQuality.class),
+                org.mockito.Mockito.mock(com.contentaiops.platform.application.extension.CoverageExtensions.class),
                 org.mockito.Mockito.mock(
-                        com.contentaiops.platform.application.command.CommandIdempotencyService.class));
+                        com.contentaiops.platform.application.port.out.extension.QualityRepository.class));
     }
 
     @Test

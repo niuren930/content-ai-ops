@@ -47,10 +47,10 @@ function emptyPage<T>(): PageResult<T> {
 
 /** 创建平台状态与操作集合，供根组件和各业务面板共享。 */
 export function usePlatform(client = new ApiClient()) {
-  const api = new PlatformApi(client)
   // 会话恢复所需的基础状态。
   const token = ref(localStorage.getItem(TOKEN_KEY) ?? '')
   const user = ref<User | null>(null)
+  const api = new PlatformApi(client, () => user.value?.id)
   // 工作空间及其当前选择。
   const workspaces = ref<Workspace[]>([])
   const selectedWorkspaceId = ref(localStorage.getItem(WORKSPACE_KEY) ?? '')
@@ -133,7 +133,7 @@ export function usePlatform(client = new ApiClient()) {
 
   /** 页面可访问性与导航共用服务端返回的有效权限。 */
   function canOpenPage(nextPage: PageKey) {
-    return canVisit(nextPage, permissions.value)
+    return canVisit(nextPage, permissions.value, currentMembership.value?.canReadTargetProgress)
   }
 
   /** 标记一次文件操作进行中，避免多个并发请求相互提前清除忙碌状态。 */

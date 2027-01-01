@@ -24,6 +24,10 @@ const props = defineProps<{
   permissions: WorkspacePermission[]
   /** 用于识别本人领取记录。 */
   userId?: string
+  /** 由消息中心定位原始反馈，读取时继续校验当前授权。 */
+  initialFeedbackId?: string
+  /** 从问答带入已选登记周期，重新读取相同范围。 */
+  initialReportPeriod?: number
 }>()
 const canRead = computed(() => props.permissions.includes('FEEDBACK_READ'))
 const canExport = computed(() => props.permissions.includes('EXPORT_DATA'))
@@ -33,6 +37,8 @@ const tab = ref<'queue' | 'report' | 'export'>('queue')
 const creating = ref(false)
 const rows = ref<FeedbackView[]>([])
 const detail = ref<FeedbackDetail>()
+/** 首次定位不依赖该反馈是否在最近一页。 */
+let requestedFeedback = props.initialFeedbackId
 const selected = ref('')
 const loading = ref(false)
 const reading = ref(false)
@@ -47,7 +53,7 @@ const queueHeading = ref<HTMLElement>()
 /** 只在用户通过「返回报表」返回时恢复，不影响主动切换标签。 */
 let chartPoint = ''
 let restorePoint = ''
-const period = ref(30)
+const period = ref(props.initialReportPeriod ?? 30)
 const source = ref<FeedbackScope['source']>('')
 const scope = ref<FeedbackScope>()
 const status = ref<FeedbackStatus | 'pending' | ''>('')
@@ -190,7 +196,7 @@ function saved(value: FeedbackDetail) {
   detail.value = value
 }
 
-watch(context, () => {
+watch(context, (_, previous) => {
   listSequence++
   detailSequence++
   creating.value = busy.value = loading.value = reading.value = false
@@ -200,7 +206,7 @@ watch(context, () => {
   clearFilters()
   source.value = ''
   page.value = 0
-  tab.value = canRead.value ? 'queue' : 'export'
+  tab.value = !canRead.value ? 'export' : previous === undefined && props.initialReportPeriod != null ? 'report' : 'queue'
   report.value = undefined
 }, { immediate: true })
 
@@ -217,6 +223,12 @@ watch([context, tab, page, status, scope, keyword, period, source], () => {
 /** 优先保留当前选择，列表过滤掉该条时才请求首个匹配项。 */
 watch([rows, tab, loading, creating], () => {
   if (loading.value || creating.value || tab.value !== 'queue' || !canRead.value) return
+  if (requestedFeedback && !error.value) {
+    const id = requestedFeedback
+    requestedFeedback = undefined
+    void select(id)
+    return
+  }
   const id = rows.value.find(row => row.id === selected.value)?.id ?? rows.value[0]?.id ?? ''
   if (id !== selected.value || (id && !detail.value && !reading.value && !detailError.value)) void select(id)
 })
@@ -271,7 +283,7 @@ watch([rows, tab, loading, creating], () => {
             </div>
             <UiPager v-if="page || hasMore" :model-value="page" @update:model-value="changePage" :count="rows.length" :size="size" :has-more="hasMore" :inert="busy || loading" />
           </aside>
-          <div v-if="!loading && !error && !rows.length" class="panel empty-state">
+          <div v-if="!loading && !error && !rows.length && !reading && !detailError && !detail" class="panel empty-state">
             <strong>{{ filtering ? '没有匹配的反馈' : '当前没有可见反馈' }}</strong>
             <p>{{ filtering ? '尝试清空筛选或更换关键词。' : canCreate ? '点击「登记反馈」，从领取记录带入内容版本。' : '收到反馈后，可在这里查看处理进度。' }}</p>
           </div>

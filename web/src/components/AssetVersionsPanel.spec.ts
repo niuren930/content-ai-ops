@@ -4,7 +4,8 @@ import type { PlatformApi } from '../api/platform'
 import type { Asset, AssetFile, AssetVersion, WorkspacePermission } from '../types/api'
 import AssetVersionsPanel from './AssetVersionsPanel.vue'
 import AssetDetailPanel from './AssetDetailPanel.vue'
-import { h } from 'vue'
+import { h, ref } from 'vue'
+import { scanConfigKey } from '../composables/useScanner'
 
 const asset: Asset = { id: 'asset', workspaceId: 'workspace', title: 'Guide', status: 'DRAFT', createdAt: '2026-01-01T00:00:00Z' }
 const file: AssetFile = { assetId: 'asset', workspaceId: 'workspace', fileId: 'file', originalName: 'guide.txt', sizeBytes: 5,
@@ -22,7 +23,177 @@ function setup(versions: AssetVersion[], permissions: WorkspacePermission[], use
   return { api, wrapper }
 }
 
+/** 辅助整理使用独立部署配置，默认人工模式的已有测试不变。 */
+function advicePanel(embeddingEnabled = false) {
+  const source: AssetVersion = { ...version, licenseStatus: 'VERIFIED', content: { ...version.content,
+    sourceLicense: { ...version.content.sourceLicense, purposes: ['INTERNAL', 'AI_METADATA'] } } }
+  const response = { id: 'run', versionId: source.id, fileId: file.fileId, engine: 'MODEL', model: 'local-model', truncated: true,
+    advice: { summary: '检查滤网', tags: ['维护', '保养'], typeCode: 'training', evidence: [
+      { field: 'SUMMARY', start: 2, length: 4, confidence: 71 }, { field: 'TYPE', start: 2, length: 4, confidence: 71 },
+      { field: 'TAG', start: 7, length: 2, confidence: 71 }, { field: 'TAG', start: 9, length: 2, confidence: 71 },
+    ] } }
+  const api = { listVersions: vi.fn().mockResolvedValue(page([source])), versionDecisions: vi.fn().mockResolvedValue(page([])),
+    listReviewers: vi.fn().mockResolvedValue(page([])), createVersion: vi.fn().mockRejectedValue(new Error('保存失败')),
+    suggestMetadata: vi.fn().mockResolvedValue(response) }
+  const wrapper = mount(AssetVersionsPanel, { props: { api: api as unknown as PlatformApi, workspaceId: 'workspace', asset, files: [file], userId: 'author',
+    permissions: ['ASSET_READ', 'ASSET_WRITE', 'FILE_READ'], operator: false }, global: { provide: {
+    [scanConfigKey as symbol]: ref({ scanner: 'signature', processingEnabled: true, metadataMode: 'MODEL', embeddingEnabled }),
+  } } })
+  return { wrapper, api, response }
+}
+
 describe('AssetVersionsPanel', () => {
+  it('语义索引需单独声明，不能从问答选段或来源版本继承', async () => {
+    const { wrapper } = advicePanel(true)
+    await flushPromises()
+    const form = wrapper.get('.new-version form')
+    const option = form.get<HTMLInputElement>('input[value=AI_EMBEDDING]')
+    await form.get('input[value=AI_QA]').setValue(true)
+    expect(option.element.checked).toBe(false)
+    expect(form.text()).toContain('自动将完整提取的正文分段交给本机向量服务')
+    await option.setValue(true)
+    expect(option.element.checked).toBe(true)
+    wrapper.unmount()
+    const disabled = advicePanel()
+    await flushPromises()
+    expect(disabled.wrapper.find('input[value=AI_EMBEDDING]').exists()).toBe(false)
+    disabled.wrapper.unmount()
+  })
+  it('仅带入勾选的摘要和标签，保留原有标签与类型，允许改写且不继承许可', async () => {
+    const { wrapper, api } = advicePanel()
+    await flushPromises()
+    const form = wrapper.get('.new-version form')
+    await form.get('.version-form-grid select').setValue(version.id)
+    await form.get('input[type=checkbox]').setValue(true)
+    const tags = form.get<HTMLInputElement>('.version-form-grid > label:nth-of-type(2) input')
+    await tags.setValue('原标签')
+    await form.get('textarea').setValue('手工输入')
+    expect(api.suggestMetadata).not.toHaveBeenCalled()
+    await form.get('.suggestions button').trigger('click')
+    await flushPromises()
+    expect(api.suggestMetadata).toHaveBeenCalledExactlyOnceWith('workspace', 'asset', version.id, file.fileId, expect.any(AbortSignal))
+    const options = form.findAll('.suggestions input')
+    expect(options.every(option => !(option.element as HTMLInputElement).checked)).toBe(true)
+    expect(form.text()).toContain('模型自评 71/100')
+    expect(form.text()).toContain('只参考了部分正文')
+    await options[0]!.setValue(true)
+    await options[2]!.setValue(true)
+    await form.get('.suggestions fieldset button.secondary').trigger('click')
+    expect(api.createVersion).not.toHaveBeenCalled()
+    expect(form.get<HTMLTextAreaElement>('textarea').element.value).toBe('检查滤网')
+    expect(tags.element.value).toBe('原标签，维护')
+    await form.get('textarea').setValue('人工确认后的文字')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(api.createVersion.mock.calls[0][3]).toMatchObject({ summary: '人工确认后的文字', typeCode: 'document', tags: ['原标签', '维护'], suggestionId: 'run',
+      sourceLicense: { purposes: ['INTERNAL'], evidence: '' } })
+    expect(api.createVersion.mock.calls[0][4]).toBe(version.id)
+    await form.get('.notice button').trigger('click')
+    expect(tags.element.value).toBe('原标签')
+    expect(form.get<HTMLTextAreaElement>('textarea').element.value).toBe('手工输入')
+    wrapper.unmount()
+  })
+
+  it('切换修订来源、取消文件选择和撤权时中止请求，迟到响应不能覆盖手工填写', async () => {
+    for (const change of ['source', 'file', 'permission']) {
+      const { wrapper, api, response } = advicePanel()
+      let finish!: (result: unknown) => void
+      api.suggestMetadata.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      await flushPromises()
+      const form = wrapper.get('.new-version form')
+      await form.get('.version-form-grid select').setValue(version.id)
+      await form.get('input[type=checkbox]').setValue(true)
+      await form.get('textarea').setValue('手填')
+      await form.get('.suggestions button').trigger('click')
+      if (change === 'file') await form.get('input[type=checkbox]').setValue(false)
+      else if (change === 'source') await form.get('.version-form-grid select').setValue('')
+      else await wrapper.setProps({ permissions: ['ASSET_READ', 'ASSET_WRITE'] })
+      expect(api.suggestMetadata.mock.calls[0][4].aborted).toBe(true)
+      finish(response)
+      await flushPromises()
+      expect(form.text()).not.toContain('检查滤网')
+      expect(form.get<HTMLTextAreaElement>('textarea').element.value).toBe('手填')
+      expect(api.createVersion).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  })
+
+  it('消息直接定位首屏外的受派版本，目标无权时不回落到其他版本', async () => {
+    for (const denied of [false, true]) {
+      const api = { listVersions: vi.fn().mockResolvedValue({ ...page([version]), hasMore: true }),
+        getVersion: denied ? vi.fn().mockRejectedValue(new Error('版本不存在')) : vi.fn().mockResolvedValue({ ...version, id: 'older', content: { ...version.content, title: '指定稿件' } }),
+        versionDecisions: vi.fn().mockResolvedValue(page([])) }
+      const wrapper = mount(AssetVersionsPanel, { props: { api: api as unknown as PlatformApi, workspaceId: 'workspace', asset, files: [file], userId: 'reviewer', permissions: ['ASSET_READ'], operator: false, initialVersionId: 'older' } })
+      await flushPromises()
+      expect(api.getVersion).toHaveBeenCalledExactlyOnceWith('workspace', 'asset', 'older')
+      if (denied) {
+        expect(wrapper.text()).toContain('版本不存在')
+        expect(api.versionDecisions).not.toHaveBeenCalled()
+        expect(wrapper.find('.version-detail').exists()).toBe(false)
+      } else {
+        expect(wrapper.get('.version-detail').text()).toContain('指定稿件')
+        expect(api.versionDecisions).toHaveBeenCalledExactlyOnceWith('workspace', 'asset', 'older')
+      }
+      wrapper.unmount()
+    }
+  })
+  it('新稿与计划共用资料类型和本地渠道，允许自定义编码且保留内部用途', async () => {
+    const { api, wrapper } = setup([], ['ASSET_READ', 'ASSET_WRITE'])
+    await flushPromises()
+    const form = wrapper.get('.new-version form')
+    expect(form.get<HTMLInputElement>('[aria-label="资料类型"]').element.value).toBe('document')
+    expect(form.get<HTMLInputElement>('[aria-label="允许渠道（逗号分隔）"]').element.value).toBe('LOCAL')
+    await form.get('[aria-label="资料类型"]').setValue('SKU.Photo-1')
+    await form.get('input[type=checkbox]').setValue(true)
+    api.createVersion.mockRejectedValueOnce(new Error('超时'))
+    await form.trigger('submit')
+    await flushPromises()
+    expect(api.createVersion.mock.calls[0]![3]).toMatchObject({ typeCode: 'SKU.Photo-1', sourceLicense: { channels: ['LOCAL'], purposes: ['INTERNAL'] } })
+    wrapper.unmount()
+  })
+
+  it('手动修订可带入可见版本的类型与业务字段，不继承权利证据和附件勾选', async () => {
+    const source = { ...version, content: { ...version.content, businessFields: { SKU: '001' } } }
+    const { api, wrapper } = setup([source], ['ASSET_READ', 'ASSET_WRITE'])
+    await flushPromises()
+    await wrapper.get('.new-version button.quiet').trigger('click')
+    const form = wrapper.get('.new-version form')
+    expect(form.get<HTMLInputElement>('[aria-label="字段值 1"]').element.value).toBe('001')
+    expect(form.get<HTMLInputElement>('input[type=checkbox]').element.checked).toBe(false)
+    await form.get('input[type=checkbox]').setValue(true)
+    api.createVersion.mockRejectedValueOnce(new Error('超时'))
+    await form.trigger('submit')
+    await flushPromises()
+    expect(api.createVersion.mock.calls[0]![3]).toMatchObject({ typeCode: 'guide', businessFields: { SKU: '001' }, sourceLicense: { evidence: '', author: '' } })
+    expect(api.createVersion.mock.calls[0]![4]).toBe(version.id)
+    wrapper.unmount()
+  })
+
+  it('对比只展示已授权版本的变化，附件同名仍可区分，切换比较对象不额外拉取数据', async () => {
+    const older = { ...version, id: 'older', content: { ...version.content, tags: ['a', 'b'], businessFields: { SKU: 'A', 原字段: '旧' } } }
+    const latest = { ...version, number: 2, previousVersionId: older.id, content: { ...version.content, tags: ['b', 'a'], fileIds: ['changed'],
+      sourceLicense: { ...version.content.sourceLicense, regions: ['US'] }, businessFields: { SKU: 'B', 新字段: '新' } } }
+    const { wrapper, api } = setup([latest, older, { ...older, id: 'wrong', workspaceId: 'elsewhere', content: { ...older.content, title: '跨空间' } }], ['ASSET_READ'])
+    await flushPromises()
+    await wrapper.get('.compare button').trigger('click')
+    const compare = wrapper.get('.compare')
+    expect(compare.findAll('option')).toHaveLength(1)
+    expect(compare.text()).not.toContain('跨空间')
+    expect(compare.text()).toContain('业务字段 · SKU')
+    expect(compare.text()).toContain('原字段')
+    expect(compare.text()).toContain('新字段')
+    expect(compare.text()).toContain('地域')
+    expect(compare.text()).not.toContain('标签')
+    expect(compare.text()).not.toContain('guide.txt')
+    await wrapper.setProps({ permissions: ['ASSET_READ', 'FILE_READ'], files: [file, { ...file, fileId: 'changed' }] })
+    expect(compare.text()).toContain('guide.txt · changed')
+    expect(compare.text()).toContain('guide.txt · file')
+    expect(api.listVersions).toHaveBeenCalledOnce()
+    await wrapper.get('.version-toolbar select').setValue('older')
+    expect(wrapper.find('.compare dl').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('附件失败时不能用旧勾选提交新版本，恢复后仍保留填写内容', async () => {
     const { wrapper, api } = setup([], ['ASSET_READ', 'ASSET_WRITE'])
     await flushPromises()

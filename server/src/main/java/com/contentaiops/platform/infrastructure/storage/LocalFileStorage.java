@@ -3,6 +3,7 @@ package com.contentaiops.platform.infrastructure.storage;
 import com.contentaiops.platform.application.port.out.file.FileStorage;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -82,6 +83,22 @@ public final class LocalFileStorage implements FileStorage {
     @Override
     public InputStream open(String objectKey) throws IOException {
         return Files.newInputStream(resolve(objectKey));
+    }
+
+    /** 直接定位到播放位置，避免拖动进度条时读取之前的全部字节。 */
+    @Override
+    public byte[] readRange(String objectKey, long expectedSize, long offset, int length) throws IOException {
+        if (offset < 0 || length <= 0 || expectedSize < length || offset > expectedSize - length)
+            throw new IllegalArgumentException("文件片段超出范围");
+        try (var channel = Files.newByteChannel(resolve(objectKey))) {
+            if (channel.size() != expectedSize) throw new IOException("原件大小发生变化");
+            channel.position(offset);
+            var buffer = ByteBuffer.allocate(length);
+            while (buffer.hasRemaining()) {
+                if (channel.read(buffer) < 0) throw new IOException("原件片段不完整");
+            }
+            return buffer.array();
+        }
     }
 
     /** 幂等删除对象文件。 */

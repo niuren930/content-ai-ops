@@ -12,15 +12,60 @@ const note = { ...photo, assetId: 'b', fileId: '2', originalName: '讲稿.docx' 
 /** jsdom 的原生模态框仅模拟打开状态，媒体地址由测试记录。 */
 function setup(files = [photo, note]) {
   const previewAssetFile = vi.fn()
-  const wrapper = mount(AssetViewer, { attachTo: document.body, props: { api: { previewAssetFile } as unknown as PlatformApi,
+  const playbackSource = vi.fn()
+  const wrapper = mount(AssetViewer, { attachTo: document.body, props: { api: { previewAssetFile, playbackSource } as unknown as PlatformApi,
     workspaceId: 's', files, busy: false, catalog: true } })
   const dialog = wrapper.get('dialog').element
   dialog.showModal = vi.fn(() => { dialog.open = true })
   dialog.close = vi.fn(() => { dialog.open = false })
-  return { wrapper, dialog, previewAssetFile }
+  return { wrapper, dialog, previewAssetFile, playbackSource }
 }
 
 describe('在线浏览', () => {
+  it('音视频采用分段地址，关闭、翻页后停止播放，旧响应不会复活', async () => {
+    const sound = { ...photo, mimeType: 'audio/mpeg', originalName: '讲解.mp3', sizeBytes: 128 * 1024 * 1024 }
+    const video = { ...note, mimeType: 'video/mp4', originalName: '讲解.mp4' }
+    const { wrapper, previewAssetFile, playbackSource } = setup([sound, video])
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+    let respond!: (url: string) => void
+    playbackSource.mockResolvedValueOnce('/sound').mockReturnValueOnce(new Promise<string>(resolve => { respond = resolve }))
+    try {
+      wrapper.vm.open(sound)
+      await flushPromises()
+      const element = wrapper.get('audio').element
+      expect(element.getAttribute('src')).toBe('/sound')
+      expect(element.preload).toBe('metadata')
+      expect(wrapper.text()).toContain('分段播放')
+      await wrapper.get('[aria-label="下一份"]').trigger('click')
+      expect(pause).toHaveBeenCalledOnce()
+      expect(load).toHaveBeenCalledOnce()
+      expect(element.hasAttribute('src')).toBe(false)
+      expect(playbackSource.mock.calls[0][1].aborted).toBe(true)
+      await wrapper.get('.close').trigger('click')
+      respond('/late')
+      await flushPromises()
+      expect(playbackSource.mock.calls[1][1].aborted).toBe(true)
+      expect(wrapper.find('video').exists()).toBe(false)
+      expect(previewAssetFile).not.toHaveBeenCalled()
+    } finally { wrapper.unmount(); pause.mockRestore(); load.mockRestore() }
+  })
+
+  it('播放请求拒绝后不下载原件，重新加载必须重新核验', async () => {
+    const sound = { ...photo, mimeType: 'audio/mpeg', originalName: '讲解.mp3' }
+    const { wrapper, previewAssetFile, playbackSource } = setup([sound])
+    playbackSource.mockRejectedValue(new Error('当前账号已停用'))
+    wrapper.vm.open(sound)
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('当前账号已停用')
+    await wrapper.get('.failure button').trigger('click')
+    await flushPromises()
+    expect(playbackSource).toHaveBeenCalledTimes(2)
+    expect(previewAssetFile).not.toHaveBeenCalled()
+    expect(wrapper.find('audio').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('离开首份文件立即取消，迟到响应不会覆盖新文件，详情定位当前内容', async () => {
     const { wrapper, dialog, previewAssetFile } = setup()
     let complete!: (blob: Blob) => void
@@ -69,6 +114,27 @@ describe('在线浏览', () => {
       expect(document.activeElement).toBe(buttons[1]!.element)
     } finally {
       wrapper.unmount()
+    }
+  })
+
+  it('扫描 PDF 首次打开定位原页，关闭只释放不带页码的临时地址', async () => {
+    const pdf = { ...photo, originalName: '扫描.pdf', mimeType: 'application/pdf' }
+    const { wrapper, previewAssetFile } = setup([pdf])
+    const revoke = vi.fn()
+    const old = Object.getOwnPropertyDescriptor(navigator, 'pdfViewerEnabled')
+    Object.defineProperty(navigator, 'pdfViewerEnabled', { value: true, configurable: true })
+    vi.stubGlobal('URL', class extends URL { static override createObjectURL = () => 'blob:pdf'; static override revokeObjectURL = revoke })
+    try {
+      previewAssetFile.mockResolvedValue(new Blob(['%PDF-1.7'], { type: 'application/pdf' }))
+      wrapper.vm.open(pdf, 3)
+      await vi.waitFor(() => expect(wrapper.get('object').attributes('data')).toBe('blob:pdf#page=3'))
+      await wrapper.get('.close').trigger('click')
+      expect(revoke).toHaveBeenCalledWith('blob:pdf')
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+      if (old) Object.defineProperty(navigator, 'pdfViewerEnabled', old)
+      else Reflect.deleteProperty(navigator, 'pdfViewerEnabled')
     }
   })
 

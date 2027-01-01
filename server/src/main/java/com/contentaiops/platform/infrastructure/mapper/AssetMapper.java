@@ -195,10 +195,20 @@ public interface AssetMapper extends BaseMapper<AssetEntity> {
             " FROM asset_file af JOIN file_object fo ON fo.workspace_id=af.workspace_id AND fo.id=af.file_object_id WHERE af.workspace_id=#{workspaceId} "
                     + "<if test='library.restrictedFiles'> AND " + AssetFileMapper.FILE_VISIBLE + " </if>";
 
-    /** 精确标签已收窄候选时按资产查找其他标签，普通关键词则按空间生成匹配集合。 */
+    /** 当前正式版业务字段另按版本可见范围复核，禁止通过资产可见性推断其他人版本的字段。 */
     String TITLE_OR_LABEL =
             """
             strpos(lower(a.title),lower(#{library.keyword})) &gt; 0
+            OR EXISTS (SELECT 1 FROM asset_version v
+                CROSS JOIN LATERAL jsonb_each_text(nullif(v.content->'businessFields','null'::jsonb)) field
+                WHERE v.workspace_id=a.workspace_id AND v.asset_id=a.id AND v.id=a.current_version_id
+                  AND v.status='PUBLISHED' AND a.status!='WITHDRAWN'
+                  AND (v.content #>> '{typeRule,industry,module}' IS NULL OR (jsonb_exists(v.content #> '{typeRule,industry,searchable}',field.key)
+                    AND (SELECT enabled FROM industry_binding b WHERE b.workspace_id=v.workspace_id
+                      AND b.module=v.content #>> '{typeRule,industry,module}' ORDER BY epoch DESC LIMIT 1)))
+                  <if test="actorId != null and broad != true">AND (v.created_by=#{actorId} OR v.reviewer_id=#{actorId})</if>
+                  AND (strpos(lower(field.key),lower(#{library.keyword})) &gt; 0
+                    OR strpos(lower(field.value),lower(#{library.keyword})) &gt; 0))
             OR a.id IN (SELECT t.asset_id FROM asset_label t WHERE t.workspace_id=#{workspaceId}
                   <if test="library.label != ''">AND t.asset_id=a.id</if>
                   AND strpos(lower(t.label),lower(#{library.keyword})) &gt; 0)

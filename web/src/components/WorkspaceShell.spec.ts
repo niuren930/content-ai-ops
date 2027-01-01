@@ -1,8 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { PlatformApi } from '../api/platform'
 import UploadsPanel from './UploadsPanel.vue'
-import type { Asset, WorkspacePermission } from '../types/api'
+import type { Asset, Member, WorkspacePermission } from '../types/api'
 import WorkspaceShell from './WorkspaceShell.vue'
 
 const asset: Asset = { id: 'asset-a', workspaceId: 'a', title: 'A asset', status: 'DRAFT', createdAt: '2026-01-01T00:00:00Z' }
@@ -15,6 +15,28 @@ const props = {
 }
 
 describe('WorkspaceShell context', () => {
+  it('成员身份确认后才加载目录，忽略前一空间迟到的错误并在刷新后重读', async () => {
+    const user = { id: 'owner', username: 'owner', displayName: '负责人', status: 'ACTIVE' as const }
+    const member = { userId: user.id, workspaceId: 'a', status: 'ACTIVE', roles: [], permissions: [] } as unknown as Member
+    let rejectFirst!: (reason: Error) => void
+    const contentTypes = vi.fn().mockReturnValueOnce(new Promise((_, reject) => { rejectFirst = reject })).mockResolvedValue([])
+    const wrapper = mount(WorkspaceShell, { props: { ...props, user, workspaceLoading: true, api: { contentTypes } as unknown as PlatformApi } })
+    await wrapper.setProps({ currentMembership: { ...member, userId: 'other' } })
+    await wrapper.setProps({ currentMembership: { ...member, status: 'DISABLED' } })
+    expect(contentTypes).not.toHaveBeenCalled()
+    await wrapper.setProps({ currentMembership: member })
+    await wrapper.setProps({ selectedWorkspaceId: 'b' })
+    expect(contentTypes).toHaveBeenCalledExactlyOnceWith('a')
+    await wrapper.setProps({ currentMembership: { ...member, workspaceId: 'b' } })
+    rejectFirst(new Error('上个空间的错误'))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('上个空间的错误')
+    await wrapper.setProps({ currentMembership: null })
+    await wrapper.setProps({ currentMembership: { ...member, workspaceId: 'b' } })
+    expect(contentTypes.mock.calls).toEqual([['a'], ['b'], ['b']])
+    wrapper.unmount()
+  })
+
   it('有反馈读取权限时显示反馈与统计，只有导出权限时只显示业务导出', async () => {
     const wrapper = mount(WorkspaceShell, { props: { ...props, page: 'overview', permissions: ['FEEDBACK_READ', 'EXPORT_DATA'] } })
     expect(wrapper.get('nav').text()).toContain('反馈与统计')

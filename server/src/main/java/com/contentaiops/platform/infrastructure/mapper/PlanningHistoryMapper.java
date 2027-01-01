@@ -7,6 +7,13 @@ import org.apache.ibatis.annotations.*;
 /** 覆盖输入水位、不可变需求分母与截止前证据留档。 */
 @Mapper
 public interface PlanningHistoryMapper {
+    /** 仅追加一个批次的结果，不覆盖已经确认的证据。 */
+    @Insert("INSERT INTO industry_snapshot(workspace_id,run_id,payload) VALUES(#{ws},#{run},CAST(#{payload} AS jsonb))")
+    void saveInsights(@Param("ws") UUID ws, @Param("run") UUID run, @Param("payload") String payload);
+    /** 批次与空间共同定位，避免通过猜测标识跨空间读取。 */
+    @Select("SELECT payload::text FROM industry_snapshot WHERE workspace_id=#{ws} AND run_id=#{run}")
+    String insights(@Param("ws") UUID ws, @Param("run") UUID run);
+
     /** 查询当前已提交的资格变更序号。 */
     @Select("SELECT coalesce(max(id),0) FROM qualification_change WHERE workspace_id=#{workspaceId}")
     long epoch(@Param("workspaceId") UUID workspaceId);

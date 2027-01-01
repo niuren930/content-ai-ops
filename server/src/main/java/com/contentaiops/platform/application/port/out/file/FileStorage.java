@@ -18,6 +18,9 @@ public interface FileStorage {
     /** 打开对象键对应的内容流。 */
     InputStream open(String objectKey) throws IOException;
 
+    /** 按原件偏移读取有限字节，长度变化或短读都不得当作完整片段返回。 */
+    byte[] readRange(String objectKey, long expectedSize, long offset, int length) throws IOException;
+
     /** 删除对象键对应的内容；不存在时应保持幂等。 */
     void delete(String objectKey) throws IOException;
 }

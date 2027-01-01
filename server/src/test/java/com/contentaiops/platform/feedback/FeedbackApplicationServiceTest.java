@@ -144,6 +144,7 @@ class FeedbackApplicationServiceTest {
                         activePlan.id(),
                         "英文案例",
                         "case",
+                        java.util.Map.of(),
                         1,
                         NOW.plusDays(2),
                         ACTOR,
@@ -151,6 +152,9 @@ class FeedbackApplicationServiceTest {
 
         verify(planning, never())
                 .createRequirement(
+                        org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any(),
                         org.mockito.ArgumentMatchers.any(),
                         org.mockito.ArgumentMatchers.any(),
                         org.mockito.ArgumentMatchers.any(),

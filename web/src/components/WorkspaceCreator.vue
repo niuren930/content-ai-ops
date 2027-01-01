@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { saveBlob } from '../api/download'
 import { computed, ref, watch } from 'vue'
 import { features, preset, requiresPlanning, toggleFeature } from '../constants/workspaceModes'
 import type { TemplateRole, WorkspaceFeature, WorkspaceMode, WorkspaceOptions, WorkspaceTemplate } from '../types/api'
@@ -31,6 +32,22 @@ interface Recipe {
   roles: TemplateRole['preset'][]
 }
 
+/** 跨设备导入只接受本版本的功能组合，不导入授权、示例或成员。 */
+const recipeFormat = 'content-ai-ops.workspace.v1'
+/** 组合只包含短名称和枚举，限制浏览器读取的本地文件大小。 */
+const maxRecipeBytes = 16 * 1024
+/** 预览中的组合不会覆盖本机记录，用户确认后才作用于新建表单。 */
+const previewRecipe = ref<Recipe>()
+/** 旧文件读取完成时不得替换用户新选择的组合。 */
+let importSequence = 0
+/** 自定义组合从用户任务开始，不替用户分配任何身份。 */
+const workflows: { name: string, features: WorkspaceFeature[] }[] = [
+  { name: '整理和共享文件', features: [] },
+  { name: '安排制作与审核', features: ['PLANNING', 'WORK_ORDERS'] },
+  { name: '定向发放和跟进', features: ['PLANNING', 'DISTRIBUTION', 'FEEDBACK'] },
+  { name: '完整内容协作', features: preset('TEAM') },
+]
+
 /** 空间名称在切换方案时保留。 */
 const name = ref('')
 /** 时区不随行业模板复制，切换账号时重新取本机默认值。 */
@@ -59,6 +76,8 @@ watch(producer, value => { if (!value) samples.value = false })
 
 /** 返回通用模式或独立复制一份场景配置。 */
 function choose(item?: WorkspaceTemplate, custom = false) {
+  importSequence++
+  previewRecipe.value = undefined
   label.value = ''
   scene.value = item?.code ?? ''
   blank.value = custom
@@ -73,7 +92,7 @@ function choose(item?: WorkspaceTemplate, custom = false) {
 function available(item: Recipe) {
   const base = props.templates.find(row => row.code === item?.code)
   return item && typeof item.label === 'string' && item.label.trim() && item.label.length <= 40
-    && ['SIMPLE', 'TEAM', 'ENTERPRISE'].includes(item.mode) && (item.code === '' || base)
+    && typeof item.code === 'string' && typeof item.mode === 'string' && ['SIMPLE', 'TEAM', 'ENTERPRISE'].includes(item.mode) && (item.code === '' || base)
     && Array.isArray(item.enabled) && new Set(item.enabled).size === item.enabled.length && item.enabled.every(key => features.some(row => row.key === key))
     && (!requiresPlanning(item.enabled) || item.enabled.includes('PLANNING'))
     && Array.isArray(item.roles) && new Set(item.roles).size === item.roles.length && item.roles.every(key => base?.roles.some(role => role.preset === key))
@@ -132,6 +151,50 @@ function reuse(item: Recipe) {
   notice.value = '已套用「' + item.label + '」，可继续调整。'
 }
 
+/** 只导出白名单字段，即便本机记录被修改也不能夹带其他账号信息。 */
+function exportRecipe(item: Recipe) {
+  const { label, code, mode, enabled, roles } = item
+  const data = JSON.stringify({ format: recipeFormat, label, code, mode, enabled, roles }, null, 2)
+  saveBlob(new Blob([data], { type: 'application/json' }), 'workspace-template.json')
+}
+
+/** 导入只在本机读取，校验格式版本、角色原型和功能依赖，保留当前未保存表单。 */
+async function importRecipe(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || props.busy) return
+  const sequence = ++importSequence
+  previewRecipe.value = undefined
+  notice.value = ''
+  try {
+    if (file.size > maxRecipeBytes) throw new Error('模板文件不能超过 16 KiB。')
+    const item = JSON.parse(await file.text())
+    if (sequence !== importSequence || props.busy) return
+    if (item?.format !== recipeFormat || Object.keys(item).some(key => !['format', 'label', 'code', 'mode', 'enabled', 'roles'].includes(key))) {
+      throw new Error('模板格式不受支持，或包含成员、授权等额外字段。')
+    }
+    if (!available(item)) throw new Error('请核对模板名称、模块依赖和当前可用的行业角色。')
+    previewRecipe.value = item
+  } catch (cause) {
+    if (sequence !== importSequence) return
+    notice.value = cause instanceof SyntaxError ? '无法解析模板，请选择有效的 JSON 文件。'
+      : cause instanceof Error && cause.name === 'Error' ? cause.message : '读取失败，请检查文件。'
+  }
+}
+
+/** 预览始终从当前服务端目录读取角色名称，文件不能指定权限。 */
+const importScene = computed(() => props.templates.find(row => row.code === previewRecipe.value?.code))
+/** 仅展示本次选择的预设，成员分配仍须单独操作。 */
+const importRoles = computed(() => importScene.value?.roles.filter(row => previewRecipe.value?.roles.includes(row.preset)).map(row => row.name))
+
+/** 确认后只更新草稿，名称重复时仍由用户决定是否另存。 */
+function applyImport(item: Recipe) {
+  if (props.busy || !available(item)) return
+  reuse(item)
+  label.value = item.label.trim()
+}
+
 /** 通用模式保持原有请求格式，显式定制时提交完整功能和角色集合。 */
 function submit() {
   if (props.busy || !name.value.trim() || (scene.value && !template.value)) return
@@ -157,6 +220,7 @@ function submit() {
       <span>本机模板</span>
       <span v-for="item in saved" :key="item.label">
         <button type="button" class="quiet" @click="reuse(item)">{{ item.label }}</button>
+        <button type="button" class="quiet" :aria-label="'导出本机模板 ' + item.label" @click="exportRecipe(item)">导出</button>
         <button type="button" class="quiet" :aria-label="'删除本机模板 ' + item.label" @click="storeRecipes(records.filter(row => row.label !== item.label), '已移除本机模板。')">×</button>
       </span>
     </div>
@@ -166,6 +230,9 @@ function submit() {
     <WorkspaceTimezone v-model="timezone" />
     <WorkspaceModePicker v-if="!template && !blank" v-model="mode" :disabled="busy" />
     <section v-else class="preview">
+      <div v-if="blank" class="choices" role="group" aria-label="按团队任务选择功能">
+        <button v-for="flow in workflows" :key="flow.name" type="button" class="secondary" @click="enabled = [...flow.features]">{{ flow.name }}</button>
+      </div>
       <h2>{{ template?.summary ?? '从基础内容库开始，自由组合团队需要的功能。' }}</h2>
       <dl>
         <dt>启用功能</dt><dd>{{ ['内容库', ...preview].join(' · ') }}</dd>
@@ -175,6 +242,7 @@ function submit() {
           <template v-if="template.audiences.length"><dt>分组建议</dt><dd>{{ template.audiences.join('、') }}（可在成员管理中设置）</dd></template>
         </template>
       </dl>
+      <p v-if="enabled.includes('DISTRIBUTION')" class="muted">创建后可在首页检查团队分工。分发需要运营和发布权限，领取人还需要加入对应受众组。</p>
       <details :key="scene" :open="blank">
         <summary>{{ template ? '调整功能和角色' : '选择功能' }}</summary>
         <div class="choices">
@@ -212,12 +280,24 @@ function submit() {
         <small>只保存功能和预设角色，不保存个人授权与示例选项。</small>
       </details>
     </div>
+    <details v-if="userId" class="import-recipe">
+      <summary>导入团队模板</summary>
+      <p>选择从本机模板导出的 JSON 文件，最大 16 KiB。只读取功能和预设角色，不上传文件。确认套用后需重新选择个人权限与示例。</p>
+      <input type="file" accept=".json,application/json" aria-label="选择团队模板文件" @change="importRecipe" />
+      <div v-if="previewRecipe" class="preview">
+        <strong>{{ previewRecipe.label }} · {{ importScene?.name || '自定义' }}</strong>
+        <p>功能 · {{ ['内容库', ...features.filter(row => previewRecipe?.enabled.includes(row.key)).map(row => row.name)].join('、') }}</p>
+        <p>预设角色 · {{ importRoles?.join('、') || '仅内置角色' }}</p>
+        <button type="button" class="secondary" @click="applyImport(previewRecipe)">确认套用</button>
+        <button type="button" class="quiet" @click="previewRecipe = undefined">取消导入</button>
+      </div>
+    </details>
     <small v-if="notice" role="status">{{ notice }}</small>
   </fieldset>
 </template>
 
 <style scoped>
-.creation-fields { border: 0; padding: 4px 0; margin: 0; display: grid; gap: 20px; max-width: 880px; min-width: 0; }
+.creation-fields { border: 0; padding: 4px 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; max-width: 880px; min-width: 0; }
 .scenes, .choices, .actions, .copies, .copy-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .scenes button { border-radius: 8px; border: 1px solid var(--line); color: var(--ink); background: white; padding: 9px 15px; }
 .scenes button:hover, .scenes [aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: #f2f2ff; }
@@ -233,6 +313,8 @@ summary { cursor: pointer; color: var(--accent); font-size: 14px; }
 label:not(.title, .workspace-zone) { display: flex; align-items: flex-start; gap: 9px; line-height: 1.55; }
 input[type=checkbox] { margin-top: 3px; flex: none; }
 .role { margin: 12px 0 0; }
+.import-recipe { min-width: 0; overflow-wrap: anywhere; }
+.import-recipe p, .import-recipe .preview { margin: 12px 0; }
 .preview p { border-top: 1px solid var(--line); padding-top: 14px; margin: 16px 0 0; }
 .consent { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit,minmax(min(100%,290px),1fr)); }
 .actions { align-items: flex-start; gap: 18px; }

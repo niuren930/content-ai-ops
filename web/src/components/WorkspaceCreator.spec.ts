@@ -77,6 +77,37 @@ describe('空间初始化', () => {
     expect(creator('copy').find('.copies').exists()).toBe(false)
   })
 
+  it('按任务推荐协作模块，套用前只在本机预览，不能从文件导入授权', async () => {
+    const wrapper = creator('import')
+    await wrapper.get('.scenes button:last-child').trigger('click')
+    await wrapper.get('.title input').setValue('编辑部')
+    await wrapper.findAll('button').find(button => button.text() === '定向发放和跟进')!.trigger('click')
+    expect(wrapper.findAll('.choices input').map(item => (item.element as HTMLInputElement).checked)).toEqual([true, false, true, true, false])
+    await wrapper.get('.consent input').setValue(true)
+    const input = wrapper.get('input[aria-label="选择团队模板文件"]')
+    const recipe = { format: 'content-ai-ops.workspace.v1', label: '异地套用', code: 'COURSE', mode: 'TEAM', enabled: ['PLANNING'], roles: ['PRODUCER'] }
+    /** 模拟本地文件选择，不经过上传接口。 */
+    async function load(value: object) {
+      Object.defineProperty(input.element, 'files', { value: [new File([JSON.stringify(value)], 'recipe.json')], configurable: true })
+      await input.trigger('change')
+      await flushPromises()
+    }
+    for (const invalid of [{ joinAsProducer: true }, { roles: ['OWNER'] }, { enabled: ['DISTRIBUTION'] }, { format: 'v999' }]) {
+      await load({ ...recipe, ...invalid })
+      expect(wrapper.find('.import-recipe .preview').exists()).toBe(false)
+      expect(wrapper.get('[role=status]').text()).toMatch(/不受支持|请核对/)
+    }
+    await load(recipe)
+    expect(wrapper.get('.import-recipe .preview').text()).toContain('课程设计师')
+    expect(wrapper.get<HTMLInputElement>('.consent input').element.checked).toBe(true)
+    await wrapper.get('.import-recipe button.secondary').trigger('click')
+    expect(wrapper.get<HTMLInputElement>('.consent input').element.checked).toBe(false)
+    expect(wrapper.emitted('create')).toBeUndefined()
+    await wrapper.get('.primary').trigger('click')
+    expect(wrapper.emitted('create')![0]).toEqual(['编辑部', expect.objectContaining({ templateRoles: ['PRODUCER'], enabledFeatures: ['PLANNING'], joinAsProducer: false, includeSamples: false })])
+    wrapper.unmount()
+  })
+
   it('忽略不存在的模板与异常缓存', () => {
     localStorage.setItem('workspace-recipes.v1.expired', JSON.stringify([{ label: '失效', code: 'REMOVED', mode: 'SIMPLE', enabled: [], roles: [] }, null]))
     expect(creator('expired').find('.copies').exists()).toBe(false)

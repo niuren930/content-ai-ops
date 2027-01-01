@@ -10,6 +10,8 @@ import java.util.UUID;
 
 /** 上传批次与上传任务的持久化端口；查询始终限定工作空间。 */
 public interface UploadJobRepository {
+    /** 本人查询上传中任务时，获取已核对的分片字节数，非分片任务为空。 */
+    Long receivedPartBytes(UUID workspaceId, UUID jobId);
     /** 读取新准备任务的原始声明大小；旧任务未记录时为空。 */
     Long declaredSize(UUID workspaceId, UUID jobId);
 
@@ -24,7 +26,7 @@ public interface UploadJobRepository {
 
     /** 串行化批次追加、完成和整批取消。 */
     void lockBatch(UUID workspaceId, UUID batchId);
-    /** 标记批次封闭，禁止新的上传与重试。 */
+    /** 标记批次封闭，释放未合并分片并禁止新的上传与重试。 */
     void closeBatch(UUID workspaceId, UUID batchId);
     /** 读取批次是否已封闭。 */
     boolean batchClosed(UUID workspaceId, UUID batchId);

@@ -37,6 +37,17 @@ public final class ApplicationExceptions {
         }
     }
 
+    /** 可选整理能力未配置、不可用或已达到本空间预算。 */
+    public static class AdviceUnavailable extends RuntimeException {
+        /** 区分空间配额不足与模型服务不可用，不携带模型原文。 */
+        public final boolean quota;
+        /** 客户端始终可以继续手工登记。 */
+        public AdviceUnavailable(String message, boolean quota) {
+            super(message);
+            this.quota = quota;
+        }
+    }
+
     /** 文件存储读取或写入失败。 */
     public static class StorageFailure extends RuntimeException {
         /** 使用中文提示创建存储失败异常。 */

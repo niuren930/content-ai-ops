@@ -1,6 +1,7 @@
 package com.contentaiops.platform.application.distribution;
 
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.extension.CoverageExtensions;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.port.out.asset.AssetVersionRepository;
 import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
@@ -16,12 +17,20 @@ import org.springframework.stereotype.Service;
 /** 创建清单时按计划校验，开放和领取时按冻结修订复核同一版本。 */
 @Service
 public class ReleaseEligibility {
+    /** 已启用的行业规则与历史绑定。 */
+    private final CoverageExtensions industry;
+
     private final AssetRepository assets;
     private final AssetVersionRepository versions;
     private final ContentFileRepository files;
 
     /** 通过同一工作空间内的资产、版本和文件仓储加载校验所需的最新状态。 */
-    public ReleaseEligibility(AssetRepository assets, AssetVersionRepository versions, ContentFileRepository files) {
+    public ReleaseEligibility(
+            AssetRepository assets,
+            AssetVersionRepository versions,
+            ContentFileRepository files,
+            CoverageExtensions industry) {
+        this.industry = industry;
         this.assets = assets;
         this.versions = versions;
         this.files = files;
@@ -57,6 +66,7 @@ public class ReleaseEligibility {
     String accessProblem(UUID workspaceId, ReleaseItem item, ReleaseRevision revision, java.time.OffsetDateTime now) {
         String problem = problem(workspaceId, item, revision);
         if (problem != null) return problem;
+        if (!industry.available(workspaceId, revision.id())) return "原行业规则已停用或不可用，请联系空间管理员";
         var version = versions.find(workspaceId, item.assetId(), item.assetVersionId())
                 .orElseThrow();
         return version.content().sourceLicense().validAt(now) ? null : "许可尚未生效或已经过期";

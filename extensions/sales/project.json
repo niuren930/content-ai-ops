@@ -1,0 +1,8 @@
+{
+  "platform": "0.1.2",
+  "sdk_api": 1,
+  "entry": "example.sales.Application",
+  "module": "Sales",
+  "key": "sales-demo",
+  "version": "0.1.2"
+}

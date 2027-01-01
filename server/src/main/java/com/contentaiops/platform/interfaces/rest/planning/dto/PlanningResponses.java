@@ -69,6 +69,12 @@ public final class PlanningResponses {
             int revisionNo,
             String title,
             String typeCode,
+            /** 当前修订的业务匹配条件。 */
+            Map<String, String> matchFields,
+            /** 当前修订是否禁止跨需求复用。 */
+            boolean exclusive,
+            /** 当前需求修订冻结的字段与检查项。 */
+            com.contentaiops.platform.domain.asset.ContentTypeRule typeRule,
             int quantity,
             boolean required,
             OffsetDateTime deadlineAt,
@@ -92,6 +98,9 @@ public final class PlanningResponses {
                     revision.revisionNo(),
                     revision.title(),
                     revision.typeCode(),
+                    revision.matchFields(),
+                    revision.exclusive(),
+                    revision.typeRule(),
                     revision.quantity(),
                     revision.required(),
                     revision.deadlineAt(),
@@ -265,7 +274,9 @@ public final class PlanningResponses {
             List<CoverageLine> lines,
             List<Gap> gaps,
             boolean stale,
-            List<DeadlineSnapshot> deadlines) {
+            List<DeadlineSnapshot> deadlines,
+            /** 本批准备和独立的历史按期指标。 */
+            ReadinessMetrics metrics) {
         /** 将应用层覆盖视图映射为接口响应模型。 */
         public static CoverageView from(com.contentaiops.platform.application.planning.CoverageView value) {
             return new CoverageView(
@@ -274,7 +285,8 @@ public final class PlanningResponses {
                     value.lines().stream().map(CoverageLine::from).toList(),
                     value.gaps().stream().map(Gap::from).toList(),
                     value.stale(),
-                    value.deadlines());
+                    value.deadlines(),
+                    value.metrics());
         }
     }
 }

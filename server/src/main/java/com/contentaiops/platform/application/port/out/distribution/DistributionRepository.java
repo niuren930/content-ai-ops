@@ -213,6 +213,88 @@ public interface DistributionRepository {
      */
     record ClaimCount(UUID releaseItemId, long claimed, long confirmed, long invalidated) {}
 
+    /** 保存名单时间，即使无人可领取也保留空快照。 */
+    void startTargets(UUID workspaceId, UUID revisionId, OffsetDateTime capturedAt);
+    /** 在清单开放事务内分批写入有效受众。 */
+    void addTargets(UUID workspaceId, UUID revisionId, List<UUID> users);
+    /** 全部应领成员落库后，在同一事务内冻结当前归属。 */
+    void captureUnits(UUID workspaceId, UUID revisionId);
+    /** 单位口径同时列出代表完成和全员完成，旧清单无归属信息时返回空。 */
+    UnitCounts unitCounts(UUID workspaceId, UUID revisionId);
+    /** 单位详情仅供有成员管理权的清单负责人按页核对。 */
+    List<UnitLine> unitLines(UUID workspaceId, UUID revisionId, long offset, int limit, UnitFilter filter);
+    /** 只收窄单位明细，汇总仍按开放时全部单位计算。 */
+    enum UnitFilter {
+        /** 全部有应领成员的单位。 */
+        ALL,
+        /** 尚无人领齐整包。 */
+        NO_RECIPIENT,
+        /** 仍有应领成员未领齐整包。 */
+        INCOMPLETE,
+        /** 尚无人确认使用整包。 */
+        NO_CONFIRMATION,
+        /** 仍有应领成员未确认使用整包。 */
+        NOT_ALL_CONFIRMED
+    }
+    /**
+     * 开放时组织归属下的进度。
+     * @param capturedAt 名单冻结时刻
+     * @param expected 至少有一个应领成员的单位数
+     * @param complete 至少一人领齐整包的单位数
+     * @param confirmed 至少一人确认整包的单位数
+     * @param allComplete 全员领齐的单位数
+     * @param allConfirmed 全员确认的单位数
+     * @param unassigned 无单位的应领成员人数
+     */
+    record UnitCounts(
+            OffsetDateTime capturedAt,
+            long expected,
+            long complete,
+            long confirmed,
+            long allComplete,
+            long allConfirmed,
+            long unassigned) {}
+    /**
+     * 单位下应领人员的完成情况。
+     * @param unitId 开放时单位标识
+     * @param name 开放时单位名称
+     * @param expected 单位内应领人数
+     * @param complete 已领齐人数
+     * @param confirmed 已确认整包人数
+     */
+    record UnitLine(UUID unitId, String name, long expected, long complete, long confirmed) {}
+
+    /** 清单修订的使用证据，不返回具体人员。
+     * @param itemId 锁定的内容项标识，空表示整份清单去重汇总
+     * @param title 内容项标题，汇总时为空
+     * @param claimed 至少领取一次的应领人数
+     * @param downloaded 至少有一次下载事件的应领人数
+     * @param confirmed 至少有一次确认使用的应领人数
+     */
+    record Usage(UUID itemId, String title, long claimed, long downloaded, long confirmed) {}
+    /** 含没有任何领取记录的清单项，按冻结成员去重。 */
+    List<Usage> usage(UUID workspaceId, UUID revisionId);
+    /** 以冻结成员为分母，按领取人及清单项去重统计。 */
+    TargetCounts targetCounts(UUID workspaceId, UUID revisionId);
+    /** 只返回未领齐成员的必要身份与缺件数，忽略开放后新增的受众。 */
+    List<MissingRecipient> missingRecipients(UUID workspaceId, UUID revisionId, long offset, int limit);
+
+    /**
+     * 开放时名单的历史进度，包含已失效的事实。
+     * @param capturedAt 名单冻结时刻，旧清单无快照时整个统计为空
+     * @param expected 应领人数
+     * @param complete 领齐所有项的人数
+     * @param confirmed 所有项均已确认使用的人数
+     */
+    record TargetCounts(OffsetDateTime capturedAt, long expected, long complete, long confirmed) {}
+    /**
+     * 仅授权核对名单时返回。
+     * @param userId 开放时的目标成员标识
+     * @param displayName 当前展示名
+     * @param missing 未领取内容项数量
+     */
+    record MissingRecipient(UUID userId, String displayName, long missing) {}
+
     /** 按当前成员可见范围统计单个清单。 */
     List<ClaimCount> claimCounts(UUID workspaceId, UUID consumerId, UUID releaseId);
 

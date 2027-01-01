@@ -18,9 +18,15 @@ public interface PlanningMapper {
     String REQUIREMENT_COLUMNS =
             "id, workspace_id, plan_id, stable_key, current_revision_no, status, created_by, created_at, "
                     + "updated_by, updated_at, lock_version";
+    /** 按空间和不可变需求修订读取配置，单项查看与批量加载共用。 */
+    String TYPE_JOIN =
+            " LEFT JOIN requirement_type_revision rt ON rt.workspace_id=v.workspace_id AND rt.requirement_revision_id=v.id "
+                    + "LEFT JOIN content_type_revision ct ON ct.workspace_id=rt.workspace_id AND ct.type_code=rt.type_code AND ct.revision=rt.type_revision ";
+
     String REVISION_COLUMNS =
-            "id, workspace_id, requirement_id, revision_no, title, type_code, quantity, required, deadline_at, "
-                    + "acceptance_items::text AS acceptance_items, change_reason, created_by, created_at";
+            "v.id, v.workspace_id, v.requirement_id, v.revision_no, v.title, v.type_code, v.quantity, v.required, v.deadline_at, "
+                    + "v.acceptance_items::text AS acceptance_items, v.change_reason, v.created_by, v.created_at, "
+                    + "ct.definition::text AS type_rule, m.match_fields::text AS match_fields, coalesce(m.exclusive,false) AS exclusive";
     String RUN_COLUMNS = "id, workspace_id, plan_id, plan_revision_no, run_number, rules_version, as_of, "
             + "input_watermark::text AS input_watermark, channel_readiness_status, summary::text AS summary, "
             + "plan_snapshot::text AS plan_snapshot, request_key, status, created_by, created_at";
@@ -117,6 +123,7 @@ public interface PlanningMapper {
                    r.created_by AS requirement_created_by, r.created_at AS requirement_created_at,
                    r.updated_by AS requirement_updated_by, r.updated_at AS requirement_updated_at,
                    r.lock_version, v.id AS revision_id, v.revision_no,
+                   ct.definition::text AS type_rule, m.match_fields::text AS match_fields, coalesce(m.exclusive,false) AS exclusive,
                    v.title AS revision_title, v.type_code AS revision_type_code,
                    v.quantity AS revision_quantity, v.required AS revision_required,
                    v.deadline_at AS revision_deadline_at,
@@ -127,6 +134,10 @@ public interface PlanningMapper {
             JOIN planning_requirement_revision v
               ON v.workspace_id = r.workspace_id AND v.requirement_id = r.id
              AND v.revision_no = r.current_revision_no
+            LEFT JOIN requirement_matching m ON m.workspace_id=v.workspace_id AND m.revision_id=v.id
+            """
+                    + TYPE_JOIN
+                    + """
             WHERE r.workspace_id = #{workspaceId} AND r.plan_id = #{planId}
               <if test="activeOnly">AND r.status = 'ACTIVE'</if>
             ORDER BY r.stable_key, r.id
@@ -141,7 +152,9 @@ public interface PlanningMapper {
     @Select(
             "SELECT "
                     + REVISION_COLUMNS
-                    + " FROM planning_requirement_revision WHERE workspace_id = #{workspaceId} AND requirement_id = #{requirementId} AND revision_no = #{revisionNo}")
+                    + " FROM planning_requirement_revision v LEFT JOIN requirement_matching m ON m.workspace_id=v.workspace_id AND m.revision_id=v.id "
+                    + TYPE_JOIN
+                    + " WHERE v.workspace_id = #{workspaceId} AND v.requirement_id = #{requirementId} AND v.revision_no = #{revisionNo}")
     RequirementRevisionRow findRevision(
             @Param("workspaceId") UUID workspaceId,
             @Param("requirementId") UUID requirementId,
@@ -166,6 +179,16 @@ public interface PlanningMapper {
                 #{required}, #{deadlineAt}, CAST(#{acceptanceItems} AS jsonb), #{changeReason}, #{createdBy}, #{createdAt})
             """)
     int insertRevision(RequirementRevisionRow revision);
+
+    /** 仅为设置了字段或独占的修订追加规则，复用修订行内的空间和修订标识。 */
+    @Insert(
+            "INSERT INTO requirement_matching (workspace_id,revision_id,match_fields,exclusive) VALUES (#{workspaceId},#{id},CAST(#{matchFields} AS jsonb),#{exclusive})")
+    int insertMatching(RequirementRevisionRow revision);
+
+    /** 绑定本次修订的精确类型版本，后续派单不会漂移到新配置。 */
+    @Insert(
+            "INSERT INTO requirement_type_revision(workspace_id,requirement_revision_id,type_code,type_revision) VALUES(#{row.workspaceId},#{row.id},#{row.typeCode},#{revision})")
+    void bindType(@Param("row") RequirementRevisionRow row, @Param("revision") int revision);
 
     /** 以乐观锁更新需求当前修订号与状态；WHERE 使用 lockVersion - 1 匹配旧版本。 */
     @Update(

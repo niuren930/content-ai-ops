@@ -3,6 +3,7 @@ package com.contentaiops.platform.interfaces.rest.distribution;
 import com.contentaiops.platform.application.distribution.ClaimApplicationService;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.in.CurrentUser;
+import com.contentaiops.platform.application.port.out.distribution.DistributionRepository.UnitFilter;
 import com.contentaiops.platform.interfaces.rest.common.ApiResponse;
 import com.contentaiops.platform.interfaces.rest.common.PageResponse;
 import com.contentaiops.platform.interfaces.rest.common.RequestMetadataFactory;
@@ -87,6 +88,48 @@ public class ClaimController {
             @RequestHeader("Idempotency-Key") UUID requestKey) {
         return ApiResponse.success(DistributionResponses.ClaimView.from(distribution.claim(
                 workspaceId, releaseId, itemId, requestKey, user.requireId(), RequestMetadataFactory.current())));
+    }
+
+    /** 按开放时的单位归属核对整包领取与使用，明细另需成员管理权。 */
+    @GetMapping("/claims/unit-targets")
+    public ApiResponse<ClaimApplicationService.UnitProgress> unitTargets(
+            @PathVariable UUID workspaceId,
+            @RequestParam UUID releaseId,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size,
+            @RequestParam(defaultValue = "ALL") UnitFilter filter) {
+        return ApiResponse.success(distribution.unitProgress(
+                workspaceId,
+                releaseId,
+                new PageRequest(page, size),
+                user.requireId(),
+                RequestMetadataFactory.current(),
+                filter));
+    }
+
+    /** 按开放时的应领成员核对整包完成进度，人员列表仅成员管理员可见。 */
+    @GetMapping("/claims/targets")
+    public ApiResponse<DistributionResponses.TargetProgress> targets(
+            @PathVariable UUID workspaceId,
+            @RequestParam UUID releaseId,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        return ApiResponse.success(DistributionResponses.TargetProgress.from(distribution.targetProgress(
+                workspaceId,
+                releaseId,
+                new PageRequest(page, size),
+                user.requireId(),
+                RequestMetadataFactory.current())));
+    }
+
+    /** 仅授权的清单负责人可按应领名单查看使用率与未确认的内容项。 */
+    @GetMapping("/claims/usage")
+    public ResponseEntity<ApiResponse<ClaimApplicationService.UsageReport>> usage(
+            @PathVariable UUID workspaceId, @RequestParam UUID releaseId) {
+        return ResponseEntity.ok()
+                .cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(ApiResponse.success(distribution.usage(
+                        workspaceId, releaseId, user.requireId(), RequestMetadataFactory.current())));
     }
 
     /** 以领取记录为单位按清单内容项汇总，已确认与已失效可以重叠。 */

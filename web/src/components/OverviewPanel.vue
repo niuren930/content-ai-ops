@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import TeamReadiness from './TeamReadiness.vue'
 import { computed, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import { errorMessageOf } from '../api/feedback'
 import WorkspaceTimezone from './WorkspaceTimezone.vue'
 import { browserTimezone, localInWorkspace } from '../api/time'
 import { actionable, workOrderLabels } from '../constants/workOrderLabels'
-import type { Asset, PageKey, WorkOrder, WorkspaceOptions, WorkspaceTemplate, WorkspacePermission } from '../types/api'
+import type { Asset, PageKey, WorkOrder, WorkspaceOptions, WorkspaceTemplate, WorkspacePermission, WorkspaceFeature } from '../types/api'
 import WorkspaceCreator from './WorkspaceCreator.vue'
 import AssetPublication from './AssetPublication.vue'
 import UiIcon from './UiIcon.vue'
@@ -19,6 +20,8 @@ const props = defineProps<{
   workspaceId: string
   /** 初始场景仅决定提示文案，所有入口仍按当前权限展示。 */
   templateCode?: string | null
+  /** 使用当前空间实际启用的功能，关闭分发后不再建议对应分工。 */
+  features?: WorkspaceFeature[]
   /** 分派关系只用于筛选已授权的任务。 */
   userId?: string
   /** 欢迎语仅显示当前账号的名称。 */
@@ -67,8 +70,10 @@ async function loadTemplates() {
 
 /** 展开时收起欢迎插图，给表单留出空间。 */
 function toggleCreation(event: Event) {
-  creating.value = (event.target as HTMLDetailsElement).open
-  if (creating.value) void loadTemplates()
+  // 浏览器可能在同一次展开中连续派发 toggle，失败后保留明确的手动重试入口。
+  const expanded = (event.currentTarget as HTMLDetailsElement).open
+  if (expanded && !creating.value) void loadTemplates()
+  creating.value = expanded
 }
 
 /** 引导关闭状态跟随本机账号和空间，不影响其他成员。 */
@@ -244,6 +249,9 @@ function personal() {
       <button type="button" class="secondary" @click="emit('setPage', next.page)">{{ next.label }} <UiIcon name="arrow" /></button>
       <button type="button" class="quiet" aria-label="关闭场景引导" @click="dismiss">关闭</button>
     </aside>
+    <TeamReadiness v-if="workspaceId && api && features?.includes('PLANNING') && can('WORKSPACE_MANAGE_MEMBERS') && !creating"
+      :api="api" :workspace-id="workspaceId" :features="features" :permissions="permissions"
+      @configure-self="emit('configureSelf')" @invite="emit('invite')" @manage="emit('setPage', 'members')" />
     <details class="space-create" :class="{ first: !workspaceId }" @toggle="toggleCreation">
       <summary>
         <UiIcon :name="workspaceId ? 'plus' : 'members'" />
@@ -263,6 +271,8 @@ function personal() {
 .newcomer :deep(.invitations:not(.inbox)) { order: -1; margin-top: 12px; }
 .newcomer:has(.invitations:not(.inbox)) .first-use { padding-block: 24px; }
 .first-use, .home-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+/* 允许时区下拉框随首屏收窄，避免长时区名撑开手机视口。 */
+.first-use > div { min-width: 0; max-width: 100%; }
 .first-use { padding: clamp(24px,8vh,100px) 0 40px; }
 .first-use img, .start img { width: min(38%,320px); }
 .first-use h1, .home-heading h1 { font-size: clamp(26px, 2.6vw, 36px); }

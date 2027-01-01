@@ -182,6 +182,48 @@ public class DistributionRepositoryImpl implements DistributionRepository {
                 .toList();
     }
 
+    /** 创建开放时的应领快照。 */
+    @Override
+    public void startTargets(UUID workspaceId, UUID revisionId, OffsetDateTime capturedAt) {
+        mapper.startTargets(workspaceId, revisionId, capturedAt);
+    }
+    /** 同一事务内追加该批次的应领成员。 */
+    @Override
+    public void addTargets(UUID workspaceId, UUID revisionId, List<UUID> users) {
+        if (!users.isEmpty()) mapper.addTargets(workspaceId, revisionId, users);
+    }
+    /** 先记录本次捕获，再以已落库的人员为范围冻结组织归属。 */
+    @Override
+    public void captureUnits(UUID ws, UUID revision) {
+        mapper.beginUnitCapture(ws, revision);
+        mapper.captureUnitMembers(ws, revision);
+    }
+    /** 清单内容项与总体去重人数来自同一次查询。 */
+    @Override
+    public List<Usage> usage(UUID workspaceId, UUID revisionId) {
+        return mapper.usage(workspaceId, revisionId);
+    }
+    /** 查询已捕获的单位总量，空结果保留历史未知语义。 */
+    @Override
+    public UnitCounts unitCounts(UUID ws, UUID revision) {
+        return mapper.unitCounts(ws, revision);
+    }
+    /** 分页读取每个单位的完成情况。 */
+    @Override
+    public List<UnitLine> unitLines(UUID ws, UUID revision, long offset, int limit, UnitFilter filter) {
+        return mapper.unitLines(ws, revision, offset, limit, filter);
+    }
+    /** 清单修订无快照时无法推断应领总数。 */
+    @Override
+    public TargetCounts targetCounts(UUID workspaceId, UUID revisionId) {
+        return mapper.targetCounts(workspaceId, revisionId);
+    }
+    /** 仅按已授权的空间和清单修订查询。 */
+    @Override
+    public List<MissingRecipient> missingRecipients(UUID workspaceId, UUID revisionId, long offset, int limit) {
+        return mapper.missingRecipients(workspaceId, revisionId, offset, limit);
+    }
+
     /** 按领取可见性返回清单聚合。 */
     @Override
     public List<ClaimCount> claimCounts(UUID workspaceId, UUID consumerId, UUID releaseId) {

@@ -1,6 +1,7 @@
 package com.contentaiops.platform.application.distribution;
 
 import com.contentaiops.platform.application.context.RequestMetadata;
+import com.contentaiops.platform.application.extension.CoverageExtensions;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.distribution.DistributionRepository;
@@ -29,6 +30,9 @@ import org.springframework.transaction.annotation.Transactional;
 /** 查询发布清单、开放阻断原因和渠道就绪版本。 */
 @Service
 public class ReleaseQueryService {
+    /** 已启用的行业规则与历史绑定。 */
+    private final CoverageExtensions industry;
+
     private final DistributionRepository distribution;
     private final ReleaseLookup lookup;
     private final ReleaseEligibility eligibility;
@@ -45,7 +49,9 @@ public class ReleaseQueryService {
             WorkspaceAccessService access,
             Clock clock,
             com.contentaiops.platform.application.port.out.planning.PlanningRepository planning,
-            com.contentaiops.platform.application.port.out.planning.PlanningCandidateRepository candidates) {
+            com.contentaiops.platform.application.port.out.planning.PlanningCandidateRepository candidates,
+            CoverageExtensions industry) {
+        this.industry = industry;
         this.distribution = distribution;
         this.lookup = lookup;
         this.eligibility = eligibility;
@@ -74,7 +80,7 @@ public class ReleaseQueryService {
         // 列表场景不展开外部副本处置记录，减少查询开销，保持与详情页字段结构一致
         return new PageResult<>(
                 pageResult.items().stream()
-                        .map(release -> detail(release, false))
+                        .map(release -> detail(release, false, actorId, request))
                         .toList(),
                 pageResult.page(),
                 pageResult.size(),
@@ -94,7 +100,7 @@ public class ReleaseQueryService {
     public ReleaseDetail detail(UUID workspaceId, UUID releaseId, UUID actorId, RequestMetadata request) {
         access.require(workspaceId, actorId, WorkspacePermission.RELEASE_READ, request);
         Release release = lookup.requireRelease(workspaceId, releaseId);
-        return detail(release);
+        return detail(release, actorId, request);
     }
 
     /**
@@ -148,12 +154,12 @@ public class ReleaseQueryService {
      * @param release 发布清单聚合
      * @return 发布清单完整详情
      */
-    ReleaseDetail detail(Release release) {
-        return detail(release, true);
+    ReleaseDetail detail(Release release, UUID actorId, RequestMetadata request) {
+        return detail(release, true, actorId, request);
     }
 
     /** 分页查询不加载外部副本处置记录，单条详情和写入响应保留原有上限。 */
-    private ReleaseDetail detail(Release release, boolean includeDispositions) {
+    private ReleaseDetail detail(Release release, boolean includeDispositions, UUID actorId, RequestMetadata request) {
         ReleaseRevision revision = lookup.currentRevision(release);
         List<ReleaseItem> items = distribution.listItems(release.workspaceId(), revision.id());
         List<ChannelReceipt> receipts = distribution.listReceipts(release.workspaceId(), release.id(), revision.id());
@@ -161,8 +167,13 @@ public class ReleaseQueryService {
                 ? distribution.listDispositions(release.workspaceId(), release.id(), 0, 100).stream()
                         .toList()
                 : List.of();
-        return new ReleaseDetail(
-                release, revision, items, receipts, dispositions, openBlockers(release, OffsetDateTime.now(clock)));
+        List<String> blockers;
+        try {
+            blockers = openBlockers(release, OffsetDateTime.now(clock), actorId, request, false);
+        } catch (com.contentaiops.platform.application.extension.ExtensionFailure failure) {
+            blockers = List.of(failure.getMessage());
+        }
+        return new ReleaseDetail(release, revision, items, receipts, dispositions, blockers);
     }
 
     /**
@@ -172,7 +183,8 @@ public class ReleaseQueryService {
      * @param now 当前时间
      * @return 阻断原因列表；非已锁定清单返回空列表
      */
-    List<String> openBlockers(Release release, OffsetDateTime now) {
+    List<String> openBlockers(
+            Release release, OffsetDateTime now, UUID actorId, RequestMetadata request, boolean opening) {
         // 只有已锁定且待开放的清单才需要展示开放阻断原因
         if (release.status() != ReleaseStatus.LOCKED) return List.of();
         ReleaseRevision revision = lookup.currentRevision(release);
@@ -201,13 +213,24 @@ public class ReleaseQueryService {
         var selected = candidates.forVersions(release.workspaceId(), itemVersions).stream()
                 .filter(candidate -> itemVersions.contains(candidate.versionId()))
                 .toList();
-        var coverage = com.contentaiops.platform.domain.planning.CoverageCalculator.calculate(
-                plan, snapshots, selected, itemVersions);
+        var coverage = industry.calculate(
+                plan,
+                snapshots,
+                selected,
+                itemVersions,
+                actorId,
+                request,
+                opening ? "RELEASE_CONTROL" : "RELEASE_PREVIEW",
+                now,
+                planning.inputEpoch(release.workspaceId()),
+                new LinkedHashMap<>());
         if (coverage.summary().requiredRequirementCount() == 0) blockers.add("计划没有必需资料，不能整包开放");
         for (var line : coverage.lines()) {
             if (line.required() && line.missingQuantity() > 0)
                 blockers.add("必需资料“" + line.title() + "”缺少 " + line.missingQuantity() + " 份；部分发放须建立独立子计划并记录审批依据");
         }
+        if (!industry.permitsBundle(release.workspaceId(), items, coverage)) blockers.add("清单含未被对应行业需求选中的版本，请核对后移除多余项");
+        if (opening && blockers.isEmpty()) industry.opened(release.workspaceId(), plan.id(), revision.id());
         return List.copyOf(blockers);
     }
 

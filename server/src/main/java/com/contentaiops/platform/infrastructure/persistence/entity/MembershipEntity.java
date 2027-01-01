@@ -23,6 +23,9 @@ public class MembershipEntity {
     private String roleCode;
 
     private Long lockVersion;
+    /** 查询时附带的组织单位标识，归属关系单独持久化。 */
+    @TableField(exist = false)
+    public UUID unitId;
 
     @TableField(exist = false)
     private String roleCodes;

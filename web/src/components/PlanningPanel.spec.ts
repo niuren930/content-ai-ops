@@ -207,6 +207,31 @@ describe('内容计划与缺口联动', () => {
     return { api, wrapper, button, input }
   }
 
+  it('提交时带上所选行业规则的实际配置代次，过期重读保留草稿', async () => {
+    const choice = { key: 'demo', types: ['demo.guide'], name: '区域资料', behavior: 1, epoch: 4, fields: ['region'] }
+    const { wrapper, api, button, input } = setup(coverage, {
+      industryChoices: vi.fn().mockResolvedValueOnce([choice]).mockResolvedValue([{ ...choice, behavior: 2, epoch: 5 }]),
+      createRequirement: vi.fn().mockRejectedValueOnce(new Error('请重新读取行业规则')).mockResolvedValue(requirement),
+    })
+    await flushPromises()
+    await button('需求管理').trigger('click')
+    await button('新增需求').trigger('click')
+    await wrapper.get('.industry-rule select').setValue('demo.guide')
+    await input('资料标题').setValue('合成区域资料')
+    await input('修订原因').setValue('测试换版')
+    await button('添加需求').trigger('click')
+    await flushPromises()
+    expect(api.createRequirement).toHaveBeenCalledWith(workspaceId, plan.id, expect.objectContaining({ bindingEpoch: 4, typeCode: 'demo.guide' }))
+    await button('重读行业规则').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('配置第 5 版')
+    expect((input('资料标题').element as HTMLInputElement).value).toBe('合成区域资料')
+    await button('添加需求').trigger('click')
+    await flushPromises()
+    expect(api.createRequirement).toHaveBeenLastCalledWith(workspaceId, plan.id, expect.objectContaining({ bindingEpoch: 5, typeCode: 'demo.guide' }))
+    wrapper.unmount()
+  })
+
   it('读取多页计划与需求，按受众和类型检索，草稿默认打开需求管理', async () => {
     const draft: Plan = { ...plan, id: 'new-plan', title: '新计划', audience: 'TEAM', status: 'DRAFT' }
     const extra = { ...requirement, planId: draft.id, title: '案例手册', requirementId: 'case', typeCode: 'Case', required: false }
@@ -229,6 +254,47 @@ describe('内容计划与缺口联动', () => {
     await wrapper.get('[aria-label="需求筛选"]').setValue('optional')
     expect(wrapper.get('.requirement-table').text()).toContain('案例手册')
     expect(wrapper.get('.requirement-table').text()).not.toContain(requirement.title)
+    wrapper.unmount()
+  })
+
+  it('新计划与版本共用内部用途和本地渠道，新需求自动分配稳定键并保留用户输入的自定义类型', async () => {
+    const { wrapper, button, input, api } = setup(coverage, { createRequirement: vi.fn().mockRejectedValue(new Error('网络中断')) })
+    await flushPromises()
+    await button('新建计划').trigger('click')
+    expect(wrapper.get<HTMLSelectElement>('form select').element.value).toBe('INTERNAL')
+    expect(input('渠道').element.value).toBe('LOCAL')
+    await button('取消').trigger('click')
+    await button('需求管理').trigger('click')
+    await button('新增需求').trigger('click')
+    expect(input('资料类型').element.value).toBe('document')
+    expect(wrapper.get('.code-field').text()).toContain('普通文档')
+    const key = input('稳定键').element.value
+    expect(key).toMatch(/^[a-f0-9-]{36}$/)
+    await input('资料标题').setValue('商品图')
+    await input('资料类型').setValue('SKU.Photo-1')
+    await input('修订原因').setValue('上新')
+    for (let i = 0; i < 2; i++) {
+      await button('添加需求').trigger('click')
+      await flushPromises()
+    }
+    expect(api.createRequirement).toHaveBeenCalledTimes(2)
+    for (const call of vi.mocked(api.createRequirement).mock.calls) {
+      expect(call[2]).toMatchObject({ typeCode: 'SKU.Photo-1', stableKey: key })
+    }
+    await button('取消编辑').trigger('click')
+    await button('新增需求').trigger('click')
+    expect(input('稳定键').element.value).not.toBe(key)
+    wrapper.unmount()
+  })
+
+  it('不同需求入选同一版本时显式提示复用，搜索中文类型不会改变统计', async () => {
+    const first = coverage.lines[0]!
+    const { wrapper } = setup({ ...coverage, lines: [first, { ...first, id: 'other', requirementId: 'other', title: '第二个要求' }] })
+    await flushPromises()
+    expect(wrapper.get('.reuse').text()).toContain('有 1 个版本用于多条需求')
+    expect(wrapper.get('.reuse').text()).toContain('期中复习指南、第二个要求')
+    await wrapper.get('[aria-label="搜索覆盖明细"]').setValue('指南')
+    expect(wrapper.findAll('.line')).toHaveLength(2)
     wrapper.unmount()
   })
 

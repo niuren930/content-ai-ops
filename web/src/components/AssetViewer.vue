@@ -66,7 +66,13 @@ function fit() {
 function release() {
   request?.abort()
   request = undefined
-  if (src.value) URL.revokeObjectURL(src.value)
+  const player = dialog.value?.querySelector<HTMLMediaElement>('audio,video')
+  if (player) {
+    player.pause()
+    player.removeAttribute('src')
+    player.load()
+  }
+  if (src.value.startsWith('blob:')) URL.revokeObjectURL(src.value.split('#')[0]!)
   src.value = text.value = error.value = ''
   loading.value = false
   kind.value = undefined
@@ -80,7 +86,7 @@ function eligible(file?: AssetFile) {
 }
 
 /** 不接受响应中携带的网页或可执行格式，纯文本由 Vue 插值转义。 */
-async function show(position: number) {
+async function show(position: number, page?: number) {
   const file = props.files[position]
   if (!file || !eligible(file)) return
   release()
@@ -100,6 +106,13 @@ async function show(position: number) {
     active?.scrollIntoView?.({ block: 'nearest', inline: 'center' })
   })
   try {
+    if (file.mimeType === 'audio/mpeg' || file.mimeType === 'video/mp4') {
+      const url = await props.api.playbackSource(file, job.signal)
+      if (job.signal.aborted) return
+      src.value = url
+      kind.value = file.mimeType === 'audio/mpeg' ? 'audio' : 'video'
+      return
+    }
     const blob = await props.api.previewAssetFile(props.workspaceId, file.assetId, file.fileId, false, job.signal)
     if (job.signal.aborted) return
     if (!blob.size) throw new Error('文件为空，没有可展示的内容。')
@@ -117,16 +130,23 @@ async function show(position: number) {
         if (header !== '%PDF-') throw new Error('PDF 文件头无效，无法在线预览。')
         kind.value = 'pdf'
       } else if (mime === 'image/png' || mime === 'image/jpeg') kind.value = 'image'
-      else if (mime === 'video/mp4') kind.value = 'video'
-      else if (mime === 'audio/mpeg') kind.value = 'audio'
       else throw new Error('此格式暂不支持在线预览，请下载后查看。')
       src.value = URL.createObjectURL(blob)
+      // 原生 PDF 阅读器支持页码片段时直接定位，不向服务端携带搜索词。
+      if (kind.value === 'pdf' && page && Number.isSafeInteger(page) && page > 0) src.value += '#page=' + page
     }
   } catch (cause) {
     if (!job.signal.aborted) error.value = errorMessageOf(cause, '预览失败，请检查访问权限与文件状态。')
   } finally {
     if (!job.signal.aborted) loading.value = false
   }
+}
+
+/** 只接受当前播放器的错误，切换文件、主动关闭时丢弃旧媒体事件。 */
+function playbackFailed(event: Event) {
+  const player = event.target as HTMLMediaElement
+  if (request?.signal.aborted || !src.value || player.getAttribute('src') !== src.value) return
+  error.value = '播放中断，请检查网络、文件权限和浏览器解码支持。重新加载会再次核对访问权限。'
 }
 
 /** 兼容未实现 Blob.text 的浏览器。 */
@@ -141,11 +161,11 @@ function readText(blob: Blob): Promise<string> {
 }
 
 /** 同一物理文件可能在多个资产中出现，入口按关联定位。 */
-function open(file: AssetFile) {
+function open(file: AssetFile, page?: number) {
   const position = props.files.findIndex(item => item.assetId === file.assetId && item.fileId === file.fileId)
   if (!eligible(props.files[position]) || !dialog.value) return
   if (!dialog.value.open) dialog.value.showModal()
-  void show(position)
+  void show(position, page)
   void nextTick(() => dialog.value?.querySelector<HTMLButtonElement>('.close')?.focus())
 }
 
@@ -218,7 +238,7 @@ defineExpose({ open })
       <header>
         <div class="filename">
           <h2 :title="current.originalName">{{ current.originalName }}</h2>
-          <small>{{ fileExtension(current.originalName).toUpperCase() }} · {{ formatBytes(current.sizeBytes) }}</small>
+          <small>{{ fileExtension(current.originalName).toUpperCase() }} · {{ formatBytes(current.sizeBytes) }}<template v-if="kind === 'audio' || kind === 'video'"> · 分段播放</template></small>
         </div>
         <button v-if="catalog" type="button" aria-label="查看内容详情" @click="detail"><UiIcon name="file" /><span>详情</span></button>
         <button type="button" aria-label="下载原件" :disabled="busy" @click="emit('download', current)"><UiIcon name="download" /><span>{{ busy ? '下载中' : '下载原件' }}</span></button>
@@ -233,9 +253,9 @@ defineExpose({ open })
             :style="{ transform: 'translate(' + offset.x + 'px,' + offset.y + 'px) rotate(' + degrees + 'deg) scale(' + scale + ')' }"
             @error="error = '图片解析失败，请检查文件是否完整。'" />
         </div>
-        <video v-else-if="kind === 'video'" :aria-label="current.originalName" :key="src" :src="src" controls playsinline preload="metadata" @error="error = '此浏览器无法播放该视频。'" />
+        <video v-else-if="kind === 'video'" :aria-label="current.originalName" :key="src" :src="src" controls playsinline preload="metadata" @error="playbackFailed" />
         <section v-else-if="kind === 'audio'" class="sound"><UiIcon name="file" /><h2>{{ current.originalName }}</h2>
-          <audio :aria-label="current.originalName" :key="src" :src="src" controls preload="metadata" @error="error = '此浏览器无法播放该音频。'" /></section>
+          <audio :aria-label="current.originalName" :key="src" :src="src" controls preload="metadata" @error="playbackFailed" /></section>
         <object v-else-if="kind === 'pdf'" :key="src" type="application/pdf" :data="src" aria-label="PDF 文件内容">请使用本地阅读器打开此 PDF。</object>
         <article v-else-if="kind === 'text'" :key="current.fileId" class="paper" :aria-label="current.originalName" tabindex="0">
           <p v-if="note">{{ note }}{{ text.length >= 64000 && current.mimeType.startsWith('application/vnd.openxmlformats') ? ' · 最多显示 64,000 个字符' : '' }}</p><pre>{{ text }}</pre>

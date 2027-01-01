@@ -78,8 +78,9 @@ function printReport() {
         <button data-point="total" @click="inspect($event, {})">登记反馈<strong>{{ total }}</strong></button>
         <button data-point="pending" @click="inspect($event, { status: 'pending' })">待跟进<strong>{{ stats.pending }}</strong></button>
         <button data-point="closed" @click="inspect($event, { status: 'CLOSED' })">已关闭<strong>{{ stats.counts.CLOSED }}</strong></button>
-        <div>关闭率<strong>{{ ratio(stats.counts.CLOSED) }}</strong></div>
+        <div>关闭率<strong>{{ report.closedRate?.value != null ? report.closedRate.value.toFixed(1) + '%' : ratio(stats.counts.CLOSED) }}</strong><small v-if="report.closedRate">{{ report.closedRate.numerator }} / {{ report.closedRate.denominator }} 条 · 口径 v{{ report.closedRate.version }}</small></div>
       </div>
+      <p v-if="report.closedRate" class="muted">{{ report.personal ? '本人登记' : '全空间可见反馈' }} · 按登记日期统计，重开后移出关闭分子，不采纳仍计入分母。</p>
       <div class="graphs">
         <section class="panel trend">
           <div class="fb-row"><h2>新增反馈趋势</h2><span class="muted">{{ trend.step === 1 ? '按天' : '每 ' + trend.step + ' 天一组' }} · 单位为条</span></div>

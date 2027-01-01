@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { channelLabel } from '../constants/contentDictionary'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { collectPages, pageSize } from '../api/pagination'
 import { errorMessageOf } from '../api/feedback'
 import type { PlatformApi } from '../api/platform'
-import type { ReleaseStatus, ReleaseView, WorkspacePermission } from '../types/api'
+import type { NoticeTarget, ReleaseStatus, ReleaseView, WorkspacePermission } from '../types/api'
 import { channelItems, matchesText, receiptLabels } from './distribution'
 import ClaimCenter from './ClaimCenter.vue'
 import ReleaseDetail from './ReleaseDetail.vue'
@@ -11,6 +12,12 @@ import ReleaseEditor from './ReleaseEditor.vue'
 import RequestFeedback from './RequestFeedback.vue'
 
 const props = defineProps<{
+  /** 当前成员有权读取整份清单的应领统计。 */
+  showTargets?: boolean
+  /** 消息目标只用于首次定位，不能替代读权限与受众校验。 */
+  initialNotice?: NoticeTarget
+  /** 问答打开的清单，继续通过原详情接口重新核验。 */
+  initialReleaseId?: string
   /** 当前会话的发布与领取接口。 */
   api: PlatformApi
   /** 切换空间由工作区容器重新挂载本页。 */
@@ -30,11 +37,15 @@ const statuses: Record<ReleaseStatus, string> = {
 }
 /** 领取角色默认进入目录，不读取内部清单。 */
 type Section = 'releases' | 'channels' | 'catalog' | 'claims'
-const tab = ref<Section>(canRead.value ? 'releases' : 'catalog')
+/** 只将本人领取类消息交给受众入口。 */
+const claimEntry = canClaim.value && props.initialNotice?.kind.startsWith('CLAIM_') ? props.initialNotice : undefined
+const tab = ref<Section>(claimEntry ? (claimEntry.kind === 'CLAIM_COLLECT' ? 'catalog' : 'claims') : canRead.value ? 'releases' : 'catalog')
 const internal = computed(() => tab.value === 'releases' || tab.value === 'channels')
 const releases = ref<ReleaseView[]>([])
 const keyword = ref('')
 const status = ref<ReleaseStatus | ''>('')
+/** 首次从发放提醒进入时若目标已经消失，不能自动选择另一份清单。 */
+let requestedRelease = props.initialReleaseId || (props.initialNotice?.kind.startsWith('RELEASE_') ? props.initialNotice.targetId : '')
 const selected = ref('')
 const targetItem = ref('')
 const detail = ref<ReleaseView>()
@@ -50,7 +61,7 @@ let live = true
 onBeforeUnmount(() => { live = false })
 
 const visible = computed(() => releases.value.filter(({ revision, status: state }) =>
-  (!status.value || state === status.value) && matchesText(keyword.value, revision.title, revision.channel, revision.audience)))
+  (!status.value || state === status.value) && matchesText(keyword.value, revision.title, channelLabel(revision.channel), revision.audience)))
 const channel = ref('')
 const query = ref('')
 const verdict = ref('')
@@ -119,6 +130,12 @@ async function refresh() {
     if (current()) loading.value = false
   }
   if (current() && !error.value && tab.value === 'releases') {
+    if (requestedRelease) {
+      const id = requestedRelease
+      requestedRelease = ''
+      await select(id)
+      return
+    }
     await select(visible.value.find(row => row.id === selected.value)?.id ?? visible.value[0]?.id ?? '')
   }
 }
@@ -132,7 +149,7 @@ watch(canRead, allowed => {
     releases.value = []
     detail.value = undefined
     editing.value = false
-    tab.value = 'catalog'
+    if (tab.value !== 'claims') tab.value = 'catalog'
   }
 }, { immediate: true })
 /** 在渠道页刷新后按原选择恢复，避免对渠道页本身发起详情请求。 */
@@ -202,11 +219,11 @@ function edit(row: ReleaseView | null) {
           </div>
           <div class="dist-filters">
             <input v-model="query" type="search" aria-label="搜索渠道内容" placeholder="搜索清单、内容或目标身份" />
-            <select v-model="channel" aria-label="发布渠道"><option value="">全部渠道</option><option v-for="name in channels" :key="name">{{ name }}</option></select>
+            <select v-model="channel" aria-label="发布渠道"><option value="">全部渠道</option><option v-for="name in channels" :key="name" :value="name">{{ channelLabel(name) }}</option></select>
             <select v-model="verdict" aria-label="筛选核验状态"><option value="">全部核验状态</option><option v-for="(label, key) in receiptLabels" :key="key" :value="key">{{ label }}</option></select>
           </div>
           <div v-for="row in matches" :key="row.item.id" class="dist-row">
-            <div><strong>{{ row.item.title }}</strong><p class="muted">{{ row.release.revision.channel }} · {{ row.release.revision.title }} · {{ row.latest?.targetIdentity || '未录入目标' }}</p></div>
+            <div><strong>{{ row.item.title }}</strong><p class="muted">{{ channelLabel(row.release.revision.channel) }} · {{ row.release.revision.title }} · {{ row.latest?.targetIdentity || '未录入目标' }}</p></div>
             <div class="row-actions">
               <span class="status-tag" :class="{ pending: !row.latest, danger: row.status === 'REJECTED' }">{{ receiptLabels[row.status] }}</span>
               <button class="quiet" @click="openItem(row.release.id, row.item.id)">查看清单</button>
@@ -229,12 +246,12 @@ function edit(row: ReleaseView | null) {
             <div class="choices">
               <button v-for="row in visible" :key="row.id" class="plan-choice" :class="{ selected: selected === row.id }" :aria-pressed="selected === row.id" :disabled="busy" @click="select(row.id)">
                 <strong>{{ row.revision.title }}</strong>
-                <span>{{ statuses[row.status] }} · {{ row.revision.channel }} · {{ row.items.length }} 项</span>
+                <span>{{ statuses[row.status] }} · {{ channelLabel(row.revision.channel) }} · {{ row.items.length }} 项</span>
               </button>
             </div>
           </aside>
           <p v-if="reading" class="empty-state" role="status">正在读取清单详情…</p>
-          <ReleaseDetail v-else-if="detail" :key="[detail.id, userId, ...permissions].join('/')" v-model:busy="busy" :release="detail" :status="statuses[detail.status]" :target="targetItem"
+          <ReleaseDetail v-else-if="detail" :show-targets="showTargets" :key="[detail.id, userId, ...permissions].join('/')" v-model:busy="busy" :release="detail" :status="statuses[detail.status]" :target="targetItem"
             :api="api" :can-claim="canClaim" :manage="canManage" :control="permissions.includes('RELEASE_CONTROL')" @edit="edit(detail)" @saved="saved" @reload="select(selected)" />
           <div v-else-if="!error" class="panel empty-state">
             <strong>{{ releases.length ? '没有匹配的清单' : '暂无发布清单' }}</strong>
@@ -243,7 +260,7 @@ function edit(row: ReleaseView | null) {
           </div>
         </div>
       </template>
-      <ClaimCenter :key="[workspaceId, userId, ...permissions].join('/')" v-else-if="canClaim && (tab === 'catalog' || tab === 'claims')" v-model:busy="busy" :section="tab"
+      <ClaimCenter :key="[workspaceId, userId, ...permissions].join('/')" v-else-if="canClaim && (tab === 'catalog' || tab === 'claims')" :initial-notice="claimEntry" v-model:busy="busy" :section="tab"
         v-bind="{ api, workspaceId, timezone, userId }" :can-use="permissions.includes('CLAIM_USE')" @records="tab = 'claims'" />
     </template>
   </section>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import IndustryModules from './IndustryModules.vue'
+import ContentTypesPanel from './ContentTypesPanel.vue'
 import { ref } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import type { Workspace } from '../types/api'
@@ -13,7 +15,7 @@ defineProps<{
   workspace: Workspace
 }>()
 /** 同一空间切换策略保留未保存输入，切空间由外壳销毁实例。 */
-const tab = ref<'upload' | 'retention' | 'features'>('upload')
+const tab = ref<'upload' | 'retention' | 'features' | 'types' | 'industry'>('upload')
 const emit = defineEmits<{ changed: [workspace: Workspace] }>()
 </script>
 
@@ -26,9 +28,13 @@ const emit = defineEmits<{ changed: [workspace: Workspace] }>()
       <button :class="{ active: tab === 'upload' }" :aria-pressed="tab === 'upload'" @click="tab = 'upload'">上传与配额</button>
       <button :class="{ active: tab === 'retention' }" :aria-pressed="tab === 'retention'" @click="tab = 'retention'">保留与清理</button>
       <button :class="{ active: tab === 'features' }" :aria-pressed="tab === 'features'" @click="tab = 'features'">模式与功能</button>
+      <button :class="{ active: tab === 'types' }" :aria-pressed="tab === 'types'" @click="tab = 'types'">资料类型与审核</button>
+      <button :class="{ active: tab === 'industry' }" :aria-pressed="tab === 'industry'" @click="tab = 'industry'">行业能力</button>
     </nav>
-    <KeepAlive>
+    <KeepAlive exclude="IndustryModules">
       <WorkspaceFeaturesPanel v-if="tab === 'features'" :api="api" :workspace="workspace" @changed="emit('changed', $event)" />
+      <IndustryModules v-else-if="tab === 'industry'" :api="api" :workspace="workspace" />
+      <ContentTypesPanel v-else-if="tab === 'types'" :api="api" :workspace-id="workspace.id" />
       <FileRetentionPanel v-else-if="tab === 'retention'" :api="api" :workspace-id="workspace.id" />
       <UploadPolicyPanel v-else :api="api" :workspace-id="workspace.id" />
     </KeepAlive>

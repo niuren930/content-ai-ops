@@ -36,6 +36,8 @@ public final class FeedbackRequests {
             UUID planId,
             @Size(max = 512) String requirementTitle,
             @Size(max = 64) String requirementType,
+            /** 转下一轮时的资料类型字段条件，其他行动不使用。 */
+            java.util.Map<String, String> matchFields,
             @Min(1) @Max(100) Integer quantity,
             OffsetDateTime deadlineAt) {}
 

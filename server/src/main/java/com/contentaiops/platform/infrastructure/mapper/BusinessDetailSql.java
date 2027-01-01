@@ -8,6 +8,18 @@ public final class BusinessDetailSql {
     /** 仅提供固定查询。 */
     private BusinessDetailSql() {}
 
+    /** 参数均为本类固定列。普通字段原样导出，行业字段需要原规则授权且当前模块仍启用。 */
+    private static String exportFields(String workspace, String definition, String fields) {
+        return """
+          coalesce((SELECT jsonb_object_agg(f.key,f.value) FROM jsonb_each(nullif(%3$s,'null'::jsonb)) f
+            WHERE %2$s #>> '{industry,module}' IS NULL OR (
+              jsonb_exists(%2$s #> '{industry,exportable}',f.key)
+              AND (SELECT enabled FROM industry_binding b WHERE b.workspace_id=%1$s
+                   AND b.module=%2$s #>> '{industry,module}' ORDER BY epoch DESC LIMIT 1))),'{}'::jsonb)
+          """
+                .formatted(workspace, definition, fields);
+    }
+
     /** 由数据库编码单行 JSON，排除对象键、凭证、幂等键、原始正文文件及外部回执链接。 */
     public static String select(@Param("section") BusinessSection section) {
         String query =
@@ -23,13 +35,15 @@ public final class BusinessDetailSql {
                             + BusinessExportMapper.ASSET_SCOPE + " ORDER BY a.id";
                     case VERSIONS -> """
               SELECT v.id,v.asset_id,v.version_number,v.previous_version_id,v.status,v.license_status,
-                v.content->>'title' AS title,v.content->>'typeCode' AS type_code,v.content->'tags' AS tags,
-                v.created_by,v.reviewer_id,v.created_at
+                v.content->>'title' AS title,v.content->>'typeCode' AS type_code,v.content->'tags' AS tags, %s AS business_fields,
+                v.content->'typeRule' AS type_rule,v.created_by,v.reviewer_id,v.created_at
               FROM asset_version v JOIN asset a ON a.workspace_id=v.workspace_id AND a.id=v.asset_id
               WHERE v.workspace_id=#{workspaceId}
                 AND (CAST(#{actorId} AS uuid) IS NULL OR v.created_by=#{actorId} OR v.reviewer_id=#{actorId})
                 AND
               """
+                                    .formatted(exportFields(
+                                            "v.workspace_id", "(v.content->'typeRule')", "v.content->'businessFields'"))
                             + AssetMapper.HIDE_STAGING + " ORDER BY v.asset_id,v.version_number";
                     case FILES -> "SELECT f.id,f.original_name,f.size_bytes,f.mime_type,f.sha256,f.upload_status,f.security_status,f.lifecycle_status "
                             + BusinessExportMapper.FILES
@@ -39,9 +53,15 @@ public final class BusinessDetailSql {
               FROM planning_plan WHERE workspace_id=#{workspaceId} ORDER BY id
               """;
                     case REQUIREMENTS -> """
-              SELECT r.id,r.plan_id,r.stable_key,r.status,v.revision_no,v.title,v.type_code,v.quantity,v.required,v.deadline_at
+              SELECT r.id,r.plan_id,r.stable_key,r.status,v.revision_no,v.title,v.type_code,v.quantity,v.required,v.deadline_at,
+                     %s AS match_fields,coalesce(m.exclusive,false) AS exclusive,ct.definition AS type_rule
               FROM planning_requirement r JOIN planning_requirement_revision v
                 ON v.workspace_id=r.workspace_id AND v.requirement_id=r.id AND v.revision_no=r.current_revision_no
+              LEFT JOIN requirement_matching m ON m.workspace_id=v.workspace_id AND m.revision_id=v.id
+              """
+                                    .formatted(exportFields("v.workspace_id", "ct.definition", "m.match_fields"))
+                            + PlanningMapper.TYPE_JOIN
+                            + """
               WHERE r.workspace_id=#{workspaceId} ORDER BY r.id
               """;
                     case GAPS -> """
@@ -49,9 +69,15 @@ public final class BusinessDetailSql {
               FROM gap WHERE workspace_id=#{workspaceId} ORDER BY id
               """;
                     case ORDERS -> """
-              SELECT id,plan_id,requirement_id,gap_id,path,title,type_code,status,assignee_id,reviewer_id,due_at,published_at
+              SELECT id,plan_id,requirement_id,gap_id,path,title,type_code,status,assignee_id,reviewer_id,due_at,published_at,
+                (SELECT ct.definition FROM requirement_type_revision rt JOIN content_type_revision ct ON ct.workspace_id=rt.workspace_id AND ct.type_code=rt.type_code AND ct.revision=rt.type_revision WHERE rt.workspace_id=work_order.workspace_id AND rt.requirement_revision_id=work_order.requirement_revision_id) AS type_rule,
+                coalesce((SELECT %s FROM requirement_matching m
+                  LEFT JOIN requirement_type_revision rt ON rt.workspace_id=m.workspace_id AND rt.requirement_revision_id=m.revision_id
+                  LEFT JOIN content_type_revision ct ON ct.workspace_id=rt.workspace_id AND ct.type_code=rt.type_code AND ct.revision=rt.type_revision
+                  WHERE m.workspace_id=work_order.workspace_id AND m.revision_id=work_order.requirement_revision_id),'{}'::jsonb) AS business_fields
               FROM work_order WHERE workspace_id=#{workspaceId}
               """
+                                    .formatted(exportFields("m.workspace_id", "ct.definition", "m.match_fields"))
                             + WorkOrderMapper.READ_SCOPE + " ORDER BY id";
                     case RELEASES -> """
               SELECT r.id,r.plan_id,r.status,v.id AS revision_id,v.revision_no,v.title,v.purpose,v.audience,v.channel,v.region,v.open_from,v.open_until

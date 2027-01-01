@@ -31,7 +31,11 @@ public record UploadJobResponse(
         UUID createdBy,
         OffsetDateTime createdAt,
         OffsetDateTime updatedAt,
-        long lockVersion) {
+        long lockVersion,
+        /** 本人当前可续传的分片总字节数。 */
+        Long receivedPartBytes,
+        /** 本人当前可续传任务的总字节数。 */
+        Long declaredSizeBytes) {
     /** 将应用层详情转换为接口响应。 */
     public static UploadJobResponse from(UploadJobDetail detail) {
         UploadJob job = detail.job();
@@ -60,7 +64,9 @@ public record UploadJobResponse(
                 job.createdBy(),
                 job.createdAt(),
                 job.updatedAt(),
-                job.lockVersion());
+                job.lockVersion(),
+                detail.receivedPartBytes(),
+                detail.declaredSizeBytes());
     }
 
     /** 重复候选文件已关联的资产摘要。 */

@@ -28,13 +28,41 @@ spring:
   servlet:
     # HTTP multipart 限额；反向代理限额须与请求上限配套设置。
     multipart:
-      # 单文件解析上限，支持 MB 等 DataSize 单位，默认 26MB；须不小于 content-ai-ops.storage.max-file-size（默认 25MB），
-      # 使超过业务上限的文件进入服务端并生成 FAILED 上传任务及限制值；超过本上限由容器层返回 413 并提示业务限制值。
+      # CONTENT_AI_OPS_MULTIPART_MAX_FILE_SIZE 覆盖单个表单文件上限，默认 26MB。
+      # 直传须容纳完整文件，分片须容纳 4 MiB，超过解析上限返回 413。
       max-file-size: ${CONTENT_AI_OPS_MULTIPART_MAX_FILE_SIZE:26MB}
       # 整个 multipart 请求上限，默认 26MB，额外空间用于表单与协议开销。
       max-request-size: ${CONTENT_AI_OPS_MAX_REQUEST_SIZE:26MB}
 # 平台自有存储、安全扫描和异步任务参数。
 content-ai-ops:
+  # 辅助整理需 AI_METADATA 专项用途。MODEL 模式下问答可选用本机模型选段，另需 AI_QA 专项用途。
+  metadata:
+    # CONTENT_AI_OPS_METADATA_MODE 选择 OFF 关闭（默认）、RULES 本地规则或 MODEL 本机模型，规则与模型均需用户主动发起。
+    mode: ${CONTENT_AI_OPS_METADATA_MODE:OFF}
+    # CONTENT_AI_OPS_METADATA_ENDPOINT 覆盖本机聊天补全端点，默认空。MODEL 仅允许本机 HTTP 地址及固定路径，不得附带密钥。
+    endpoint: ${CONTENT_AI_OPS_METADATA_ENDPOINT:}
+    # CONTENT_AI_OPS_METADATA_MODEL 指定本机模型标识，默认空。MODEL 模式必填，最长 128 个字符。
+    model: ${CONTENT_AI_OPS_METADATA_MODEL:}
+    # CONTENT_AI_OPS_METADATA_TIMEOUT_SECONDS 指定请求总时限，单位秒，默认 30，允许 1 至 120。
+    timeout-seconds: ${CONTENT_AI_OPS_METADATA_TIMEOUT_SECONDS:30}
+    # CONTENT_AI_OPS_METADATA_HOURLY_LIMIT 指定每空间滚动一小时次数，整理与问答各自计量，分别默认 30，允许 1 至 1000，失败调用也计次。
+    hourly-limit: ${CONTENT_AI_OPS_METADATA_HOURLY_LIMIT:30}
+  # 向量引擎独立于问答选段，不要求模型服务时保持关闭。
+  embedding:
+    # 是否启用本机语义索引与问答混合检索，默认 false。启用后仅为已核验 AI_EMBEDDING 用途的在用正式版自动建索引。通过 CONTENT_AI_OPS_EMBEDDING_ENABLED 覆盖。
+    enabled: ${CONTENT_AI_OPS_EMBEDDING_ENABLED:false}
+    # 本机 HTTP 向量端点，默认空，启用后必填，固定 /v1/embeddings 路径，禁止密钥及代理跳转。通过 CONTENT_AI_OPS_EMBEDDING_ENDPOINT 覆盖。
+    endpoint: ${CONTENT_AI_OPS_EMBEDDING_ENDPOINT:}
+    # 模型标识，默认空，启用后必填，最长 128 个字符。更换权重时须改名以重建索引。通过 CONTENT_AI_OPS_EMBEDDING_MODEL 覆盖。
+    model: ${CONTENT_AI_OPS_EMBEDDING_MODEL:}
+    # 固定向量维度，默认 1024，范围 1 至 4096，变更时自动重建。通过 CONTENT_AI_OPS_EMBEDDING_DIMENSIONS 覆盖。
+    dimensions: ${CONTENT_AI_OPS_EMBEDDING_DIMENSIONS:1024}
+    # 余弦相似度下限，默认 0.55，大于 0 且不超过 1，需按实际语料校准。通过 CONTENT_AI_OPS_EMBEDDING_THRESHOLD 覆盖。
+    threshold: ${CONTENT_AI_OPS_EMBEDDING_THRESHOLD:0.55}
+    # 每次推理总时限，默认 30 秒，允许 1 至 120 秒。通过 CONTENT_AI_OPS_EMBEDDING_TIMEOUT_SECONDS 覆盖。
+    timeout-seconds: ${CONTENT_AI_OPS_EMBEDDING_TIMEOUT_SECONDS:30}
+    # 每空间滚动一小时内的向量请求额度，后台与查询各自默认 300 次，允许 1 至 10000，含失败调用。通过 CONTENT_AI_OPS_EMBEDDING_HOURLY_LIMIT 覆盖。
+    hourly-limit: ${CONTENT_AI_OPS_EMBEDDING_HOURLY_LIMIT:300}
   monitoring:
     # 通过 CONTENT_AI_OPS_METRICS_SUMMARY_ENABLED 覆盖，默认 true，每 60 秒记录进程累计计数与存储卷字节，false 关闭实例、队列、演练日期摘要及容量采样，不关闭就绪和扫描探测。
     summary-enabled: ${CONTENT_AI_OPS_METRICS_SUMMARY_ENABLED:true}
@@ -43,7 +71,7 @@ content-ai-ops:
   storage:
     # 本地文件存储根目录，相对路径以进程工作目录为基准；容器中应指向持久卷。
     root: ${CONTENT_AI_OPS_STORAGE_ROOT:./data/files}
-    # 应用层流式上传大小上限，默认 25MB，与 multipart 单文件限制使用同一环境变量。
+    # CONTENT_AI_OPS_MAX_FILE_SIZE 覆盖完整原件大小上限，默认 25MB。分片合并同样受限，空间只能收紧。
     max-file-size: ${CONTENT_AI_OPS_MAX_FILE_SIZE:25MB}
   # 独立上传任务策略：上传与资产登记解耦，先预检再确认。
   upload:
@@ -56,10 +84,18 @@ content-ai-ops:
     # 单次导入允许的最大数据行数（不含表头与空白行），超过时拒绝整份 CSV，取值范围为正整数，默认 1000。
     max-rows: ${CONTENT_AI_OPS_IMPORT_MAX_ROWS:1000}
   processing:
-    # 是否启动 Outbox、文件扫描、截止留档与上传超时恢复调度器，通过 CONTENT_AI_OPS_PROCESSING_ENABLED 覆盖，默认 true；false 时保留任务供手动处理。
+    # 是否启动 Outbox、文件扫描、正文索引、截止留档与上传超时恢复调度器，通过 CONTENT_AI_OPS_PROCESSING_ENABLED 覆盖，默认 true；false 时保留任务供手动处理。
     scheduling-enabled: ${CONTENT_AI_OPS_PROCESSING_ENABLED:true}
     # 调度轮询间隔，单位毫秒，默认 1000。
     poll-interval-ms: ${CONTENT_AI_OPS_PROCESSING_POLL_INTERVAL_MS:1000}
+    # 正文索引在上一批完成后等待的毫秒数，默认 5000，须大于 0，由 CONTENT_AI_OPS_TEXT_INDEX_INTERVAL_MS 覆盖。每轮最多处理 8 份文件，关闭后台调度时不运行。
+    index-interval-ms: ${CONTENT_AI_OPS_TEXT_INDEX_INTERVAL_MS:5000}
+    # 本机图片与无文字层 PDF 识别，默认 false，通过 CONTENT_AI_OPS_OCR_ENABLED 覆盖。启用前须安装 Tesseract 和语言包，后台调度关闭时不处理新文件。
+    ocr-enabled: ${CONTENT_AI_OPS_OCR_ENABLED:false}
+    # 本机可执行文件绝对路径，默认 /usr/bin/tesseract，通过 CONTENT_AI_OPS_OCR_EXECUTABLE 覆盖。仅接受受信任的部署路径。
+    ocr-executable: ${CONTENT_AI_OPS_OCR_EXECUTABLE:/usr/bin/tesseract}
+    # 识别语言包，默认 chi_sim+eng，使用加号连接 1 至 5 个本机已安装的语言名，通过 CONTENT_AI_OPS_OCR_LANGUAGES 覆盖。
+    ocr-languages: ${CONTENT_AI_OPS_OCR_LANGUAGES:chi_sim+eng}
     # 处理任务租约，单位秒，默认 300；过期租约可被其他 Worker 重新领取。
     task-lease-seconds: ${CONTENT_AI_OPS_TASK_LEASE_SECONDS:300}
     # Outbox 中继最大尝试次数（含首次），默认 5。

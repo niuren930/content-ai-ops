@@ -6,6 +6,7 @@ import com.contentaiops.platform.infrastructure.persistence.entity.UploadJobRow;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -19,6 +20,10 @@ public interface UploadJobMapper {
             + "failure_reason, confirm_action, result_asset_id, result_version_id, created_by, created_at, "
             + "updated_at, lock_version, retry_of_job_id ";
 
+    /** 只读已收片总量，合并已启动或非分片任务时不提供续传入口。 */
+    @Select(
+            "SELECT sum(CASE WHEN p.content IS NULL THEN 0 ELSE p.expected_bytes END) FROM upload_job_part p JOIN upload_job j ON j.workspace_id=p.workspace_id AND j.id=p.job_id WHERE p.workspace_id=#{workspaceId} AND p.job_id=#{jobId} AND NOT j.transfer_claimed AND j.status='UPLOADING'")
+    Long receivedPartBytes(@Param("workspaceId") UUID workspaceId, @Param("jobId") UUID jobId);
     /** 查询准备时冻结的声明大小，兼容旧任务空值。 */
     @Select("SELECT declared_size_bytes FROM upload_job WHERE workspace_id=#{workspaceId} AND id=#{jobId}")
     Long declaredSize(@Param("workspaceId") UUID workspaceId, @Param("jobId") UUID jobId);
@@ -33,7 +38,7 @@ public interface UploadJobMapper {
 
     /** 状态与唯一接收者抢占在同一事务，避免重复传输彼此覆盖。 */
     @Update(
-            "UPDATE upload_job SET transfer_claimed=true,updated_at=clock_timestamp(),lock_version=lock_version+1 WHERE workspace_id=#{workspaceId} AND id=#{jobId} AND status='UPLOADING' AND NOT transfer_claimed")
+            "UPDATE upload_job SET transfer_claimed=true,updated_at=clock_timestamp(),lock_version=lock_version+1 WHERE workspace_id=#{workspaceId} AND id=#{jobId} AND status='UPLOADING' AND NOT transfer_claimed AND NOT EXISTS (SELECT 1 FROM upload_job_part p WHERE p.workspace_id=#{workspaceId} AND p.job_id=#{jobId})")
     int claimTransfer(@Param("workspaceId") UUID workspaceId, @Param("jobId") UUID jobId);
     /** 读取上传的追加式阶段记录。 */
     @Select(
@@ -47,6 +52,10 @@ public interface UploadJobMapper {
     @Update(
             "UPDATE upload_batch SET cancelled_at=coalesce(cancelled_at,clock_timestamp()) WHERE workspace_id=#{workspaceId} AND id=#{batchId}")
     void closeBatch(@Param("workspaceId") UUID workspaceId, @Param("batchId") UUID batchId);
+    /** 共享批次封闭后无法再补片，释放尚未进入合并的暂存，不修改其他上传人的任务。 */
+    @Delete(
+            "DELETE FROM upload_job_part p USING upload_job j WHERE j.workspace_id=#{workspaceId} AND j.batch_id=#{batchId} AND p.workspace_id=j.workspace_id AND p.job_id=j.id AND NOT j.transfer_claimed")
+    void discardBatchParts(@Param("workspaceId") UUID workspaceId, @Param("batchId") UUID batchId);
     /** 读取批次关闭状态。 */
     @Select("SELECT cancelled_at IS NOT NULL FROM upload_batch WHERE workspace_id=#{workspaceId} AND id=#{batchId}")
     boolean batchClosed(@Param("workspaceId") UUID workspaceId, @Param("batchId") UUID batchId);

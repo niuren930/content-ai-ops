@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -69,7 +70,7 @@ def postgres(label):
 
 
 @contextlib.contextmanager
-def api(jar, port, storage, logfile, *, migration_only=False):
+def api(jar, port, storage, logfile, *, migration_only=False, ocr_executable=None, metadata=None, embedding=None):
     """只启动本轮 JVM。合成库首次迁移核对时暂停业务调度，正常验收始终启动真实后台任务。"""
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -84,6 +85,24 @@ def api(jar, port, storage, logfile, *, migration_only=False):
                        CONTENT_AI_OPS_STORAGE_ROOT=str(storage),
                        CONTENT_AI_OPS_PROCESSING_ENABLED="false" if migration_only else "true",
                        CONTENT_AI_OPS_PROCESSING_POLL_INTERVAL_MS="100", CONTENT_AI_OPS_MALWARE_SCANNER="signature")
+    # 仅专用识别验收显式传入本机路径，环境变量不能改变默认验收的解析能力。
+    if ocr_executable is not None:
+        environment.update(CONTENT_AI_OPS_OCR_ENABLED='true', CONTENT_AI_OPS_OCR_EXECUTABLE=str(ocr_executable),
+                           CONTENT_AI_OPS_TEXT_INDEX_INTERVAL_MS='500')
+    # 仅辅助整理或问答专项验收显式选择规则或本机模型，普通演练不继承模型地址、密钥或开关。
+    if metadata is not None:
+        model, model_port = metadata
+        environment.update(CONTENT_AI_OPS_METADATA_MODE='MODEL' if model else 'RULES',
+                           CONTENT_AI_OPS_METADATA_MODEL=model,
+                           CONTENT_AI_OPS_METADATA_ENDPOINT=f'http://127.0.0.1:{model_port}/v1/chat/completions' if model else '',
+                           CONTENT_AI_OPS_METADATA_TIMEOUT_SECONDS='90', CONTENT_AI_OPS_METADATA_HOURLY_LIMIT='1',
+                           CONTENT_AI_OPS_TEXT_INDEX_INTERVAL_MS='500')
+    # 仅专项验收允许显式指定本机向量服务，普通演练和迁移不继承宿主机设置。
+    if embedding is not None:
+        model, model_port, dimensions = embedding
+        environment.update(CONTENT_AI_OPS_EMBEDDING_ENABLED='true', CONTENT_AI_OPS_EMBEDDING_MODEL=model,
+                           CONTENT_AI_OPS_EMBEDDING_ENDPOINT=f'http://127.0.0.1:{model_port}/v1/embeddings',
+                           CONTENT_AI_OPS_EMBEDDING_DIMENSIONS=str(dimensions), CONTENT_AI_OPS_TEXT_INDEX_INTERVAL_MS='500')
     base = f"http://127.0.0.1:{api_port}/api/v1"
     with logfile.open("wb") as stream:
         process = subprocess.Popen(["java", "-jar", str(jar), f"--server.port={api_port}", "--server.address=127.0.0.1"], env=environment, stdout=stream, stderr=subprocess.STDOUT, cwd=ROOT)
@@ -139,6 +158,82 @@ def rejected_dump_preserves_empty_target(database, bundle, artifacts):
     return result
 
 
+def begin_partial_upload(scenario):
+    """在真实源库留下一份只收到首片的合成任务，未扫描字节不得成为正式原件。"""
+    actor = 'a_operator'
+    root = scenario.ws['a']
+    first = b'R' * (4 * 1024 * 1024)
+    last = '恢复后的尾片'.encode()
+    batch = scenario.request('POST', root + '/upload-batches', actor, expected=201, key=str(uuid.uuid4()))
+    body = {'batchId': batch['id'], 'originalName': 'resume.txt', 'declaredMimeType': 'text/plain',
+            'declaredSizeBytes': len(first) + len(last)}
+    job = scenario.request('POST', root + '/upload-jobs/prepare', actor, body, 201, key=str(uuid.uuid4()))
+    path = root + '/upload-jobs/' + job['id']
+    scenario.request('POST', path + '/start', actor)
+    manifest = {'hashes': [hashlib.sha256(part).hexdigest() for part in (first, last)]}
+    scenario.request('POST', path + '/parts', actor, manifest)
+    scenario.request('POST', path + '/parts/0', actor, file=('part', first, 'application/octet-stream'))
+    state = scenario.request('GET', path, actor)
+    scenario.check(state['receivedPartBytes'] == len(first) and not state.get('fileId'), '首片应仅属于未完成任务')
+    return path, manifest, last, hashlib.sha256(first + last).hexdigest()
+
+
+def resume_partial_upload(scenario, path, manifest, last, expected):
+    """换库后以原上传人登录，复查已收片号，只补传尾片并独立核对合并结果。"""
+    actor = 'a_operator'
+    progress = scenario.request('POST', path + '/parts', actor, manifest)
+    scenario.check(progress['received'] == [0] and progress['receivedBytes'] == 4194304, '恢复后只应有完整首片')
+    scenario.request('POST', path + '/parts/1', actor, file=('part', last, 'application/octet-stream'))
+    result = scenario.request('POST', path + '/parts/complete', actor)
+    scenario.check(result['status'] == 'READY_FOR_CONFIRM' and result['sha256'] == expected, '恢复后合并必须匹配原件')
+    repeated = scenario.request('POST', path + '/parts/complete', actor)
+    scenario.check(repeated['fileId'] == result['fileId'], '重复合并不得新增文件')
+    scenario.request('GET', path + '/parts', actor, expected=404)
+
+
+def check_guide_answer(scenario):
+    """备份前和恢复后从新会话重新查正式版，旧授权不能随附件和引文恢复。"""
+    path = scenario.ws['a'] + '/library/answers'
+    question = {'question': '复习指南修订内容'}
+    answer = scenario.request('POST', path, 'a_operator', question)
+    quotes = answer['citations']
+    scenario.check(answer['mode'] == 'MATCH' and len(quotes) == 1
+                   and quotes[0]['versionId'] == scenario.fixtures['guideVersion']
+                   and quotes[0]['fileId'] == scenario.fixtures['guideFile']
+                   and quotes[0]['quote'] == '合成复习指南修订内容' and not quotes[0]['modelAllowed'],
+                   '正式版引文与存储原件、许可用途和当前版本必须一致')
+    scenario.request('POST', path, 'a_admin', question, expected=403)
+    scenario.request('POST', path, 'b_operator', question, expected=403)
+
+
+def prepare_report(scenario):
+    """冻结真实清单报告、附件和已撤销分享，恢复后逐项核对。"""
+    root = scenario.ws['a']
+    actor = 'a_publisher'
+    request = scenario.request
+    source = scenario.fixtures['releasePath'].split('/')[-1]
+    preview = request('POST', root + '/reports/preview', actor, {'parameters': {
+        'template': 'core.usage', 'sourceId': source, 'feedback': True, 'details': True}})
+
+    def complete(path, body):
+        """备份前等待生成与导出作业均实际完成。"""
+        job = request('POST', root + path, actor, body, key=str(uuid.uuid4()))
+        deadline = time.monotonic() + 30
+        while job['status'] in ('QUEUED', 'RUNNING') and time.monotonic() < deadline:
+            time.sleep(.5)
+            job = request('GET', root + '/jobs/' + job['id'], actor)
+        scenario.check(job['status'] == 'SUCCEEDED', '报告作业必须成功后再备份')
+        return job['id']
+
+    complete('/reports', {'token': preview['versionId']})
+    version = '/report-versions/' + preview['versionId']
+    file = root + '/exports/' + complete(version + '/exports', {'format': 'CSV'}) + '/content'
+    link = root + '/report-shares/' + request('POST', root + version + '/shares', actor, {
+        'username': scenario.accounts['a_operator']['username'], 'expiresAt': scenario.date(1)}, key=str(uuid.uuid4()))['id']
+    request('DELETE', link, actor)
+    return root + version, preview['document'], file, request('GET', file, actor, binary=True), link
+
+
 def exercise(jar, artifacts, report):
     """将真实 HTTP 业务闭环与冷备份恢复串成一次不可跳过的验收。"""
     source_files = artifacts / "source-files"
@@ -149,6 +244,15 @@ def exercise(jar, artifacts, report):
         with api(jar, source_port, source_files, artifacts / "source-api.log") as base:
             scenario = Scenario(base, report)
             scenario.run()
+            version, document, exported, expected_bytes, revoked = prepare_report(scenario)
+            scenario.check_searchable_guide()
+            check_guide_answer(scenario)
+            partial = begin_partial_upload(scenario)
+            inbox = scenario.ws['a'] + '/inbox'
+            notices = scenario.request('GET', inbox + '?filter=URGENT', 'a_consumer')['items']
+            scenario.check(len(notices) == 1 and notices[0]['kind'] == 'CLAIM_WITHDRAWN' and not notices[0]['read'],
+                           '撤回后领取人应看到未读停用提醒')
+            scenario.request('POST', inbox + '/read', 'a_consumer', {'keys': [notices[0]['key']]})
             report["negativeChecks"].append(expect_rejected(
                 lambda: backup(source_db, source_files, artifacts / "must-not-publish-live-backup"),
                 "运行中的 API 不能被认定为离线备份"))
@@ -159,7 +263,11 @@ def exercise(jar, artifacts, report):
         report["sourceVerification"] = verify(source_db, source_files, bundle)
         manifest = json.loads((bundle / "manifest.json").read_text())
         # 固定真值独立于恢复时计数，不能把恢复库本身当作唯一期望来源。
-        truth = {"workspace": 2, "user_account": 12, "membership": 12, "workspace_invitation": 1, "work_order": 1,
+        truth = {"industry_snapshot": 0, "industry_version": 0, "industry_import": 0, "industry_delivery": 0, "industry_check": 0,
+                 "industry_binding": 0, "industry_preview": 0, "requirement_binding": 0, "release_binding": 0,
+                 "report_snapshot": 1, "report_job": 2, "report_share": 1,
+                 "semantic_index": 0, "semantic_chunk": 0, "embedding_call": 0,
+                 "upload_job_part": 2, "inbox_read": 1, "workspace": 2, "user_account": 12, "membership": 12, "workspace_invitation": 1, "work_order": 1,
                  "deliverable_version": 2, "deliverable_review": 2, "content_release": 1,
                  "release_item": 3, "content_claim": 1, "feedback": 1, "feedback_action": 1,
                  "planning_plan": 2, "planning_requirement": 3, "membership_permission_deny": 1}
@@ -202,6 +310,14 @@ def exercise(jar, artifacts, report):
         report["restoredVerification"] = verify(target_db, restored_files, bundle)
         with api(jar, target_port, restored_files, artifacts / "restored-api.log") as base:
             scenario.after_restore(base)
+            scenario.check(scenario.request('GET', version, 'a_publisher')['document'] == document, '恢复后原报告必须逐项相同')
+            scenario.check(scenario.request('GET', exported, 'a_publisher', binary=True) == expected_bytes, '恢复后报告附件须逐字节相同')
+            scenario.request('GET', revoked, 'a_operator', expected=403)
+            scenario.check_searchable_guide()
+            check_guide_answer(scenario)
+            resume_partial_upload(scenario, *partial)
+            restored = scenario.request('GET', inbox + '?filter=URGENT', 'a_consumer')['items']
+            scenario.check(restored == [dict(notices[0], read=True)], '恢复后应保留原提醒与本人已读状态')
         report["backupStillValid"] = digest(bundle / "database.dump") == manifest["dump"]["sha256"] and inventory(bundle / "objects") == manifest["objects"]
         scenario.check(report["backupStillValid"], "恢复后不能改写原始备份")
 

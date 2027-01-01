@@ -2,6 +2,10 @@ import { computed, inject, ref, type InjectionKey, type Ref } from 'vue'
 
 /** 实例能力标签只解释部署配置，文件使用资格仍由服务端逐份判定。 */
 export interface ScanConfig {
+  /** 只表示辅助整理和问答选段的配置，不表示服务当前可用。 */
+  metadataMode?: 'OFF' | 'RULES' | 'MODEL'
+  /** 仅表示已配置语义检索，不代表索引已经可用。 */
+  embeddingEnabled?: boolean
   /** signature 仅识别测试签名。 */
   scanner: 'signature' | 'clamav'
   /** 调度关闭后新上传文件可能长期待扫描。 */

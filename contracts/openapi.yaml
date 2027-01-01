@@ -4,13 +4,19 @@ openapi: 3.1.0
 info:
   title: "内容资产与 AI 运营平台接口"
   version: 0.5.0
-  description: "提供账号认证、工作空间隔离、成员多角色与显式受众、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核、发布清单、渠道回执、受控领取、撤回处置、反馈闭环、站内邀请、摘要与明细导出、导入错误下载及审计接口。版本入库不等同于对外发放；发布清单锁定具体版本，领取后每次访问仍重新鉴权，复核当前受众、开放窗口、许可有效期和显式拒绝。所有 HTTP 请求接受 X-Request-Id 与 X-Trace-Id，并通过同名响应头回写服务端采用值；追踪标识不承担授权。通用成功命令回执目前接入资产、上传批次和 CSV 预览创建，其他接口沿用各自幂等键、状态或并发版本规则。"
+  description: "提供账号认证、工作空间隔离、成员多角色与显式受众、内容资产与不可变版本、来源许可核验、独立审核、正式入库、文件安全处理、内容准备计划、覆盖缺口、制作单返工审核、发布清单、渠道回执、受控领取、撤回处置、反馈闭环、站内邀请、摘要与明细导出、导入错误下载及审计接口。版本入库不等同于对外发放；发布清单锁定具体版本，领取后每次访问仍重新鉴权，复核当前受众、开放窗口、许可有效期和显式拒绝。所有 HTTP 请求接受 X-Request-Id 与 X-Trace-Id，并通过同名响应头回写服务端采用值；追踪标识不承担授权。通用成功命令回执目前接入资产、上传批次、CSV 预览创建以及报告确认、导出和分享，其他接口沿用各自幂等键、状态或并发版本规则。"
 # 本地服务地址，客户端部署地址由各运行环境配置。
 servers:
   - description: "本地开发 API 服务地址。"
     url: http://localhost:8080
 # 按业务模块组织接口文档。
 tags:
+  - name: "行业能力"
+    description: "已装配的行业规则、影响预检与空间级启停。"
+  - name: "报告中心"
+    description: "冻结准备、制作和使用报告，核对版本并在授权范围内分享和导出。"
+  - name: "站内消息"
+    description: "当前空间内的个人待办、到期提示与已读状态。"
   - name: "文件与存储"
     description: "文件元数据、业务归档、恢复与受保护的物理清理。"
   - description: "无需登录的服务健康检查。"
@@ -73,7 +79,7 @@ paths:
               schema: { $ref: '#/components/schemas/ProbeStatus' }
   /api/v1/health:
     get:
-      description: "无需登录，返回服务标识、健康状态、版本、响应时间、扫描方式与调度开关。此处 UP 仅表示 HTTP 服务可响应，接流量请使用 /actuator/health/readiness。引擎配置不代表实际连通性或文件检查结果。"
+      description: "无需登录，返回服务标识、健康状态、版本、响应时间、扫描方式、辅助整理模式、语义检索与调度开关。此处 UP 仅表示 HTTP 服务可响应，接流量请使用 /actuator/health/readiness。引擎配置不代表实际连通性或文件检查结果。"
       summary: "查询服务健康状态"
       security: []
       tags: ["系统健康"]
@@ -357,7 +363,7 @@ paths:
   /api/v1/workspaces/{workspaceId}/exports/business/details:
     get:
       summary: "下载业务明细 JSON"
-      description: "需要 EXPORT_DATA 权限，按当前成员的栏目读权和对象范围在同一快照输出附件。无权栏目省略，可见的空栏目返回空数组。不受摘要一千项上限影响，禁止缓存，不含存储路径、幂等键或文件正文。"
+      description: "需要 EXPORT_DATA 权限，按当前成员的栏目读权和对象范围在同一快照输出附件。内容版本、需求和制作单各按自身读权输出冻结的业务字段。行业值仅限模块仍启用且原定义允许导出的字段。无权栏目省略，可见的空栏目返回空数组。不受摘要一千项上限影响，禁止缓存，不含存储路径、幂等键或文件正文。"
       security: [{ SaToken: [] }]
       tags: ["反馈与导出"]
       operationId: downloadBusinessDetails
@@ -416,6 +422,225 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiResponseWorkspace' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  # 站内提醒仅依据业务时刻和权限生成，不接受环境变量覆盖。临期为 48 小时，正式版使用期限提前 7 天提示。
+  /api/v1/workspaces/{workspaceId}/inbox:
+    get:
+      summary: "分页查询本人的站内消息"
+      description: "有效成员只能查看本人在当前空间有权处理的制作、审核、发布、领取和反馈事项。按撤回、逾期、临期和普通顺序排列。当前正式版批准使用截止前 7 天开始提示，48 小时内转为临期。已处理事项退出待办，已领取撤回和反馈结果按可见记录保留。"
+      tags: ["站内消息"]
+      operationId: listInbox
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: filter
+          in: query
+          description: "默认 ALL 查看全部，UNREAD 仅看未读，URGENT 包含撤回、已到期和 48 小时内到期的事项。EXPIRING 只看未来 7 天内到期的当前正式版，EXPIRING_SOON 限定未来 48 小时，EXPIRED 只看已到期的当前正式版，均含已读。"
+          schema: { type: string, enum: [ALL, UNREAD, URGENT, EXPIRING, EXPIRING_SOON, EXPIRED], default: ALL }
+      responses:
+        '200':
+          description: "按实时授权计算的消息分页。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseInboxPage' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/inbox/unread:
+    get:
+      summary: "查询本人未读消息数"
+      description: "按与消息列表相同的成员授权和时效阶段统计。空间切换、明确拒绝、任务处理和受众调整后以最新状态为准。"
+      tags: ["站内消息"]
+      operationId: countUnreadNotices
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      responses:
+        '200':
+          description: "当前成员的未读消息总数。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUnreadCount' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/inbox/read:
+    post:
+      summary: "将本人可见的消息标为已读"
+      description: "每批 1 至 100 个状态键，仅登记仍对本人可见的状态。重复、未知、过期和不可见键均不产生新回执。操作不改变审核、领取、使用或反馈状态。业务对象修订或进入新的时效阶段后独立提醒。"
+      tags: ["站内消息"]
+      operationId: markInboxRead
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      requestBody:
+        required: true
+        description: "已展示并由本人明确选择的提醒。"
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReadNotices' } } }
+      responses:
+        '200':
+          description: "已登记当前仍有效的已读状态，未匹配的键静默忽略。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseVoid' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}:
+    get:
+      summary: "读取指定的资产版本"
+      description: "需要 ASSET_READ。空间、资产和版本必须一致。受限成员仅能读取本人制作或受派审核的版本。用于从提醒直接定位具体稿件，文件读取另行授权。"
+      tags: ["内容资产"]
+      operationId: getAssetVersion
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/AssetPathId'
+        - name: versionId
+          in: path
+          required: true
+          description: "当前工作空间和资产中的版本标识。"
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: "当前用户可读的指定版本。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseAssetVersion' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  # 单位归属默认未分配，按空间配置，不能通过环境变量授予成员资格。
+  /api/v1/workspaces/{workspaceId}/units:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "分页查询组织单位"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS。按单位标识稳定分页，包含停用单位。成员归属从成员列表读取，单位不授予角色或领取资格。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: listWorkspaceUnits
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "当前空间的组织单位分页。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUnitPage' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: "新建组织单位"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS。新建单位默认启用，名称去除首尾空白后在工作空间内忽略大小写唯一。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: createWorkspaceUnit
+      requestBody:
+        required: true
+        description: "新建组织单位所需信息。"
+        content: { application/json: { schema: { $ref: '#/components/schemas/CreateWorkspaceUnit' } } }
+      responses:
+        '201':
+          description: "已创建空单位，初始配置版本为 0。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkspaceUnit' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/units/{unitId}:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - name: unitId
+        in: path
+        required: true
+        description: "当前空间中的组织单位标识。"
+        schema: { type: string, format: uuid }
+    put:
+      summary: "修改组织单位名称或启用状态"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS。配置版本须与读取时一致。存在成员时不能停用，改名与停用均不影响历史应领名单。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: updateWorkspaceUnit
+      requestBody:
+        required: true
+        description: "修改组织单位名称或启用状态所需信息。"
+        content: { application/json: { schema: { $ref: '#/components/schemas/UpdateWorkspaceUnit' } } }
+      responses:
+        '200':
+          description: "修改后的单位，配置版本加一。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseWorkspaceUnit' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/units/{unitId}/members:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - name: unitId
+        in: path
+        required: true
+        description: "当前空间中的组织单位标识。"
+        schema: { type: string, format: uuid }
+    post:
+      summary: "批量加入或移出组织单位"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS。一次调整 1 至 100 位成员，只能把未分配的有效成员加入启用单位。移出时必须属于该单位。任一单位或成员版本冲突时整批回滚。成功后逐人递增成员版本并写入审计，角色和受众保持原值。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: changeUnitMembers
+      requestBody:
+        required: true
+        description: "批量加入或移出组织单位所需信息。"
+        content: { application/json: { schema: { $ref: '#/components/schemas/ChangeUnitMembers' } } }
+      responses:
+        '200':
+          description: "已更新全部成员归属，重新读取成员列表获得最新版本。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseVoid' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  # 空间资料类型定义。默认采用自由字段，管理员显式注册后仅影响新登记，不通过环境变量覆盖业务规则。
+  /api/v1/workspaces/{workspaceId}/content-types:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "读取工作空间内的资料类型和审核模板"
+      description: "有效成员可以查看当前工作空间内各个类型的最新定义，包含停用项。只返回表单规则，不授予资产、文件或审核权限。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: listContentTypes
+      responses:
+        '200':
+          description: "类型列表，未配置时返回空数组。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseContentTypes' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: "新建、修订或停用资料类型与审核模板"
+      description: "需要 WORKSPACE_MANAGE_MEMBERS。按稳定编码保存完整定义，首次提交 revision 为 0，修改时使用最近读取的修订号。成功只追加新修订并写入审计。停用后不能用于新版本或新需求，原有版本和已派单的审核要求不变。行业字段须通过行业能力配置，直接修改返回 409。"
+      security: [{ SaToken: [] }]
+      tags: ["工作空间"]
+      operationId: saveContentType
+      requestBody:
+        required: true
+        description: "提交当前配置预期修订号与完整字段和检查要求。"
+        content: { application/json: { schema: { $ref: '#/components/schemas/ContentTypeRule' } } }
+      responses:
+        '200':
+          description: "返回新保存的配置，修订号加一。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseContentType' } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -733,6 +958,56 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
+  # 正式版问答默认只做原文匹配。CONTENT_AI_OPS_METADATA_MODE=MODEL 时可逐次选择本机选段，最多五份，每份不超过 240 个字符。
+  /api/v1/workspaces/{workspaceId}/library/answers:
+    post:
+      summary: "查询正式版原文及出处或在指定附件内追问"
+      description: "需要 ASSET_READ 和 FILE_READ。只在本人可读、当前已入库且许可和使用期均有效的版本中按字面片段检索。可逐次请求 hybrid，向本机向量服务发送本次问题，并融合已核验 AI_EMBEDDING 用途的同代次就绪片段。不可用时保留原有字面查询。追问可通过 source 限定同一版本、附件和存储修订。旧来源失效或没有匹配时返回 NO_ANSWER，不扩大范围。选择模型时仅发送问题及具备 AI_QA 专项许可且正文完整的候选引文，交付前复查授权和来源。返回空结果时不披露其他资源是否存在。"
+      operationId: askLibrary
+      tags: ["文件与存储"]
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      requestBody:
+        required: true
+        description: "每次只核对一个问题，正文和问题不写入问答运行表。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/KnowledgeQuestion' }
+      responses:
+        '200':
+          description: "可核对的原文、查询范围和时间，响应禁止缓存。没有依据时仍返回成功。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseKnowledgeAnswer' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  # 搜索仅依赖当前空间及文件读取权，默认每页 20 条，支持 1 至 100 条。关键词通过请求体提交，无环境变量覆盖。
+  /api/v1/workspaces/{workspaceId}/library/text-search:
+    post:
+      summary: "按正文片段搜索当前可预览的附件"
+      description: "需要 ASSET_READ 和 FILE_READ。按当前空间、资产、文件、版本权限和许可实时复核，不检索撤回资产、制作暂存稿或扫描状态异常的附件。按关联时间和标识倒序分页，返回每个可见关联的首处命中。关键词以字面子串匹配，合并连续空白，不区分大小写。只读查询不会触发解析或保存搜索词。"
+      security: [{ SaToken: [] }]
+      tags: ["文件与存储"]
+      operationId: searchFileText
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      requestBody:
+        required: true
+        description: "以请求体提交正文片段，避免将关键词写入访问地址。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FileTextQuery' }
+      responses:
+        '200':
+          description: "已授权的匹配片段和同一可见范围内的提取进度，不允许缓存。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseFileTextSearch' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/library/previews:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
@@ -764,6 +1039,56 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/assets/{assetId}/files/{fileId}/playback:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+      - $ref: '#/components/parameters/AssetPathId'
+      - $ref: '#/components/parameters/FilePathId'
+    get:
+      summary: "分段播放已授权的 MP3 或 MP4 附件"
+      description: "需要当前工作空间 ASSET_READ 与 FILE_READ 权限。每段读取前后检查同一资产关联、许可、撤回、存储修订、生命周期与安全状态。原生播放器复用同源登录 Cookie，其他客户端可以发送 satoken 请求头。不得把令牌放入地址。每次最多返回所请求范围开头的 1048576 字节，客户端按 Content-Range 继续请求。已交付或已缓冲的字节无法追回。"
+      security: [{ SaToken: [] }, { PlaybackCookie: [] }]
+      tags: ["文件与存储"]
+      operationId: playAssetFileRange
+      parameters:
+        - name: viewer
+          in: query
+          required: true
+          description: "打开播放器时的当前用户标识，仅用来核对会话一致性，不能用来授权。"
+          schema: { type: string, format: uuid }
+        - name: revision
+          in: query
+          required: true
+          description: "附件元数据中的 storageRevision。修订已变化时请刷新附件后重新打开。"
+          schema: { type: integer, minimum: 1, format: int32 }
+        - name: Range
+          in: header
+          required: true
+          description: "单段字节闭区间，从零开始。支持 bytes=0-0、bytes=1048576-、bytes=-128，不支持多区间或其他单位。"
+          schema: { type: string, example: 'bytes=1048576-' }
+      responses:
+        '206':
+          description: "已授权的实际片段。禁止缓存及跨来源嵌入，保留媒体格式并关闭类型嗅探。"
+          headers:
+            Accept-Ranges: { description: "固定为 bytes。", schema: { type: string, const: bytes } }
+            Content-Range: { description: "实际返回的起止位置与文件总字节数。", schema: { type: string, example: 'bytes 1048576-2097151/4194304' } }
+            Content-Length: { description: "本段实际字节数。", schema: { type: integer, minimum: 1, maximum: 1048576 } }
+            Cache-Control: { description: "禁止缓存分段内容。", schema: { type: string, const: no-store } }
+          content:
+            audio/mpeg:
+              schema: { type: string, format: binary }
+            video/mp4:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '416':
+          description: "当前已授权文件无法满足该范围，返回空正文。"
+          headers:
+            Content-Range: { description: "已授权文件总字节数。", schema: { type: string, example: 'bytes */4194304' } }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/assets/{assetId}/files/{fileId}/preview:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
@@ -771,7 +1096,7 @@ paths:
       - $ref: '#/components/parameters/FilePathId'
     get:
       summary: "读取指定资产附件的预览或缩略图"
-      description: "每次请求复核资产、文件权限及当前关联、生命周期、许可与安全状态。仅返回允许的媒体或只读纯文本。文本最多读取开头 128 KiB，其他原件不得超过 64 MiB。办公文件仅摘录正文，不还原原始排版。不缓存响应，不提供外部访问地址。"
+      description: "每次请求复核资产、文件权限及当前关联、生命周期、许可与安全状态。仅返回允许的媒体或只读纯文本。文本最多读取开头 128 KiB，其他原件在本接口不得超过 64 MiB，音视频可改用 playback 分段读取。办公文件仅摘录正文，不还原原始排版。不缓存响应，不提供外部访问地址。"
       security: [{ SaToken: [] }]
       tags: ["文件与存储"]
       operationId: previewAssetFile
@@ -1119,8 +1444,8 @@ paths:
     parameters:
       - $ref: '#/components/parameters/WorkspacePathId'
     get:
-      description: "需要 ASSET_READ 权限。运营、发布负责人及只读角色可读取空间范围资产；其他内容角色按创建、提交或受派关系限定范围。"
-      summary: "组合搜索标题、标签、文件及目录并分页查询可见资产"
+      description: "需要 ASSET_READ 权限。运营、发布负责人及只读角色可读取空间范围资产；其他内容角色按创建、提交或受派关系限定范围。业务字段仅匹配可读的当前正式版本。行业字段仅匹配模块仍启用且原定义允许筛选的字段。"
+      summary: "组合搜索标题、业务字段、标签、文件及目录并分页查询可见资产"
       security: [{ SaToken: [] }]
       tags: ["内容资产"]
       operationId: listAssets
@@ -1131,7 +1456,7 @@ paths:
           schema: { type: string, format: uuid }
         - name: keyword
           in: query
-          description: "标题、团队标签和可见文件名中的字面片段，忽略大小写。"
+          description: "标题、团队标签、可见文件名及有权查看的当前正式版业务字段名和值中的字面片段，忽略大小写。"
           schema: { type: string, maxLength: 512 }
         - name: label
           in: query
@@ -1383,8 +1708,8 @@ paths:
         "500":
           "$ref": "#/components/responses/InternalError"
     "post":
-      description: "需要 ASSET_WRITE 权限及资产写入范围，必须提供 UUID 格式的 Idempotency-Key。相同创建人、资产和幂等键在内容相同时返回原版本，不同内容返回 409；内容和文件集合冻结，不改变当前正式版指针。"
-      "summary": "确认登记不可变版本快照"
+      description: "需要 ASSET_WRITE 权限及资产写入范围，必须提供 UUID 格式的 Idempotency-Key。相同创建人、资产和幂等键在内容相同时返回原版本，不同内容返回 409；内容、版本摘要、业务字段和文件集合冻结，不改变当前正式版指针。采纳建议时提交 suggestionId，服务端核对原版本和附件并再次检查权限及有效许可，始终创建未核验的新草稿。行业类型按 bindingEpoch 校验，字段约束和检查项由服务端冻结。"
+      "summary": "登记包含业务字段的不可变版本快照"
       "operationId": "createAssetVersion"
       "tags": ["内容资产"]
       "security": [{"SaToken":[]}]
@@ -1443,10 +1768,42 @@ paths:
           "$ref": "#/components/responses/Conflict"
         "500":
           "$ref": "#/components/responses/InternalError"
+  /api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/files/{fileId}/metadata-suggestions:
+    post:
+      summary: "根据指定版本附件生成整理建议"
+      description: "需 ASSET_READ、ASSET_WRITE、FILE_READ 及准确的制作和读取范围。来源版本必须有核验通过且当前有效的 AI_METADATA 专项用途，附件已登记、扫描通过且当前修订的正文索引为 READY。仅按需读取前 4000 个字符，最多 40 个候选句。每次调用独立计量，生成前和交付前复核，失败不自动重试。只给出候选，不写入资产、版本或许可。"
+      tags: ["内容资产"]
+      operationId: suggestVersionMetadata
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/AssetPathId'
+        - name: versionId
+          in: path
+          required: true
+          description: "已核验许可的修订来源版本标识。"
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/FilePathId'
+      responses:
+        '200':
+          description: "经服务端核验的建议和来源位置，不缓存。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseMetadataSuggestion' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429':
+          description: "本空间近一小时的整理额度不足，仍可手工填写。"
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/ApiError' } } }
+        '503':
+          description: "未启用、模型繁忙、超时或输出未通过核验，仍可手工填写。"
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/ApiError' } } }
+        '500': { $ref: '#/components/responses/InternalError' }
   "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/submit":
     "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
     "post":
-      description: "需要 ASSET_WRITE 权限；仅制作人本人或获运营授权者可提交草稿。审核人须为本空间有效、具有 ASSET_REVIEW 权限且不同于制作人的成员。"
+      description: "需要 ASSET_WRITE 权限；仅制作人本人或获运营授权者可提交草稿。审核人须为本空间有效、具有 ASSET_REVIEW 权限且不同于制作人的成员。行业版本检查送审必填字段并执行专业规则，阻断时返回 409。"
       "summary": "将草稿版本送交独立审核人"
       "operationId": "submitAssetVersion"
       "tags": ["内容资产"]
@@ -1477,10 +1834,11 @@ paths:
           "$ref": "#/components/responses/Conflict"
         "500":
           "$ref": "#/components/responses/InternalError"
+        '503': { $ref: '#/components/responses/IndustryUnavailable' }
   "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/review":
     "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
     "post":
-      description: "需要 ASSET_REVIEW 权限及当前 lockVersion。仅受派且非制作人本人的审核人可操作。checks 须完整对应冻结验收项，全部通过才可批准；批准和退回均须填写原因，返工另建版本。"
+      description: "需要 ASSET_REVIEW 权限及当前 lockVersion。仅受派且非制作人本人的审核人可操作。checks 须完整对应冻结验收项，全部通过才可批准；批准和退回均须填写原因，返工另建版本。行业版本批准时复核原规则，必须独立核对 INDUSTRY_REVIEW，退回不依赖模块。"
       "summary": "逐项审核受派版本并批准或退回"
       "operationId": "reviewAssetVersion"
       "tags": ["内容资产"]
@@ -1511,6 +1869,7 @@ paths:
           "$ref": "#/components/responses/Conflict"
         "500":
           "$ref": "#/components/responses/InternalError"
+        '503': { $ref: '#/components/responses/IndustryUnavailable' }
   "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/license":
     "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
     "post":
@@ -1548,7 +1907,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/publish":
     "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
     "post":
-      description: "需要 ASSET_PUBLISH 权限及当前 lockVersion。版本须审核通过，许可覆盖完整用途、受众、渠道、地域和使用时间，文件为 IMPORTED 且安全状态为 CLEAN。成功后切换正式版指针；此操作不执行对外发放或领取。"
+      description: "需要 ASSET_PUBLISH 权限及当前 lockVersion。版本须审核通过，许可覆盖完整用途、受众、渠道、地域和使用时间，文件为 IMPORTED 且安全状态为 CLEAN。成功后切换正式版指针；此操作不执行对外发放或领取。行业版本需满足入库必填条件并通过原专业检查。"
       "summary": "将审核、许可和安全检查通过的版本正式入库"
       "operationId": "publishAssetVersion"
       "tags": ["内容资产"]
@@ -1579,6 +1938,7 @@ paths:
           "$ref": "#/components/responses/Conflict"
         "500":
           "$ref": "#/components/responses/InternalError"
+        '503': { $ref: '#/components/responses/IndustryUnavailable' }
   "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/withdraw":
     "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
     "post":
@@ -1601,6 +1961,33 @@ paths:
             "application/json":
               "schema":
                 "$ref": "#/components/schemas/ApiResponseAssetVersion"
+        "400":
+          "$ref": "#/components/responses/BadRequest"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+  "/api/v1/workspaces/{workspaceId}/assets/{assetId}/versions/{versionId}/quality-checks":
+    "parameters": [{"$ref":"#/components/parameters/WorkspacePathId"},{"$ref":"#/components/parameters/AssetPathId"},{"name":"versionId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}, description: "具体版本标识（UUID），须属于路径中的资产和空间。"}]
+    "get":
+      description: "需要 ASSET_READ 权限及版本读取范围，按时间返回送审、批准和入库的检查记录。停用后仍可查看历史，不重跑规则。"
+      "summary": "查看版本的行业检查记录"
+      "operationId": "listVersionQualityChecks"
+      "tags": ["内容资产"]
+      "security": [{"SaToken":[]}]
+      "responses":
+        "200":
+          "description": "该版本的原始检查记录"
+          "content":
+            "application/json":
+              "schema":
+                "$ref": "#/components/schemas/ApiResponseQualityChecks"
         "400":
           "$ref": "#/components/responses/BadRequest"
         "401":
@@ -1810,13 +2197,13 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
     post:
-      description: "需要 PLAN_MANAGE 权限。同一计划内稳定键唯一，同键同内容重试返回原需求，不同内容返回 409；成功追加计划修订而不改写历史批次。"
-      summary: "创建计划需求并冻结首个修订"
+      description: "需要 PLAN_MANAGE 权限。行业需求必须提供当前绑定代次，只能使用允许筛选的字段。同一计划内稳定键唯一，类型、业务字段条件和独占设置均参与幂等比较，同键同内容重试返回原需求，不同内容返回 409；成功追加计划修订而不改写历史批次。"
+      summary: "创建计划需求并冻结匹配条件与首个修订"
       tags: ["计划与缺口"]
       security: [{ SaToken: [] }]
       operationId: createPlanRequirement
       requestBody:
-        description: "稳定键、资料类型、目标数量、截止时间和验收项。"
+        description: "稳定键、资料类型、业务字段匹配条件、独占设置、目标数量、截止时间和验收项。"
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/CreateRequirementRequest' } } }
       responses:
@@ -1835,13 +2222,13 @@ paths:
       - { $ref: '#/components/parameters/PlanPathId' }
       - { $ref: '#/components/parameters/RequirementPathId' }
     patch:
-      description: "需要 PLAN_MANAGE 权限和当前需求 lockVersion。成功追加不可变修订并递增计划修订号；停用最后一项有效需求或旧版本提交返回 409。"
+      description: "需要 PLAN_MANAGE 权限和当前需求 lockVersion。行业需求启用时核对当前绑定代次和允许筛选的字段，禁止通过改类型绕过原规则。成功追加不可变修订并递增计划修订号；停用最后一项有效需求或旧版本提交返回 409。"
       summary: "修订或停用计划需求"
       tags: ["计划与缺口"]
       security: [{ SaToken: [] }]
       operationId: updatePlanRequirement
       requestBody:
-        description: "修订后的数量、类型、期限、验收项、启停状态和变更原因。"
+        description: "修订后的数量、类型、匹配条件、独占设置、期限、验收项、启停状态和变更原因。"
         required: true
         content: { application/json: { schema: { $ref: '#/components/schemas/UpdateRequirementRequest' } } }
       responses:
@@ -1857,7 +2244,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/plans/{planId}/coverage":
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
     get:
-      description: "需要 PLAN_READ 权限，返回最近完整批次、结果行、缺口、输入过时标识及截止留档；查询时冻结到期记录，缺少截止前证据时待核验，尚无批次时 run 为空。"
+      description: "需要 PLAN_READ 权限，返回最近完整批次、结果行、缺口、输入过时标识、准备指标及截止留档。查询时冻结到期记录，缺少截止前证据时待核验，尚无批次时 run 为空。"
       summary: "查询最近完整覆盖批次"
       tags: ["计划与缺口"]
       security: [{ SaToken: [] }]
@@ -1873,15 +2260,15 @@ paths:
   "/api/v1/workspaces/{workspaceId}/plans/{planId}/coverage/recalculate":
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
     post:
-      description: "需要 COVERAGE_RUN 权限和 UUID 幂等键。按当前正式版本、类型、许可范围、完整使用窗口和去重规则一次冻结批次；按渠道已核验优先排序，在资产与摘要去重后封顶；冻结输入水位和渠道就绪集合。"
-      summary: "计算覆盖并追加不可变批次"
+      description: "需要 COVERAGE_RUN 权限和 UUID 幂等键。按当前正式版本、类型、业务字段、许可范围、完整使用窗口和去重规则一次冻结批次。必需项优先，其次按匹配条件数量降序、独占优先、稳定键升序依次分配。同一资产或同摘要内容只能在双方都允许复用时共享。按渠道已核验优先排序，在资产与摘要去重后封顶；冻结输入水位和渠道就绪集合。行业规则只进一步排除授权候选，失效或异常时不提交新批次。已注册的行业指标与原批次同事务保存。"
+      summary: "按类型、业务字段和复用规则计算覆盖并追加不可变批次"
       tags: ["计划与缺口"]
       security: [{ SaToken: [] }]
       operationId: recalculatePlanCoverage
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       responses:
         '200':
-          description: "完整覆盖批次、排除原因和同步后的缺口"
+          description: "完整覆盖批次、准备指标、排除原因和同步后的缺口"
           content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseCoverageView' } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -1889,6 +2276,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/IndustryUnavailable' }
   "/api/v1/workspaces/{workspaceId}/plans/{planId}/coverage/runs":
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
     get:
@@ -1906,6 +2294,69 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/plans/{planId}/coverage/runs/{runId}/industry-insights:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspacePathId' }
+      - { $ref: '#/components/parameters/PlanPathId' }
+      - { name: runId, in: path, required: true, schema: { type: string, format: uuid }, description: "本计划内已完成的覆盖批次标识。" }
+    get:
+      summary: "查看行业指标和原始需求证据"
+      description: "需要 PLAN_READ。原口径、分组和证据按工作空间、计划、批次隔离。停用后仍可读取，历史批次标记 stale。没有统计快照的旧批次或通用计划返回空数组，不回填新指标。"
+      operationId: getIndustryInsights
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      responses:
+        '200':
+          description: "批次统计与证据，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/IndustryInsights', description: "本次授权范围内的统计结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/plans/{planId}/coverage/runs/{runId}/industry-tools:
+    parameters:
+      - { $ref: '#/components/parameters/WorkspacePathId' }
+      - { $ref: '#/components/parameters/PlanPathId' }
+      - { name: runId, in: path, required: true, schema: { type: string, format: uuid }, description: "本计划内已完成的覆盖批次标识。" }
+    post:
+      summary: "查询当前行业批次的缺件或待上架证据"
+      description: "需要 PLAN_READ。限定原配置代次和可选分组，仅返回已授权的需求修订标识，最多十条。批次过时、模块停用或口径变化返回 409。工具超时或结果无效返回 503。只读查询不向模型发送业务内容。"
+      operationId: queryIndustryEvidence
+      tags: ["计划与缺口"]
+      security: [{ SaToken: [] }]
+      requestBody:
+        required: true
+        description: "仅传已注册工具键、原配置代次、查询状态和可选分组。"
+        content: { application/json: { schema: { $ref: '#/components/schemas/IndustryQuery' } } }
+      responses:
+        '200':
+          description: "受控查询结果，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/IndustryAnswer', description: "本次授权范围内的证据引用。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/IndustryUnavailable' }
   "/api/v1/workspaces/{workspaceId}/plans/{planId}/gaps":
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/PlanPathId' }]
     get:
@@ -1972,6 +2423,47 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+  # 统计按工作空间时区，默认本周，每页默认 20 张，范围 1 至 100 张，无环境变量覆盖。
+  /api/v1/workspaces/{workspaceId}/work-orders/report:
+    get:
+      summary: "查询制作交付、首审与返工指标及明细"
+      description: "需要 WORK_ORDER_READ，沿用制作看板的可见范围。交付以窗口内应交非取消单为分母，按最终通过稿是否在截止前提交判定。首审按窗口内首次有效审核的工作单去重，退回次数累计至观察时刻。明细与汇总同一快照，每次查询重新鉴权。"
+      operationId: productionReport
+      security: [{ SaToken: [] }]
+      tags: ["制作与审核"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - name: period
+          in: query
+          description: "按工作空间时区选择周期，默认本周。"
+          schema: { $ref: '#/components/schemas/MetricPeriod', default: THIS_WEEK }
+        - name: focus
+          in: query
+          description: "默认查询应交单，仅改变明细范围，汇总不变。"
+          schema: { $ref: '#/components/schemas/ProductionFocus', default: DELIVERY }
+        - name: typeCode
+          in: query
+          description: "按派单时的资料类型编码精确筛选，默认所有可见类型。"
+          schema: { type: string, pattern: '^[a-zA-Z0-9._-]{1,64}$' }
+      responses:
+        '200':
+          description: "制作指标与证据分页，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ProductionReport', description: "制作指标与证据分页。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
   /api/v1/workspaces/{workspaceId}/work-orders/candidates:
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }]
     get:
@@ -1991,7 +2483,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}":
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
     get:
-      description: "需要 WORK_ORDER_READ 权限并按角色检查受派范围，返回制作单、全部稿件版本、历史审核决定和时间线。"
+      description: "需要 WORK_ORDER_READ 权限并按角色检查受派范围，返回制作单、全部稿件版本、历史审核决定和时间线。行业制作单还返回按稿件标识分组的专业检查记录。"
       summary: "查询制作单详情与审核历史"
       tags: ["制作与审核"]
       security: [{ SaToken: [] }]
@@ -2095,7 +2587,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/deliverables":
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
     post:
-      description: "需要 WORK_ORDER_EXECUTE 权限、受派制作人身份和 UUID 幂等键。每次提交创建新稿件版本；文件须由本人上传至本单暂存资产，验收证据必须完整覆盖所有验收项。"
+      description: "需要 WORK_ORDER_EXECUTE 权限、受派制作人身份和 UUID 幂等键。每次提交创建新稿件版本；文件须由本人上传至本单暂存资产，验收证据必须完整覆盖所有验收项。行业稿件按派单时的定义校验补充字段并执行专业检查，不允许更改原匹配条件。"
       summary: "提交不可变制作稿件"
       tags: ["制作与审核"]
       security: [{ SaToken: [] }]
@@ -2115,13 +2607,14 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/IndustryUnavailable' }
   "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/deliverables/{deliverableId}/review":
     parameters:
       - { $ref: '#/components/parameters/WorkspacePathId' }
       - { $ref: '#/components/parameters/WorkOrderPathId' }
       - { $ref: '#/components/parameters/DeliverablePathId' }
     post:
-      description: "需要 WORK_ORDER_REVIEW 权限、当前 lockVersion，且操作人为受派审核人并与稿件提交人不同。必须逐项给出结论；全部 PASS 才能批准，退回必须说明原因。"
+      description: "需要 WORK_ORDER_REVIEW 权限、当前 lockVersion，且操作人为受派审核人并与稿件提交人不同。必须逐项给出结论；全部 PASS 才能批准，退回必须说明原因。行业稿件在批准时复核原规则，并提前核对入库必填值，缺失时可退回补齐。"
       summary: "逐项审核当前稿件并批准或退回"
       tags: ["制作与审核"]
       security: [{ SaToken: [] }]
@@ -2140,10 +2633,11 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/IndustryUnavailable' }
   "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/publish":
     parameters: [{ $ref: '#/components/parameters/WorkspacePathId' }, { $ref: '#/components/parameters/WorkOrderPathId' }]
     post:
-      description: "需要 WORK_ORDER_READ 和 ASSET_PUBLISH 权限及当前 lockVersion。只接受审核通过且为当前稿的版本；再次核验来源许可覆盖完整冻结范围、文件 CLEAN 且摘要未变，生成唯一正式资产版本并消耗缺口预占。"
+      description: "需要 WORK_ORDER_READ 和 ASSET_PUBLISH 权限及当前 lockVersion。只接受审核通过且为当前稿的版本；再次核验来源许可覆盖完整冻结范围、文件 CLEAN 且摘要未变，生成唯一正式资产版本并消耗缺口预占。行业稿件将冻结字段传给正式版本，并复核入库必填和专业检查。"
       summary: "核验通过稿并发布为正式资产版本"
       tags: ["制作与审核"]
       security: [{ SaToken: [] }]
@@ -2162,6 +2656,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/IndustryUnavailable' }
   "/api/v1/workspaces/{workspaceId}/work-orders/{workOrderId}/deliverables/{deliverableId}/files/{fileId}/content":
     parameters:
       - { $ref: '#/components/parameters/WorkspacePathId' }
@@ -2331,7 +2826,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/open":
     post:
       summary: "开放发布清单领取"
-      description: "需要 RELEASE_CONTROL 权限。开放前重新检查计划必需资料整包数量及同内容去重，缺件拒绝开放；部分发放须建立明确子计划并在清单备注保存审批依据。逐项确认最新回执通过、版本仍为正式发布且许可和文件有效；开放后仅匹配受众组且处于窗口内的使用者可领取。"
+      description: "需要 RELEASE_CONTROL 权限。开放前复核绑定的行业规则，开放后停用会暂停实际领取。开放前重新检查计划必需资料整包数量及同内容去重，缺件拒绝开放；部分发放须建立明确子计划并在清单备注保存审批依据。逐项确认最新回执通过、版本仍为正式发布且许可和文件有效；开放时按当前受众组及有效查看和领取权限冻结应领成员，名单只用于统计。开放后仅实时匹配受众组且处于窗口内的使用者可领取。"
       security: [{ SaToken: [] }]
       tags: ["发布与领取"]
       operationId: openRelease
@@ -2352,6 +2847,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/IndustryUnavailable' }
   "/api/v1/workspaces/{workspaceId}/releases/{releaseId}/close":
     post:
       summary: "关闭发布清单"
@@ -2485,6 +2981,100 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  # 使用率固定按清单修订的冻结受众统计，不接受环境变量覆盖，不返回个人身份。
+  /api/v1/workspaces/{workspaceId}/claims/usage:
+    get:
+      summary: "核对清单领取率、下载人数和确认使用率"
+      description: "须同时具备全空间 RELEASE_READ 和 CLAIM_READ。分母为清单开放时冻结的应领成员，领取、下载和确认各按人去重。至少一项和整包完成分别统计，撤回不抹去曾经发生的事实，无快照时提示未知。"
+      operationId: usageReport
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: releaseId
+          in: query
+          required: true
+          description: "要核对的发放清单标识。"
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: "清单应领成员使用统计，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/UsageReport', description: "清单应领成员使用统计。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  # 按清单修订核对成员进度，默认每页 20 人，范围 1 到 100 人。权限与分页规则不由环境变量覆盖。
+  /api/v1/workspaces/{workspaceId}/claims/unit-targets:
+    parameters:
+      - $ref: '#/components/parameters/WorkspacePathId'
+    get:
+      summary: "按组织单位核对整包领取和确认进度"
+      description: "同时需要全空间 RELEASE_READ 和 CLAIM_READ。按开放时的单位和应领成员统计，至少一人完成要求同一人完成整包。全员仅含该单位应领成员。未分配人数单列。后续调动、改名和撤回不改变历史。兼具 WORKSPACE_MANAGE_MEMBERS 才返回单位分页。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: getClaimUnitProgress
+      parameters:
+        - name: filter
+          in: query
+          description: "默认 ALL 返回全部单位。NO_RECIPIENT 仅查无人领齐的单位，INCOMPLETE 仅查尚未全员领齐的单位。NO_CONFIRMATION 仅查无人确认整包的单位，NOT_ALL_CONFIRMED 仅查尚未全员确认整包的单位。先筛选后分页，不改变汇总分母和明细权限。"
+          schema: { type: string, enum: [ALL, NO_RECIPIENT, INCOMPLETE, NO_CONFIRMATION, NOT_ALL_CONFIRMED], default: ALL }
+        - name: releaseId
+          in: query
+          required: true
+          description: "当前空间内要核对的发布清单标识。"
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "开放时单位进度，缺少单位快照时汇总和明细均为空。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUnitProgress' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/claims/targets":
+    get:
+      summary: "核对开放时应领成员的整包领取和确认进度"
+      description: "需要同时具备整个空间的 RELEASE_READ 和 CLAIM_READ。按开放时冻结的成员统计，所有内容项都领取才计为领齐，按成员和内容项去重，移组、停用与撤回不改写历史。兼具 WORKSPACE_MANAGE_MEMBERS 才返回未领齐成员分页。没有历史快照时人数和名单均为空值，不能依据统计获得访问权。"
+      security: [{ SaToken: [] }]
+      tags: ["发布与领取"]
+      operationId: getClaimTargetProgress
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: releaseId
+          in: query
+          required: true
+          description: "需要核对的发布清单 ID。"
+          schema: { type: string, format: uuid }
+        - name: page
+          in: query
+          description: "未领齐成员页码，从 0 开始。"
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: size
+          in: query
+          description: "每页成员数，默认 20，最多 100。"
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: "整包进度和按权限提供的未领齐成员。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseTargetProgress' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
   "/api/v1/workspaces/{workspaceId}/claims/report":
     get:
@@ -2661,7 +3251,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/feedback/report":
     get:
       summary: "汇总可见反馈"
-      description: "需要 FEEDBACK_READ 权限，读取范围与反馈列表一致。按工作空间登记自然日汇总当前状态、趋势和前五个场景，不返回正文或提交人。"
+      description: "需要 FEEDBACK_READ 权限，读取范围与反馈列表一致。按工作空间登记自然日汇总当前状态、关闭率、趋势和前五个场景，不返回正文或提交人。"
       security: [{ SaToken: [] }]
       tags: ["反馈与导出"]
       operationId: feedbackReport
@@ -2989,7 +3579,7 @@ paths:
         schema: { type: string, format: uuid }
     post:
       summary: "取消上传批次中的未入库任务"
-      description: "需要 FILE_WRITE 权限。按固定顺序锁定并取消批次内排队、传输、预检、待确认、失败和隔离任务，状态收敛为 CANCELLED；已确认登记（IMPORTED）任务保持原状，不删除已存储文件、已登记资产或版本。重复调用保持幂等并返回本次新取消、保留已入库和原本已取消的任务数量；写入范围受限的成员只能取消本人批次中的本人任务，VIEWER 等广泛读取角色不扩大该写入范围。批次封闭后禁止追加、重试、迟到的接收结果和首次确认登记，已确认结果仍可幂等读取；取消动作写审计。"
+      description: "需要 FILE_WRITE 权限。按固定顺序锁定并取消批次内排队、传输、预检、待确认、失败和隔离任务，状态收敛为 CANCELLED；已确认登记（IMPORTED）任务保持原状，不删除已存储文件、已登记资产或版本。重复调用保持幂等并返回本次新取消、保留已入库和原本已取消的任务数量；写入范围受限的成员只能取消本人批次中的本人任务，VIEWER 等广泛读取角色不扩大该写入范围。批次封闭后禁止追加、重试、迟到的接收结果和首次确认登记，已确认结果仍可幂等读取。未开始合并的分片统一清除，不扩大对其他上传人任务的修改权限。取消动作写入审计。"
       security: [{ SaToken: [] }]
       tags: ["上传与导入"]
       operationId: cancelUploadBatch
@@ -3247,7 +3837,7 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
     post:
       summary: "上传 UTF-8 CSV 并生成导入预览"
-      description: "需要 FILE_WRITE 权限。使用 multipart/form-data 的 file 字段提交 UTF-8 CSV，必须通过 batchId 指定上传批次；file_key 只能匹配该批次内已上传且待确认或已登记的文件名，不能传本地路径或外部地址。服务端重新计算 CSV 大小与 SHA-256，按规范列名或中文别名自动识别表头，也可通过 mapping 指定目标字段到 CSV 列名的 JSON 映射；逐行校验必填字段、类型编码、日期、重复行键、文件匹配与重复候选，并生成新建资产、追加版本、关联重复、待补证据或失败建议。预览不写入资产或版本，返回 201 并保留逐行结果供确认。可选 UUID 幂等键绑定批次、规范化文件名、实际 CSV 字节摘要和字段映射；映射键顺序不影响比对，同键异参返回 409。重放重新检查当前权限和写入归属，返回原任务当前状态，包括已确认状态；无键请求保留旧创建行为。"
+      description: "需要 FILE_WRITE 权限。使用 multipart/form-data 的 file 字段提交 UTF-8 CSV，必须通过 batchId 指定上传批次；file_key 只能匹配该批次内已上传且待确认或已登记的文件名，不能传本地路径或外部地址。服务端重新计算 CSV 大小与 SHA-256，按规范列名或中文别名自动识别表头，也可通过 mapping 指定目标字段到 CSV 列名的 JSON 映射；以 field. 开头的原始列作为独立业务字段，例如 field.SKU，空值忽略，不能同时映射为基础字段。逐行校验必填字段、类型编码、日期、业务字段、重复行键、文件匹配与重复候选，并生成新建资产、追加版本、关联重复、待补证据或失败建议。预览不写入资产或版本，已登记类型按定义校验业务字段并记录行业配置代次，返回 201 并保留逐行结果供确认。可选 UUID 幂等键绑定批次、规范化文件名、实际 CSV 字节摘要和字段映射；映射键顺序不影响比对，同键异参返回 409。重放重新检查当前权限和写入归属，返回原任务当前状态，包括已确认状态；无键请求保留旧创建行为。"
       security: [{ SaToken: [] }]
       tags: ["上传与导入"]
       operationId: createImportJob
@@ -3320,7 +3910,7 @@ paths:
       - $ref: '#/components/parameters/ImportJobPathId'
     post:
       summary: "确认 CSV 导入任务"
-      description: "需要 FILE_WRITE 权限；存在新建资产、关联资产或追加版本的行动作时还需 ASSET_WRITE 权限与对象范围。未提交逐行选择的行按预览建议执行：CREATE_ASSET 新建草稿资产并创建仅含当前文件的草稿版本，APPEND_VERSION 向目标草稿资产追加草稿版本，LINK_EXISTING 将文件关联到目标草稿资产，SKIP 跳过并取消待确认上传任务。缺少来源或许可证据的行仍可写入草稿但结果记为 PENDING_EVIDENCE，不得对外发布；源文件缺失、校验失败或目标资产不可用的行单独记录 FAILED，不阻断其他行。确认后逐行结果与汇总对账，新建、追加、关联、跳过、待补证据和失败数之和等于输入行数；同一选择重复确认返回首次结果，选择不一致或已被其他选择确认时返回 409。"
+      description: "需要 FILE_WRITE 权限；存在新建资产、关联资产或追加版本的行动作时还需 ASSET_WRITE 权限与对象范围。未提交逐行选择的行按预览建议执行：CREATE_ASSET 新建草稿资产并创建仅含当前文件的草稿版本，APPEND_VERSION 向目标草稿资产追加草稿版本，LINK_EXISTING 将文件关联到目标草稿资产，SKIP 跳过并取消待确认上传任务。缺少来源或许可证据的行仍可写入草稿但结果记为 PENDING_EVIDENCE，不得对外发布；源文件缺失、校验失败或目标资产不可用的行单独记录 FAILED，不阻断其他行。确认后逐行结果与汇总对账，行业配置代次已变化的创建或追加行单独记为 FAILED，新建、追加、关联、跳过、待补证据和失败数之和等于输入行数；同一选择重复确认返回首次结果，选择不一致或已被其他选择确认时返回 409。"
       security: [{ SaToken: [] }]
       tags: ["上传与导入"]
       operationId: confirmImportJob
@@ -3431,10 +4021,106 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/parts":
+    post:
+      summary: "登记或恢复分片上传"
+      description: "需要 FILE_WRITE 权限且为任务创建人。准备并开始任务后，按每片 4194304 字节、末片取余量计算所有摘要。最多 4096 片，同时遵守当前空间与部署上限。首次登记按完整大小占用空间独立暂存预算，相同清单重放返回已收片号，清单不一致返回 409。"
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      operationId: beginUploadParts
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/UploadJobPathId'
+      requestBody:
+        required: true
+        description: "按原始顺序提交全部摘要，包括已经接收的分片。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UploadPartManifest' }
+      responses:
+        '200':
+          description: "登记或恢复分片上传成功。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUploadPartProgress' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    get:
+      summary: "查询分片进度"
+      description: "需要 FILE_WRITE 权限且为任务创建人。仅在尚未抢占合并的传输阶段返回，查询不延长超时时间，不含原始字节或摘要。"
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      operationId: getUploadPartProgress
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/UploadJobPathId'
+      responses:
+        '200':
+          description: "查询分片进度成功。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUploadPartProgress' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/parts/{number}":
+    post:
+      summary: "接收单个分片"
+      description: "需要 FILE_WRITE 权限且为任务创建人。允许乱序和相同内容重传。每片均校验长度及摘要，只有新片接收成功才延长任务存活时间。取消、超时、隔离、失败或预检完成后清除分片。"
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      operationId: sendUploadPart
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/UploadJobPathId'
+        - name: number
+          in: path
+          required: true
+          description: "分片编号，从零开始，小于清单长度。"
+          schema: { type: integer, minimum: 0, maximum: 4095 }
+      requestBody:
+        required: true
+        description: "仅传输指定片号的字节。"
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/UploadPartContent' }
+      responses:
+        '200':
+          description: "接收单个分片成功。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseVoid' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/parts/complete":
+    post:
+      summary: "合并分片并预检"
+      description: "需要 FILE_WRITE 权限且为任务创建人。缺片时保留进度并返回 409。按序复核原件并执行统一预检、配额、去重和安全扫描流程。预检通过或已登记时重放返回原任务，预检通过仍需业务确认。"
+      tags: ["上传与导入"]
+      security: [{ SaToken: [] }]
+      operationId: completeUploadParts
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/UploadJobPathId'
+      responses:
+        '200':
+          description: "合并分片并预检成功。"
+          content: { application/json: { schema: { $ref: '#/components/schemas/ApiResponseUploadJob' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
   "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/content":
     post:
       summary: "接收准备任务的文件"
-      description: "需要 FILE_WRITE 权限且为任务创建人。仅允许一个内容请求，文件名须与准备任务一致。所有入口共用扩展名、大小、配额、内容探测、加密检查、摘要和存储回读。UPLOADED、CHECKING 独立提交，取消后不写入可用结果；文件成功仍需人工确认。"
+      description: "需要 FILE_WRITE 权限且为任务创建人。仅允许一个内容请求，不能与分片上传混用，文件名须与准备任务一致。所有入口共用扩展名、大小、配额、内容探测、加密检查、摘要和存储回读。UPLOADED、CHECKING 独立提交，取消后不写入可用结果；文件成功仍需人工确认。"
       tags: ["上传与导入"]
       security: [{ SaToken: [] }]
       operationId: transferUploadJobContent
@@ -3481,7 +4167,7 @@ paths:
   "/api/v1/workspaces/{workspaceId}/upload-jobs/{jobId}/interrupt":
     post:
       summary: "报告上传网络中断"
-      description: "需要 FILE_WRITE 权限且为任务创建人。将尚未完成的尝试收敛为 FAILED，允许立即单项重试；已经成功或取消的任务不会覆盖。报告失败或客户端崩溃时仍由后台超时恢复。"
+      description: "需要 FILE_WRITE 权限且为任务创建人。将尚未完成的尝试收敛为 FAILED，允许立即单项重试；已经成功或取消的任务不会覆盖。报告失败或客户端崩溃时仍由后台超时恢复。分片上传仅暂停时请停止发送请求，调用本接口会清除尚未完成的分片。"
       operationId: interruptUploadJob
       tags: ["上传与导入"]
       security: [{ SaToken: [] }]
@@ -3506,8 +4192,798 @@ paths:
   "/api/v1/workspaces/{workspaceId}/files/{fileId}/purge": {"parameters": [{"$ref": "#/components/parameters/WorkspacePathId"}, {"name": "fileId", "in": "path", "required": true, "description": "当前工作空间内的文件对象标识。", "schema": {"type": "string", "format": "uuid"}}], "post": {"summary": "二次确认物理清理无引用文件", "description": "需要 WORKSPACE_MANAGE_MEMBERS、FILE_WRITE 及对象写入范围。先检查生命周期元数据，再提交完整文件标识确认短语、摘要、版本和原因。空间默认关闭物理清理；开放后仍须保留期届满。任何版本、稿件、清单、反馈、资产、上传、导入、领取访问、审计、处理任务或事件引用均阻止清理，正常业务文件不会因归档或任务取消而失去保护。仅无任何引用的遗留孤立文件可能清理；记录墓碑和审计，不删除引用记录。物理清理必须处于真实业务事务中。普通事务或存储失败回滚状态和字节；提交结果未知时保留副本，核对数据库状态后人工处理，不自动恢复字节；存储与回滚同时故障时也保留临时副本待运维恢复。", "operationId": "purgeUnreferencedFile", "tags": ["文件与存储"], "security": [{"SaToken": []}], "responses": {"200": {"description": "操作成功，返回当前业务状态。", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiResponseFileLifecycle"}}}}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "500": {"$ref": "#/components/responses/InternalError"}}, "requestBody": {"description": "提交当前版本、操作参数和明确的确认信息。", "required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FilePurgeRequest"}}}}}}
   "/api/v1/workspaces/{workspaceId}/file-retention-policy": {"parameters": [{"$ref": "#/components/parameters/WorkspacePathId"}], "get": {"summary": "查看空间文件保留策略", "description": "空间管理员或具备 FILE_READ 权限的成员可读取当前保留策略；管理员身份不增加正文权限。默认保留三十天，关闭物理清理。", "operationId": "getFileRetentionPolicy", "tags": ["文件与存储"], "security": [{"SaToken": []}], "responses": {"200": {"description": "操作成功，返回当前业务状态。", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiResponseFileRetentionPolicy"}}}}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "500": {"$ref": "#/components/responses/InternalError"}}}, "put": {"summary": "修改空间文件保留策略", "description": "需要 WORKSPACE_MANAGE_MEMBERS 权限。空间锁内重新校验管理员、期限范围和策略版本，旧版本返回 409。期限按二十四小时计，配置不会执行自动清理，也不能取消历史引用保护；成功写审计。", "operationId": "updateFileRetentionPolicy", "tags": ["文件与存储"], "security": [{"SaToken": []}], "responses": {"200": {"description": "操作成功，返回当前业务状态。", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApiResponseFileRetentionPolicy"}}}}, "400": {"$ref": "#/components/responses/BadRequest"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "500": {"$ref": "#/components/responses/InternalError"}}, "requestBody": {"description": "提交当前版本、操作参数和明确的确认信息。", "required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FileRetentionPolicy"}}}}}}
 
+  /api/v1/workspaces/{workspaceId}/extensions:
+    get:
+      summary: "查看当前空间的行业能力"
+      description: "需要成员管理权限。只显示当前部署与本空间绑定，不支持上传代码。"
+      operationId: listIndustryModules
+      tags: ["行业能力"]
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      responses:
+        '200':
+          description: "查看当前空间的行业能力成功。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/IndustryModule' }, description: "查看当前空间的行业能力的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/plans/industry-rules:
+    get:
+      summary: "查看需求可用的行业规则"
+      description: "需要 PLAN_MANAGE。返回本空间启用的需求类型、字段和规则代次。"
+      operationId: listIndustryRules
+      tags: ["行业能力"]
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      responses:
+        '200':
+          description: "查看需求可用的行业规则成功。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/IndustryChoice' }, description: "查看需求可用的行业规则的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/extensions/{key}/preview:
+    post:
+      summary: "预检行业能力变更"
+      description: "管理员预检当前代次下的影响。只保存预检和审计记录。"
+      operationId: previewIndustryChange
+      tags: ["行业能力"]
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: key
+          in: path
+          required: true
+          description: "装配清单中的行业模块键。"
+          schema: { type: string, pattern: '^[a-z][a-z0-9-]{0,39}$' }
+      requestBody:
+        required: true
+        description: "仅允许管理员预检已装配的版本，不接受代码、地址或身份。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IndustryChange' }
+      responses:
+        '200':
+          description: "预检行业能力变更成功。"
+          headers:
+            ETag:
+              description: "本次返回的配置代次，格式为双引号内的非负整数。"
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/IndustryPreview', description: "预检行业能力变更的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/IndustryStale' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/extensions/{key}/enable:
+    post:
+      summary: "启用行业能力"
+      description: "需要成员管理权限。只启用装配中的受信模块。同键同参重发复用原回执。"
+      operationId: enableIndustryModule
+      tags: ["行业能力"]
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: key
+          in: path
+          required: true
+          description: "装配清单中的行业模块键。"
+          schema: { type: string, pattern: '^[a-z][a-z0-9-]{0,39}$' }
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: If-Match
+          in: header
+          required: true
+          description: "预检返回的带双引号的代次标记。"
+          schema: { type: string, example: '"0"' }
+      requestBody:
+        required: true
+        description: "只接受本人预检返回的标识，条件不能替换。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IndustryConfirm' }
+      responses:
+        '200':
+          description: "启用行业能力成功。"
+          headers:
+            ETag:
+              description: "本次返回的配置代次，格式为双引号内的非负整数。"
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/IndustryReceipt', description: "启用行业能力的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/IndustryStale' }
+        '428': { $ref: '#/components/responses/IndustryPrecondition' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/extensions/{key}/configure:
+    post:
+      summary: "切换行业默认规则"
+      description: "需要成员管理权限。新建需求和新修订使用所选版本，原绑定不变。同键同参重发复用原回执。"
+      operationId: configureIndustryModule
+      tags: ["行业能力"]
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: key
+          in: path
+          required: true
+          description: "装配清单中的行业模块键。"
+          schema: { type: string, pattern: '^[a-z][a-z0-9-]{0,39}$' }
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: If-Match
+          in: header
+          required: true
+          description: "预检返回的带双引号的代次标记。"
+          schema: { type: string, example: '"0"' }
+      requestBody:
+        required: true
+        description: "只接受本人预检返回的标识，条件不能替换。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IndustryConfirm' }
+      responses:
+        '200':
+          description: "切换行业默认规则成功。"
+          headers:
+            ETag:
+              description: "本次返回的配置代次，格式为双引号内的非负整数。"
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/IndustryReceipt', description: "切换行业默认规则的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/IndustryStale' }
+        '428': { $ref: '#/components/responses/IndustryPrecondition' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/extensions/{key}/disable:
+    post:
+      summary: "停用行业能力"
+      description: "需要成员管理权限。停止依赖该规则的覆盖、开放与受控取用，允许撤回与历史查询。同键同参重发复用原回执。"
+      operationId: disableIndustryModule
+      tags: ["行业能力"]
+      security: [{ SaToken: [] }]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - name: key
+          in: path
+          required: true
+          description: "装配清单中的行业模块键。"
+          schema: { type: string, pattern: '^[a-z][a-z0-9-]{0,39}$' }
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: If-Match
+          in: header
+          required: true
+          description: "预检返回的带双引号的代次标记。"
+          schema: { type: string, example: '"0"' }
+      requestBody:
+        required: true
+        description: "只接受本人预检返回的标识，条件不能替换。"
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IndustryConfirm' }
+      responses:
+        '200':
+          description: "停用行业能力成功。"
+          headers:
+            ETag:
+              description: "本次返回的配置代次，格式为双引号内的非负整数。"
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/IndustryReceipt', description: "停用行业能力的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/IndustryStale' }
+        '428': { $ref: '#/components/responses/IndustryPrecondition' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/report-templates:
+    get:
+      summary: "查询可用报告模板"
+      description: "仅返回当前角色具备业务范围读取权限的模板和附加能力。有 PLAN_READ 时包含本空间已启用的行业模板。"
+      operationId: reportCenterTemplates
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      responses:
+        '200':
+          description: "查询可用报告模板成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/ReportOption' }, description: "查询可用报告模板的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/reports/preview:
+    post:
+      summary: "预览报告"
+      description: "冻结当前可读数据并签发十分钟内有效的本人确认令牌。行业报告须指定计划、原始批次和配置代次，只汇总该配置的必需项。重新生成须携带原报告标识。"
+      operationId: reportCenterPreview
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+      requestBody:
+        description: "预览请求。可选提供需要重新生成的报告标识。"
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportPreview' }
+      responses:
+        '200':
+          description: "预览报告成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportView', description: "预览报告的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/reports:
+    post:
+      summary: "确认生成报告"
+      description: "创建第一版并异步校验冻结范围。确认令牌只生效一次，同键同参重放返回原作业。"
+      operationId: reportCenterGenerate
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        description: "确认请求。同一令牌只接受一次新命令。"
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportConfirmation' }
+      responses:
+        '200':
+          description: "确认生成报告成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportJob', description: "确认生成报告的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    get:
+      summary: "查询我的报告"
+      description: "仅列出本人报告的最新确认版本和作业状态，不返回业务内容。"
+      operationId: reportCenterDirectory
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "查询我的报告成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportEntryPage', description: "查询我的报告的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/reports/{id}:
+    get:
+      summary: "查询报告最新状态"
+      description: "读取本人报告最新确认版本的生成进度，包括失败作业。"
+      operationId: reportCenterLatest
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+      responses:
+        '200':
+          description: "查询报告最新状态成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportEntry', description: "查询报告最新状态的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/reports/{id}/regenerate:
+    post:
+      summary: "确认生成新版"
+      description: "只接受本人为该报告新建的预览。同键重放不增加版本。"
+      operationId: reportCenterRegenerate
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        description: "确认请求。同一令牌只接受一次新命令。"
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportConfirmation' }
+      responses:
+        '200':
+          description: "确认生成新版成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportJob', description: "确认生成新版的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/reports/{id}/versions:
+    get:
+      summary: "查询报告历史"
+      description: "按确认时间倒序列出本人的版本与对应生成作业。"
+      operationId: reportCenterVersions
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "查询报告历史成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportEntryPage', description: "查询报告历史的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/report-versions/{id}:
+    get:
+      summary: "读取指定报告版本"
+      description: "复核原始授权范围后返回冻结内容，当前失效提示单独展示。行业模块停用后本人仍可查阅原版，暂停分享、导出和下载。"
+      operationId: reportCenterVersion
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+      responses:
+        '200':
+          description: "读取指定报告版本成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportView', description: "读取指定报告版本的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/report-versions/{id}/exports:
+    post:
+      summary: "申请导出报告"
+      description: "仅创建者具备 EXPORT_DATA 和当前原数据权限时可以导出成功版本。行业模板还须启用且允许所选格式，下载时再次复核。"
+      operationId: reportCenterExport
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        description: "导出请求。基于指定成功版本导出附件。"
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportFileRequest' }
+      responses:
+        '200':
+          description: "申请导出报告成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportJob', description: "申请导出报告的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/jobs/{id}:
+    get:
+      summary: "查询报告作业"
+      description: "仅限当前账号的生成与导出作业，失败时可核实权限后重试。"
+      operationId: reportCenterJob
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+      responses:
+        '200':
+          description: "查询报告作业成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportJob', description: "查询报告作业的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/jobs/{id}/retry:
+    post:
+      summary: "重试报告作业"
+      description: "仅对本人失败作业重新排队，沿用版本、数据及导出格式。"
+      operationId: reportCenterRetry
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+      responses:
+        '200':
+          description: "重试报告作业成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportJob', description: "重试报告作业的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/report-versions/{id}/shares:
+    post:
+      summary: "定向分享报告"
+      description: "创建者须有导出许可。接收人必须有完整业务范围，授权不会延伸到新版本。"
+      operationId: reportCenterShare
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        description: "报告分享请求。指定本空间可读范围完整的其他成员和未来截止时刻。"
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportShareRequest' }
+      responses:
+        '200':
+          description: "定向分享报告成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportShare', description: "定向分享报告的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    get:
+      summary: "查询版本分享记录"
+      description: "创建者可核对接收人、失效时间、撤销和反馈状态。"
+      operationId: reportCenterOutgoing
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "查询版本分享记录成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportSharePage', description: "查询版本分享记录的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/report-shares:
+    get:
+      summary: "查询收到的报告"
+      description: "只返回本人未到期且未撤销的分享索引，打开时重新鉴权。"
+      operationId: reportCenterIncoming
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: "查询收到的报告成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportSharePage', description: "查询收到的报告的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/report-shares/{id}:
+    get:
+      summary: "打开指定分享"
+      description: "仅指定接收账号可查看，创建人或收件人失去原始范围时整份拒绝。行业模板停用时拒绝打开分享。"
+      operationId: reportCenterShared
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+      responses:
+        '200':
+          description: "打开指定分享成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportView', description: "打开指定分享的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      summary: "撤销报告分享"
+      description: "仅创建者可撤销。已下载到平台外的副本无法收回。"
+      operationId: reportCenterRevoke
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+      responses:
+        '200':
+          description: "撤销报告分享成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { type: string, format: uuid, description: "撤销报告分享的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/report-shares/{id}/feedback:
+    post:
+      summary: "处理报告反馈"
+      description: "有效期内接收人可反馈，创建者可将待核对问题标记为已处理。"
+      operationId: reportCenterFeedback
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+      requestBody:
+        description: "报告反馈请求。仅创建人可将待核查反馈标记为已处理。"
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportFeedbackRequest' }
+      responses:
+        '200':
+          description: "处理报告反馈成功，禁止缓存。"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    required: [data]
+                    properties:
+                      data: { $ref: '#/components/schemas/ReportShare', description: "处理报告反馈的结果。" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/v1/workspaces/{workspaceId}/exports/{id}/content:
+    get:
+      summary: "下载已生成的报告附件"
+      description: "只允许发起导出的本人领取，下载前重新核对导出和全部业务范围。"
+      operationId: reportCenterContent
+      security: [{ SaToken: [] }]
+      tags: ["报告中心"]
+      parameters:
+        - $ref: '#/components/parameters/WorkspacePathId'
+        - $ref: '#/components/parameters/ReportResourceId'
+      responses:
+        '200':
+          description: "下载已生成的报告附件成功，禁止缓存。"
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   securitySchemes:
+    PlaybackCookie:
+      description: "原生播放器在同一来源自动携带登录会话。浏览器禁用本站 Cookie 时无法分段播放。"
+      type: apiKey
+      in: cookie
+      name: satoken
     SaToken:
       description: "登录令牌，放入 satoken 请求头；服务端仍会独立检查空间成员、对象和内容权限。"
       type: apiKey
@@ -3534,6 +5010,12 @@ components:
       required: false
       description: "同一调用链标识，格式与请求标识相同；缺失或非法时自动生成 UUID，响应同名头回写。文件存储显式传入 Outbox、扫描任务及成功或失败审计；普通重试保持，新上传重启终态失败任务时使用新链路。"
       schema: { type: string, maxLength: 128, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+    ReportResourceId:
+      name: id
+      in: path
+      required: true
+      description: "路径所指报告、版本、分享、导出或作业的标识，均按工作空间隔离。"
+      schema: { type: string, format: uuid }
     WorkspacePathId:
       description: "工作空间标识（UUID），所有业务对象须属于此空间。"
       name: workspaceId
@@ -3667,6 +5149,21 @@ components:
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ApiError' }
+    IndustryStale:
+      description: "当前配置代次已变化或与预检不一致，请刷新并重新预检。"
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    IndustryPrecondition:
+      description: "缺少 If-Match 前置条件。"
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    IndustryUnavailable:
+      description: "行业规则超时、异常或返回无效结果，未提交本次操作。"
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ApiError' }
     Conflict:
       description: "业务状态、并发版本或唯一性冲突"
       content:
@@ -3723,6 +5220,45 @@ components:
         declaredSizeBytes: { type: integer, format: int64, minimum: 0, description: "声明字节数仅用于提前拒绝超限，文件大小仍由服务端重新计算。" }
         declaredMimeType: { type: string, maxLength: 255, description: "客户端声明类型，只作参考，服务端重新探测。" }
         retryOfJobId: { type: [string, 'null'], format: uuid, description: "原失败或隔离任务；指定后创建独立重试记录。" }
+    UploadPartManifest:
+      title: "上传分片清单"
+      description: "绑定原件全部分片身份，长度按准备任务的声明字节数向上取整计算。"
+      type: object
+      required: [hashes]
+      properties:
+        hashes:
+          type: array
+          minItems: 1
+          maxItems: 4096
+          description: "原件每个分片的 SHA-256 摘要，按原件顺序排列。"
+          items: { type: string, pattern: '^[0-9a-f]{64}$', description: "小写十六进制摘要。" }
+    UploadPartContent:
+      title: "单个上传分片"
+      description: "仅包含一个分片，末片长度由文件大小决定。"
+      type: object
+      required: [file]
+      properties:
+        file: { type: string, format: binary, description: "该片的原始字节，最少 1 字节，最多 4194304 字节。" }
+    UploadPartProgress:
+      title: "分片上传进度"
+      description: "仅计入已验证并保存的完整分片。"
+      type: object
+      required: [jobId, partBytes, totalBytes, received, receivedBytes]
+      properties:
+        jobId: { type: string, format: uuid, description: "原上传任务标识。" }
+        partBytes: { type: integer, const: 4194304, description: "标准分片字节数。" }
+        totalBytes: { type: integer, format: int64, minimum: 1, description: "准备时冻结的原件总字节数。" }
+        received: { type: array, uniqueItems: true, items: { type: integer, minimum: 0, maximum: 4095 }, description: "按升序返回已保存的片号，缺失的片号需要补传。" }
+        receivedBytes: { type: integer, format: int64, minimum: 0, description: "已保存的分片总字节数。" }
+    ApiResponseUploadPartProgress:
+      title: "分片上传进度响应"
+      description: "统一响应信封，包含任务当前接收情况。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/UploadPartProgress', description: "本人上传任务的分片进度。" }
     PreparedUploadContent:
       title: "准备任务文件内容"
       description: "通过文件选择器提交的完整文件，文件名须匹配准备任务。"
@@ -3783,8 +5319,11 @@ components:
       title: "服务健康信息"
       description: "服务健康信息，字段约束与业务含义见各属性说明。"
       type: object
-      required: [service, status, version, scanner, processingEnabled]
+      required: [service, status, version, scanner, processingEnabled, metadataMode, embeddingEnabled]
       properties:
+        # 由 CONTENT_AI_OPS_EMBEDDING_ENABLED 覆盖，默认 false，仅展示配置，实际检索逐次鉴权。
+        embeddingEnabled: { type: boolean, description: "是否配置本机语义索引与混合检索，不代表模型可达或已有就绪索引。" }
+        metadataMode: { type: string, enum: ["OFF", RULES, MODEL], description: "辅助整理模式，默认 OFF 关闭，RULES 使用本地规则，MODEL 使用本机模型并支持主动选择问答引文，仅反映配置。" }
         scanner: { type: string, enum: [signature, clamav], description: "实例扫描方式，signature 仅检查开发测试签名，clamav 使用外部引擎。" }
         processingEnabled: { type: boolean, description: "是否开启后台处理调度，不保证任务已完成。" }
         service: { type: string, example: content-ai-ops-api , description: "服务标识。"}
@@ -3865,6 +5404,313 @@ components:
       type: string
       description: "从对应内置业务角色复制，排除审计、成员管理与导出权限。"
       enum: [OPERATOR, PRODUCER, REVIEWER, PUBLISHER, CONSUMER]
+    # 版本和需求在登记时冻结资料类型修订。数量上限与服务端一致，配置不依赖环境变量。
+    ReadNotices:
+      title: "本人已读消息请求"
+      description: "只使用消息接口返回的稳定状态键，不能指定其他账号。"
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: "本批标为已读的状态键，重复键只处理一次。"
+          items: { type: string, minLength: 1, maxLength: 128 }
+    InboxNotice:
+      title: "个人站内提醒"
+      description: "按现有业务状态和当前权限生成，只提供定位所需字段。实际操作须在业务页面完成。"
+      type: object
+      required: [key, kind, targetId, title, urgency, read]
+      properties:
+        key: { type: string, maxLength: 128, description: "当前提醒的已读键，按原值回传，不作为访问凭证。" }
+        kind:
+          type: string
+          description: "制作单分派、接单、交付、返工、审核、入库，版本审核、修订、核验、入库、到期，清单锁定、开放、外部副本处置，本人待领取、确认、撤回以及反馈处理或结果通知。"
+          enum: [ORDER_ASSIGN, ORDER_ACCEPT, ORDER_DELIVER, ORDER_REVISE, ORDER_REVIEW, ORDER_PUBLISH, VERSION_REVIEW, VERSION_REVISE, VERSION_LICENSE, VERSION_PUBLISH, VERSION_EXPIRY, RELEASE_LOCK, RELEASE_OPEN, RELEASE_DISPOSE, CLAIM_COLLECT, CLAIM_CONFIRM, CLAIM_WITHDRAWN, FEEDBACK_HANDLE, FEEDBACK_RESULT]
+        targetId: { type: string, format: uuid, description: "制作单、资产、清单、领取记录或反馈标识。CLAIM_COLLECT 指向清单，其他领取消息指向本人的领取记录。" }
+        detailId: { type: [string, 'null'], format: uuid, description: "版本提醒携带版本标识，待领和待确认提醒携带清单项标识，其他为空。" }
+        title: { type: string, description: "已授权的业务标题或反馈场景，未携带文件正文和许可凭据。" }
+        dueAt: { type: [string, 'null'], format: date-time, description: "交付、开放窗口、许可或批准使用的截止时刻，带时区偏移，无时限时为空。" }
+        urgency: { type: string, enum: [NORMAL, SOON, LATE, WITHDRAWN], description: "普通、未来 48 小时内到期、已到期、已撤回四种阶段。按服务端时钟判断。" }
+        read: { type: boolean, description: "本人是否已标记当前状态和阶段为已读。" }
+    InboxPage:
+      title: "个人站内消息分页"
+      description: "相同紧急程度先按截止时间升序，再按业务记录时间降序及状态键升序。"
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              description: "当前页的消息。"
+              items: { $ref: '#/components/schemas/InboxNotice' }
+    ApiResponseInboxPage:
+      title: "站内消息列表响应"
+      description: "当前空间的个人消息分页，禁止缓存。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/InboxPage', description: "当前页的个人消息与翻页状态。" }
+    ApiResponseUnreadCount:
+      title: "未读消息总数响应"
+      description: "当前账号在当前空间的未读总数，禁止缓存。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { type: integer, format: int64, minimum: 0, description: "当前仍可见的未读消息条数。" }
+    CreateWorkspaceUnit:
+      title: "新建组织单位"
+      description: "在当前空间建立启用的空单位。"
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64, description: "单位名称，单行文本，去除首尾空白后同空间内忽略大小写唯一。", example: "东街店" }
+    UpdateWorkspaceUnit:
+      title: "修改组织单位"
+      description: "提交单位完整配置，启用和停用都要提供版本。"
+      type: object
+      required: [name, enabled, lockVersion]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64, description: "单位名称，单行文本，去除首尾空白后同空间内忽略大小写唯一。", example: "东街店" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "单位配置的并发版本，成员调整时也应传入读取时的单位版本。" }
+        enabled: { type: boolean, description: "是否启用单位，停用前须移出所有成员。" }
+    WorkspaceUnit:
+      title: "组织单位"
+      description: "空间内的门店、校区或部门，一位成员最多属于一个单位。"
+      type: object
+      required: [workspaceId, id, name, enabled, lockVersion]
+      properties:
+        workspaceId: { type: string, format: uuid, description: "所属工作空间标识。" }
+        id: { type: string, format: uuid, description: "稳定单位标识，改名后保持不变。" }
+        name: { type: string, minLength: 1, maxLength: 64, description: "单位名称，单行文本，去除首尾空白后同空间内忽略大小写唯一。", example: "东街店" }
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "单位配置的并发版本，成员调整时也应传入读取时的单位版本。" }
+        enabled: { type: boolean, description: "是否启用单位，停用前须移出所有成员。" }
+    ChangeUnitMembers:
+      title: "批量变更组织归属"
+      description: "同批只能加入或移出一个单位，成员账号不能重复。"
+      type: object
+      required: [lockVersion, assign, members]
+      properties:
+        lockVersion: { type: integer, format: int64, minimum: 0, description: "单位配置的并发版本，成员调整时也应传入读取时的单位版本。" }
+        assign: { type: boolean, description: "为 true 时加入单位，为 false 时移出单位。" }
+        members:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: "核对过的成员及各自配置版本。"
+          items:
+            type: object
+            required: [userId, lockVersion]
+            properties:
+              userId: { type: string, format: uuid, description: "成员账号标识。" }
+              lockVersion: { type: integer, format: int64, minimum: 0, description: "选中该成员时的成员配置版本。" }
+    WorkspaceUnitPage:
+      title: "组织单位分页"
+      description: "按单位标识升序查询。"
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              description: "当前页的单位配置。"
+              items: { $ref: '#/components/schemas/WorkspaceUnit' }
+    ApiResponseWorkspaceUnit:
+      title: "组织单位配置响应"
+      description: "返回组织单位配置和请求追踪信息。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/WorkspaceUnit', description: "组织单位配置。" }
+    ApiResponseUnitPage:
+      title: "组织单位分页响应"
+      description: "返回组织单位分页和请求追踪信息。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/WorkspaceUnitPage', description: "组织单位分页。" }
+    ApiResponseUnitProgress:
+      title: "单位领取进度响应"
+      description: "返回单位领取进度和请求追踪信息。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/UnitProgress', description: "单位领取进度。" }
+    UnitProgress:
+      title: "单位领取进度"
+      description: "缺少归属快照时不按当前组织推算历史，未分配组织的人员仍计入个人统计。"
+      type: object
+      properties:
+        counts:
+          type: [object, 'null']
+          description: "按有应领成员的组织单位去重，开放后失效的领取和确认事实保留。"
+          required: [capturedAt, expected, complete, confirmed, allComplete, allConfirmed, unassigned]
+          properties:
+            capturedAt: { type: string, format: date-time, description: "单位与人员名单冻结时刻，按 UTC 记录。" }
+            expected: { type: integer, minimum: 0, description: "至少有一名应领成员的单位数。" }
+            complete: { type: integer, minimum: 0, description: "至少一人已领取整包的单位数。" }
+            confirmed: { type: integer, minimum: 0, description: "至少一人已确认整包的单位数。" }
+            allComplete: { type: integer, minimum: 0, description: "全部应领成员已领齐的单位数。" }
+            allConfirmed: { type: integer, minimum: 0, description: "全部应领成员已确认整包的单位数。" }
+            unassigned: { type: integer, minimum: 0, description: "开放时未分配单位的应领人数。" }
+        units:
+          type: [object, 'null']
+          description: "仅成员管理员可见，未领齐和未确认的单位优先显示。"
+          required: [page, size, hasMore, items]
+          properties:
+            page: { type: integer, minimum: 0, description: "页码，从 0 开始。" }
+            size: { type: integer, minimum: 1, maximum: 100, description: "每页单位数量上限。" }
+            hasMore: { type: boolean, description: "是否存在下一页。" }
+            items:
+              type: array
+              description: "当前页内每个单位的人员进度。"
+              items:
+                type: object
+                required: [unitId, name, expected, complete, confirmed]
+                properties:
+                  unitId: { type: string, format: uuid, description: "单位稳定标识。" }
+                  name: { type: string, description: "清单开放时冻结的名称。" }
+                  expected: { type: integer, minimum: 1, description: "该单位应领人数。" }
+                  complete: { type: integer, minimum: 0, description: "已领取整包人数。" }
+                  confirmed: { type: integer, minimum: 0, description: "已确认整包人数。" }
+    IndustryPolicy:
+      title: "行业类型约束"
+      description: "随类型修订冻结，普通类型为空。送审与入库必填项叠加，草稿必填见字段定义。"
+      type: [object, 'null']
+      readOnly: true
+      required: [module, epoch, behavior, qualityRule, submitRequired, publishRequired, searchable, exportable]
+      properties:
+        module: { type: string, description: "模块键。" }
+        epoch: { type: integer, format: int64, minimum: 1, description: "当前空间的原配置代次。" }
+        behavior: { type: integer, minimum: 1, description: "原规则行为版本。" }
+        qualityRule: { type: string, description: "原专业检查键。" }
+        submitRequired: { type: array, items: { type: string }, description: "送审前必须补全的字段。" }
+        publishRequired: { type: array, items: { type: string }, description: "入库前额外必填的字段。" }
+        searchable: { type: array, items: { type: string }, description: "允许检索和匹配的字段。" }
+        exportable: { type: array, items: { type: string }, description: "模块启用时可导出业务值的字段。" }
+        labels: { type: object, additionalProperties: { type: string, maxLength: 64 }, description: "稳定字段编码到业务名称的映射，随原修订保留。" }
+    QualityCheck:
+      title: "行业检查记录"
+      description: "与成功的状态动作一起提交，按原始执行时间展示，无问题时返回空数组。"
+      type: object
+      required: [action, checkedAt, epoch, rule, findings]
+      properties:
+        action: { type: string, enum: [SUBMIT, APPROVE, PUBLISH], description: "送审、批准或入库。" }
+        checkedAt: { type: string, format: date-time, description: "检查时刻，含时区偏移。" }
+        epoch: { type: integer, format: int64, minimum: 1, description: "本次使用的配置代次。" }
+        rule: { type: string, description: "检查规则键。" }
+        findings:
+          description: "审批时需要核对的事实与提示。阻断问题以 409 返回，不会写入成功记录。"
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            required: [key, templateRevision, severity, subjectId, result, evidence, messageKey, suggestedFix]
+            properties:
+              key: { type: string, description: "检查规则键。" }
+              templateRevision: { type: integer, minimum: 1, description: "行业模板的行为版本。" }
+              severity: { type: string, enum: [REVIEW, INFO], description: "人工复核或信息提示。" }
+              subjectId: { type: string, format: uuid, description: "原稿件或版本标识。" }
+              result: { type: string, description: "规则结果码。" }
+              evidence: { type: string, description: "定位证据的原字段名。" }
+              messageKey: { type: string, description: "本地化消息标识。" }
+              suggestedFix: { type: string, maxLength: 180, description: "具体核查或修正建议。" }
+    ApiResponseQualityChecks:
+      title: "版本行业检查历史响应"
+      description: "可见版本的检查记录，普通版本返回空数组。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { type: array, items: { $ref: '#/components/schemas/QualityCheck' }, description: "检查历史，按时间升序返回。" }
+    ContentTypeRule:
+      title: "空间资料类型与审核模板"
+      description: "配置按工作空间和编码隔离。字段名与检查编码在类型内唯一。注册后仅接受声明的字段，未注册且未被行业模块保留的编码允许自由文本。"
+      type: object
+      additionalProperties: false
+      required: [code, name, revision, enabled, fields, checks]
+      properties:
+        industry: { $ref: '#/components/schemas/IndustryPolicy', description: "仅由行业模块管理的字段使用策略。" }
+        code: { type: string, pattern: '^[A-Za-z0-9._-]{1,64}$', description: "类型稳定编码，区分大小写。" }
+        name: { type: string, minLength: 1, maxLength: 64, description: "可读的资料类型名称。" }
+        revision: { type: integer, minimum: 0, description: "创建时提交 0，更新时提交当前修订号，响应从 1 开始。" }
+        enabled: { type: boolean, description: "是否允许新登记或创建新需求。" }
+        fields:
+          description: "字段定义，按表单展示顺序保存。"
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            required: [name, kind, required, options]
+            properties:
+              name: { type: string, minLength: 1, maxLength: 64, description: "稳定字段名，中文可用。" }
+              kind: { type: string, enum: [TEXT, NUMBER, DATE, BOOLEAN, SINGLE, MULTI], description: "文本、十进制数字、日历日期、布尔值、单选或多选。" }
+              required: { type: boolean, description: "版本和需求都必须填写的字段。" }
+              options:
+                description: "单选、多选提供 1 到 30 个不同选项，各项不含分号，其他类型传空数组。"
+                type: array
+                maxItems: 30
+                uniqueItems: true
+                items: { type: string, minLength: 1, maxLength: 64 }
+        checks:
+          description: "附加必检项，合并原验收项后最多 10 项，不能删除平台的基础检查。"
+          type: array
+          maxItems: 7
+          items:
+            type: object
+            required: [code, label]
+            properties:
+              code: { type: string, pattern: '^[A-Z0-9_]{1,40}$', description: "检查编码，禁止冒用平台内置项。" }
+              label: { type: string, minLength: 1, maxLength: 64, description: "审核时逐项展示的检查要求。" }
+      example:
+        code: main_image
+        name: 商品主图
+        revision: 0
+        enabled: true
+        fields: [{ name: SKU, kind: TEXT, required: true, options: [] }, { name: 颜色, kind: SINGLE, required: false, options: [红色, 黑色] }]
+        checks: [{ code: PRICE, label: 核对商品价格 }]
+    FrozenContentType:
+      title: "登记时冻结的类型定义"
+      description: "历史快照只读，未注册的编码以及老数据为空。"
+      readOnly: true
+      oneOf:
+        - $ref: '#/components/schemas/ContentTypeRule'
+        - type: 'null'
+    ApiResponseContentType:
+      title: "资料类型保存响应"
+      description: "包含新修订的标准响应。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/ContentTypeRule', description: "已保存的资料类型定义。" }
+    ApiResponseContentTypes:
+      title: "资料类型目录响应"
+      description: "当前工作空间的可选类型及已停用配置。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data:
+              type: array
+              description: "每个编码只返回最新修订。"
+              items: { $ref: '#/components/schemas/ContentTypeRule' }
     WorkspaceTemplate:
       title: "工作空间行业模板"
       description: "创建时复制功能与业务角色，后续修改模板不会覆盖已有空间。"
@@ -3946,8 +5792,10 @@ components:
       title: "空间成员配置"
       description: "空间角色、状态和操作权限；roles 是完整角色集合，permissions 是扣除空间停用模块及成员拒绝项后的允许操作，roleCode 仅作兼容展示。"
       type: object
-      required: [workspaceId, userId, username, displayName, roleCode, roles, permissions, audienceGroups, status, lockVersion, workspaceAssetWrite]
+      required: [workspaceId, userId, username, displayName, roleCode, roles, permissions, audienceGroups, status, lockVersion, workspaceAssetWrite, canReadTargetProgress]
       properties:
+        unitId: { type: [string, 'null'], format: uuid, description: "本空间内的组织单位标识，未分配时为空，不改变受众或权限。" }
+        canReadTargetProgress: { type: boolean, description: "能否读取全空间的应领人数与进度。查看未领齐名单还需成员管理权限。" }
         workspaceAssetWrite: { type: boolean, description: "是否具有整个空间的资产写入权限，仍受版本与状态约束。" }
         deniedPermissions:
           type: array
@@ -4298,6 +6146,8 @@ components:
               license_status: { type: string, description: "许可核验状态。" }
               title: { type: string, description: "业务标题。" }
               type_code: { type: string, description: "资料类型代码。" }
+              business_fields: { $ref: '#/components/schemas/BusinessFields', description: "该资产版本的业务字段。" }
+              type_rule: { $ref: '#/components/schemas/FrozenContentType', description: "该记录冻结的类型及审核模板，未注册类型或历史记录为空。" }
               tags: { type: array, items: { type: string }, description: "标签集合。" }
               created_by: { type: string, format: uuid, description: "创建账号标识。" }
               reviewer_id: { type: [string, "null"], format: uuid, description: "审核人账号标识。" }
@@ -4349,6 +6199,9 @@ components:
             properties:
               id: { type: string, format: uuid, description: "记录标识。" }
               plan_id: { type: string, format: uuid, description: "计划标识。" }
+              match_fields: { $ref: '#/components/schemas/BusinessFields', description: "当前需求修订的字段条件。" }
+              type_rule: { $ref: '#/components/schemas/FrozenContentType', description: "该记录冻结的类型及审核模板，未注册类型或历史记录为空。" }
+              exclusive: { type: boolean, description: "是否要求独占分配。" }
               stable_key: { type: string, description: "需求稳定业务键。" }
               status: { type: string, description: "当前记录状态。" }
               revision_no: { type: integer, description: "当前修订序号。" }
@@ -4385,6 +6238,8 @@ components:
               id: { type: string, format: uuid, description: "记录标识。" }
               plan_id: { type: string, format: uuid, description: "计划标识。" }
               requirement_id: { type: string, format: uuid, description: "需求标识。" }
+              business_fields: { $ref: '#/components/schemas/BusinessFields', description: "制作单派发时冻结的业务字段。" }
+              type_rule: { $ref: '#/components/schemas/FrozenContentType', description: "该记录冻结的类型及审核模板，未注册类型或历史记录为空。" }
               gap_id: { type: string, format: uuid, description: "缺口标识。" }
               path: { type: string, description: "制作路径代码。" }
               title: { type: string, description: "业务标题。" }
@@ -4557,7 +6412,7 @@ components:
           "type": ["string","null"]
           "format": "date-time"
         "purposes":
-          description: "许可允许的用途编码集合，入库用途须精确匹配其中一项。"
+          description: "许可允许的用途编码集合，入库用途须精确匹配其中一项。AI_METADATA 单独许可本地辅助整理，AI_QA 单独许可本机模型选择问答引文，AI_EMBEDDING 单独许可向本机向量服务提交正式版片段并保存语义索引。三者均不能作为入库用途。"
           "type": "array"
           "uniqueItems": true
           "minItems": 0
@@ -4604,6 +6459,57 @@ components:
           description: "许可结束时间（不包含），须晚于开始时间，采用带时区的 ISO 8601 格式并统一转为 UTC；草稿未知时可为空。"
           "type": ["string","null"]
           "format": "date-time"
+    # 业务字段是跨行业短文本。遗漏时按空对象处理，不通过部署环境变量更改协议限制。
+    BusinessFields:
+      title: "业务字段"
+      description: "最多 20 项，字段名和值分别不超过 64 和 256 个字符。注册类型仍以字符串传值，数字采用十进制，日期采用 YYYY-MM-DD，布尔值使用 true 或 false，多选使用英文分号分隔并按值排序。去除首尾空白后非空、单行且名称不可重复，按大小写精确匹配。用于分类、筛选与行业专业检查，不作为授权依据。"
+      type: object
+      maxProperties: 20
+      propertyNames: { type: string, minLength: 1, maxLength: 64 }
+      additionalProperties: { type: string, minLength: 1, maxLength: 256 }
+      example: { SKU: "001-A", 颜色: "红色" }
+    MetadataEvidence:
+      title: "整理建议的来源位置"
+      description: "以规范化正文的 Unicode 码点计数，位置指回此次运行的原始附件。"
+      type: object
+      required: [field, start, length]
+      properties:
+        field: { type: string, enum: [SUMMARY, TYPE, TAG], description: "摘要、资料类型或标签，按摘要、可选类型和标签顺序返回。" }
+        start: { type: integer, minimum: 1, maximum: 4000, description: "来源首字符位置，从 1 开始。" }
+        length: { type: integer, minimum: 1, description: "原文片段长度，单位为 Unicode 码点。" }
+        confidence: { type: integer, minimum: 0, maximum: 100, description: "模型对整次建议的自评分，仅供人工核对，规则模式不返回。" }
+    MetadataAdvice:
+      title: "可逐项选择的版本整理建议"
+      description: "仅用于编辑当前版本的修订草稿，用户可修改、拒绝或仅采纳部分结果。"
+      type: object
+      required: [summary, tags, typeCode, evidence]
+      properties:
+        summary: { type: string, description: "从规范化正文候选中选取的摘要原句。" }
+        typeCode: { type: string, maxLength: 64, description: "已启用的空间类型或可用的通用类型编码，无合适类型时为空串。" }
+        tags: { type: array, uniqueItems: true, maxItems: 8, items: { type: string, maxLength: 32 }, description: "在原文中实际出现的去重短语，可能为空。" }
+        evidence: { type: array, items: { $ref: '#/components/schemas/MetadataEvidence' }, description: "建议对应的原文位置，类型为分类参考，用户需复核。" }
+    MetadataSuggestion:
+      title: "一次辅助整理结果"
+      description: "仅在本次请求内展示，运行记录保留参数与证据位置，不保留正文。"
+      type: object
+      required: [id, versionId, fileId, engine, model, truncated, advice]
+      properties:
+        id: { type: string, format: uuid, description: "本次运行标识，选择建议时随版本内容的 suggestionId 一并提交。" }
+        versionId: { type: string, format: uuid, description: "本次整理的来源版本。" }
+        fileId: { type: string, format: uuid, description: "本次唯一的来源附件。" }
+        engine: { type: string, enum: [RULES, MODEL], description: "本地规则或本机模型。" }
+        model: { type: string, description: "规则版本或配置的模型标识。" }
+        truncated: { type: boolean, description: "是否只选取了原文开头的部分内容。" }
+        advice: { $ref: '#/components/schemas/MetadataAdvice', description: "已校验的候选内容。" }
+    ApiResponseMetadataSuggestion:
+      title: "辅助整理响应"
+      description: "统一响应信封，返回一次整理的结果。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/MetadataSuggestion', description: "本次建议与运行标识。" }
     "VersionContent":
       title: "冻结版本内容"
       description: "创建时冻结的元数据、文件引用、来源声明和验收项；返工或补充许可信息须创建新版本。"
@@ -4620,6 +6526,11 @@ components:
           description: "资料类型编码，使用字母、数字或 ._-，长度为 1 至 64。"
           "type": "string"
           "pattern": "^[a-zA-Z0-9._-]{1,64}$"
+        summary: { type: [string, 'null'], maxLength: 1000, description: "用户确认的版本摘要，可手工填写。空白视为未提供，登记后与版本一起冻结。" }
+        suggestionId: { type: [string, 'null'], format: uuid, description: "仅采纳整理建议时填写。要求本人、原资产、previousVersionId 与运行来源一致，版本包含来源附件且授权和索引仍有效。一次仅可绑定一份新稿。" }
+        bindingEpoch: { type: [integer, 'null'], format: int64, minimum: 1, description: "登记行业版本必须提供当前类型的配置代次，普通类型省略，代次冲突返回 409。" }
+        typeRule: { $ref: '#/components/schemas/FrozenContentType', description: "服务端登记时绑定的审核与字段定义，提交时不能指定。" }
+        businessFields: { $ref: '#/components/schemas/BusinessFields', description: "随版本冻结的业务字段，省略时按空对象处理。" }
         "tags":
           description: "去重的内容标签集合。"
           "type": "array"
@@ -5223,6 +7134,134 @@ components:
         page: { type: integer, minimum: 0 , description: "当前页码，从 0 开始。"}
         size: { type: integer, minimum: 1, maximum: 100 , description: "请求的每页条数，范围 1 至 100。"}
         hasMore: { type: boolean , description: "是否仍有下一页，可据此继续分页。"}
+    # 追问来源由当前请求提供，省略时查询可读正式版，不使用环境变量覆盖或上轮原文。
+    KnowledgeReference:
+      title: "追问的正式版附件范围"
+      description: "从引文复制四项定位信息。仅用于缩小范围，不代表授权。每次均复核当前版本和原件资格。"
+      type: object
+      additionalProperties: false
+      required: [assetId, versionId, fileId, revision]
+      properties:
+        assetId: { type: string, format: uuid, description: "原资产标识。" }
+        versionId: { type: string, format: uuid, description: "选中的正式版标识，版本更替后不会自动换到新版。" }
+        fileId: { type: string, format: uuid, description: "该版本关联的原件标识。" }
+        revision: { type: integer, minimum: 1, description: "引文对应的存储修订号，从 1 开始。" }
+    KnowledgeQuestion:
+      title: "正式版查询问题"
+      description: "本次问题与可选的问答模型开关，不从以往请求继承授权。"
+      type: object
+      additionalProperties: false
+      required: [question]
+      properties:
+        question: { type: string, minLength: 1, maxLength: 256, description: "原始输入最多 256 个 UTF-16 单元，合并空白后为 1 至 128 个 Unicode 字符。", example: "保温杯会员价是多少？" }
+        source: { $ref: '#/components/schemas/KnowledgeReference', description: "追问时选择的单份附件，省略时按当前可读范围检索。" }
+        hybrid: { type: boolean, default: false, description: "本次是否请求字面与语义混合检索，默认关闭，独立于问答模型选段。" }
+        useModel: { type: boolean, default: false, description: "明确请求本机模型选择引文。默认关闭，模型不可用时仍可按原文匹配。" }
+    KnowledgeSource:
+      title: "当前正式版的问答引文"
+      description: "所属版本和附件的精确定位，打开原件仍需重新授权。"
+      type: object
+      required: [assetId, versionId, versionNumber, title, fileId, fileName, revision, indexedAt, start, quote, modelAllowed, partial]
+      properties:
+        assetId: { type: string, format: uuid, description: "所属资产标识。" }
+        versionId: { type: string, format: uuid, description: "当前正式版标识。" }
+        versionNumber: { type: integer, minimum: 1, description: "来源版本号。" }
+        title: { type: string, description: "版本登记时冻结的标题。" }
+        fileId: { type: string, format: uuid, description: "对应附件标识。" }
+        fileName: { type: string, description: "原始文件名。" }
+        revision: { type: integer, description: "索引对应的文件存储修订号。" }
+        indexedAt: { type: string, format: date-time, description: "该修订的正文提取时刻，带时区。" }
+        start: { type: integer, minimum: 1, description: "引文在规范化正文中的起始位置，按 Unicode 码点从 1 计。" }
+        quote: { type: string, maxLength: 240, description: "匹配处的连续纯文本，禁止按页面标记执行。" }
+        ocrPage: { type: integer, minimum: 1, maximum: 10, description: "识别文字命中页，仅在有扫描页记录时返回。" }
+        ocrConfidence: { type: integer, minimum: 0, maximum: 100, description: "识别页的词置信度均值，供人工核对。" }
+        modelAllowed: { type: boolean, description: "是否具有 AI_QA 专项用途且索引完整，模型是否启用另看部署配置。" }
+        partial: { type: boolean, description: "是否仅提取了部分原件。" }
+    KnowledgeAnswer:
+      title: "正式版问答结果"
+      description: "每次独立查询，模型仅可对已授权的原文编号进行选择。"
+      type: object
+      required: [mode, asOf, terms, citations, retrieval]
+      properties:
+        retrieval: { type: string, enum: [LITERAL, HYBRID, NOT_READY, UNAVAILABLE, LIMIT], description: "LITERAL 仅按字面，HYBRID 同时查询就绪语义索引和字面片段。NOT_READY 本人范围内没有就绪索引，UNAVAILABLE 向量服务未开启或不可用，LIMIT 向量查询额度不足，后三者仅使用字面查询。" }
+        mode: { type: string, enum: [MATCH, MODEL, NO_ANSWER, FALLBACK, QUOTA, NO_PERMISSION], description: "MATCH 原文匹配，MODEL 模型已选段，NO_ANSWER 无可核实的答案。FALLBACK 模型不可用或来源变化，QUOTA 额度不足，NO_PERMISSION 缺少可供模型使用的引文，后三者返回当前可读的匹配原文。" }
+        asOf: { type: string, format: date-time, description: "本次最后核对时间，带时区。" }
+        terms: { type: array, maxItems: 8, items: { type: string }, description: "规范化问题后实际查找的字面片段。" }
+        citations: { type: array, maxItems: 5, items: { $ref: '#/components/schemas/KnowledgeSource' }, description: "相关原文，模型选中项排首位，无可核实答案时为空数组。" }
+    ApiResponseKnowledgeAnswer:
+      title: "正式版问答响应"
+      description: "本次可读的来源与核对结果，禁止共享缓存。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/KnowledgeAnswer', description: "本人本次提问的查询结果。" }
+    FileTextQuery:
+      title: "文件正文检索条件"
+      description: "检索当前工作空间中可预览的文本、办公文档和带文字层的 PDF。部署者启用本地 OCR 时也检索 PNG、JPEG 和无文字层 PDF 的识别结果。"
+      type: object
+      additionalProperties: false
+      required: [keyword]
+      properties:
+        currentOnly: { type: boolean, default: false, description: "为 true 时仅检索本人可读且正在被当前正式版引用的附件，提取进度同步收窄。" }
+        keyword: { type: string, minLength: 1, maxLength: 256, description: "原始输入最多 256 个 UTF-16 单元，合并空白后须为 1 至 128 个 Unicode 字符。百分号、下划线和感叹号均视为普通字符。", example: "收银台价签" }
+    FileTextHit:
+      title: "附件正文命中"
+      description: "仅包含当前可预览的资产附件关联和有限上下文，片段只按纯文本渲染。"
+      type: object
+      required: [file, assetTitle, before, matched, after, partial]
+      properties:
+        file: { $ref: '#/components/schemas/AssetFile', description: "实际命中的附件，预览和下载时须重新鉴权。" }
+        assetTitle: { type: string, description: "附件所属的资产标题。" }
+        ocrPage: { type: integer, minimum: 1, maximum: 10, description: "仅识别文字命中时返回首处匹配的起始页码，图片为第 1 页，扫描 PDF 最多识别前 10 页。" }
+        ocrConfidence: { type: integer, minimum: 0, maximum: 100, description: "仅识别文字命中时返回该页的词级置信度算术平均值，四舍五入为整数，仅提示人工核对。" }
+        currentVersion: { type: integer, minimum: 1, description: "只有当前正式版可读、许可有效且引用了命中附件，才返回版本号。" }
+        before: { type: string, maxLength: 64, description: "命中前最多 64 个字符，开头命中时为空。" }
+        matched: { type: string, description: "保留原文大小写的匹配片段。" }
+        after: { type: string, maxLength: 96, description: "命中后最多 96 个字符，末尾命中时为空。" }
+        partial: { type: boolean, description: "是否因为字符或页数限制只提取了部分文字。" }
+    FileTextHitPage:
+      title: "正文匹配分页"
+      description: "每个可见附件关联最多返回一项，复用同一原件的不同资产分别核对权限。"
+      allOf:
+        - $ref: '#/components/schemas/PageMeta'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              description: "当前页的匹配列表。"
+              items: { $ref: '#/components/schemas/FileTextHit' }
+    FileTextCoverage:
+      title: "可见正文提取进度"
+      description: "仅统计本次查询有权预览且格式受支持的附件关联，不受关键词限制，不暴露未授权附件数量。"
+      type: object
+      required: [searchable, partial, pending, empty, failed]
+      properties:
+        searchable: { type: integer, minimum: 0, description: "可检索的附件关联数，包含部分提取。" }
+        partial: { type: integer, minimum: 0, description: "其中因字符或页数上限被截断的数量。" }
+        pending: { type: integer, minimum: 0, description: "尚未处理或等待重试的数量。" }
+        empty: { type: integer, minimum: 0, description: "未提取到可检索文字的数量。" }
+        failed: { type: integer, minimum: 0, description: "超出文件限制或达到失败次数上限的数量。" }
+    FileTextSearch:
+      title: "文件正文检索结果"
+      description: "在相同的授权快照下读取命中页与提取进度。"
+      type: object
+      required: [hits, coverage, ocrEnabled]
+      properties:
+        ocrEnabled: { type: boolean, description: "当前部署是否启用本机图片文字识别。关闭后不展示识别结果。" }
+        hits: { $ref: '#/components/schemas/FileTextHitPage', description: "正文匹配分页。" }
+        coverage: { $ref: '#/components/schemas/FileTextCoverage', description: "当前用户可见的附件处理进度。" }
+    ApiResponseFileTextSearch:
+      title: "正文检索成功响应"
+      description: "返回授权范围内的正文检索结果，禁止共享缓存。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/FileTextSearch', description: "本人可见的附件片段和进度。" }
     AssetFilePage:
       title: "资产文件分页"
       description: "资产文件分页，字段约束与业务含义见各属性说明。"
@@ -5461,6 +7500,9 @@ components:
         revisionNo: { type: integer, minimum: 1, description: "当前需求修订号。" }
         title: { type: string, maxLength: 512, description: "需求标题。" }
         typeCode: { type: string, maxLength: 64, description: "期望内容资料类型编码。" }
+        typeRule: { $ref: '#/components/schemas/FrozenContentType', description: "本次需求绑定的类型修订。" }
+        matchFields: { $ref: '#/components/schemas/BusinessFields', description: "当前修订要求全部满足的业务字段。" }
+        exclusive: { type: boolean, description: "是否独占本批次入选的资产和同摘要内容。" }
         quantity: { type: integer, minimum: 1, description: "目标内容份数。" }
         required: { type: boolean, description: "是否计入缺口和分母；false 表示仅列示的可选项。" }
         deadlineAt: { type: string, format: date-time, description: "需求交付截止时间。" }
@@ -5481,6 +7523,9 @@ components:
         title: { type: string, minLength: 1, maxLength: 512, description: "需求标题。" }
         typeCode: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$", description: "资料类型编码。" }
         quantity: { type: integer, minimum: 1, maximum: 10000, description: "目标内容份数。" }
+        bindingEpoch: { type: integer, format: int64, minimum: 0, description: "所选行业类型的当前配置代次，普通类型省略。停用时沿用原绑定。" }
+        matchFields: { $ref: '#/components/schemas/BusinessFields', description: "版本必须包含全部字段和值。省略或空对象时不限制业务字段。" }
+        exclusive: { type: boolean, default: false, description: "是否禁止与其他需求共享入选资产和同摘要内容。默认允许复用。" }
         required: { type: boolean, description: "是否为必需项。" }
         deadlineAt: { type: string, format: date-time, description: "交付截止时间，不得晚于计划使用开始时间。" }
         acceptanceItems: { type: array, minItems: 1, maxItems: 10, uniqueItems: true, items: { type: string, pattern: "^[A-Z0-9_]{1,40}$" }, description: "冻结验收项编码数组。" }
@@ -5497,15 +7542,220 @@ components:
         title: { type: string, minLength: 1, maxLength: 512, description: "修订后的需求标题。" }
         typeCode: { type: string, pattern: "^[A-Za-z0-9._-]{1,64}$", description: "修订后的资料类型编码。" }
         quantity: { type: integer, minimum: 1, maximum: 10000, description: "修订后的目标份数。" }
+        bindingEpoch: { type: integer, format: int64, minimum: 0, description: "所选行业类型的当前配置代次，普通类型省略。停用时沿用原绑定。" }
+        matchFields: { $ref: '#/components/schemas/BusinessFields', description: "修订后的字段条件，省略沿用原值，空对象清除限制。" }
+        exclusive: { type: boolean, description: "修订后的独占设置，省略沿用原值。" }
         required: { type: boolean, description: "修订后的必需性。" }
         deadlineAt: { type: string, format: date-time, description: "修订后的交付截止时间。" }
         acceptanceItems: { type: array, minItems: 1, maxItems: 10, uniqueItems: true, items: { type: string, pattern: "^[A-Z0-9_]{1,40}$" }, description: "修订后的验收项编码数组。" }
         changeReason: { type: string, minLength: 1, maxLength: 1000, description: "本次修订原因。" }
+    IndustryChoice:
+      title: "可用行业规则"
+      description: "计划维护人只看到本空间已启用的规则。"
+      type: object
+      required: [key, name, types, fields, epoch, behavior]
+      properties:
+        key: { type: string, description: "模块键。" }
+        name: { type: string, description: "模块名称。" }
+        types: { type: array, items: { type: string }, description: "受约束的需求类型。" }
+        fields: { type: array, items: { type: string }, description: "可传给规则的字段白名单。" }
+        epoch: { type: integer, format: int64, minimum: 0, description: "绑定代次。" }
+        behavior: { type: integer, minimum: 1, description: "当前默认行为版本。" }
+    # 行业统计来自已完成的覆盖批次，口径与上限由宿主校验，不能通过环境变量覆盖。
+    IndustryInsights:
+      title: "行业批次统计"
+      description: "原批次的统计与证据，读取时只更新时效标记。"
+      type: object
+      required: [runId, planRevision, runNumber, asOf, timezone, stale, snapshots, evidence]
+      properties:
+        runId: { type: string, format: uuid, description: "覆盖批次标识。" }
+        planRevision: { type: integer, minimum: 1, description: "原计划修订。" }
+        runNumber: { type: integer, minimum: 1, description: "计划内批次序号。" }
+        asOf: { type: string, format: date-time, description: "批次观察时间，UTC。" }
+        timezone: { type: string, description: "计算时的计划时区。" }
+        inputEpoch: { type: integer, format: int64, description: "原资格水位，早期批次可缺省。" }
+        stale: { type: boolean, description: "已非最近有效批次时为真。" }
+        snapshots: { type: array, items: { $ref: '#/components/schemas/IndustrySnapshot' }, description: "按模块、配置代次和规则版本分别统计。" }
+        evidence:
+          description: "本批各组所用的必需需求，不含候选正文。"
+          type: array
+          items:
+            type: object
+            required: [revisionId, title, typeCode, required, eligible, ready, missing, pending, exclusions]
+            properties:
+              revisionId: { type: string, format: uuid, description: "原始需求修订标识。" }
+              title: { type: string, description: "需求标题。" }
+              typeCode: { type: string, description: "资料类型。" }
+              required: { type: integer, minimum: 1, description: "目标份数。" }
+              eligible: { type: integer, minimum: 0, description: "合格份数。" }
+              ready: { type: integer, minimum: 0, description: "就绪份数。" }
+              missing: { type: integer, minimum: 0, description: "缺件份数。" }
+              pending: { type: integer, minimum: 0, description: "合格待上架份数。" }
+              exclusions: { type: array, items: { $ref: '#/components/schemas/CoverageExclusion' }, description: "原批次的候选排除原因。" }
+    IndustrySnapshot:
+      title: "行业统计快照"
+      description: "同一配置的必需需求独立汇总。没有必需需求时各指标以 NO_REQUIRED 表示无值。"
+      type: object
+      required: [module, name, epoch, behavior, policy, totals, groups]
+      properties:
+        module: { type: string, description: "行业模块键。" }
+        name: { type: string, description: "模块名称。" }
+        epoch: { type: integer, format: int64, minimum: 1, description: "原配置代次。" }
+        behavior: { type: integer, minimum: 1, description: "原行为与指标版本。" }
+        policy: { $ref: '#/components/schemas/IndustryMeasurePolicy', description: "随原批次保留的指标与模板声明。" }
+        totals: { type: array, items: { $ref: '#/components/schemas/Metric' }, description: "跨组重新去重并按原始数量计算的汇总。" }
+        groups:
+          type: array
+          description: "按原需求条件分组，数组下标用于工具查询。"
+          items:
+            type: object
+            required: [values, metrics, revisionIds]
+            properties:
+              values: { type: object, additionalProperties: { type: string }, description: "获准筛选和导出的维度值，未指定条件时省略对应键。" }
+              metrics: { type: array, items: { $ref: '#/components/schemas/Metric' }, description: "按定义顺序返回的组内指标。" }
+              revisionIds: { type: array, items: { type: string, format: uuid }, description: "本组全部贡献需求修订。" }
+    IndustryMeasurePolicy:
+      title: "行业指标口径与能力声明"
+      description: "按同一批次保留计划、报告和工具的适用范围，执行前仍需核对启用状态。"
+      type: object
+      required: [dimensions, formulas, templates, tools]
+      properties:
+        dimensions: { type: object, maxProperties: 4, additionalProperties: { type: string }, description: "字段编码到中文维度名的映射。" }
+        formulas:
+          description: "由宿主在必需需求上执行的指标定义。"
+          type: array
+          minItems: 1
+          maxItems: 12
+          items:
+            type: object
+            required: [key, label, operation, numerator, unit]
+            properties:
+              key: { type: string, description: "稳定指标键。" }
+              label: { type: string, description: "业务名称。" }
+              operation: { type: string, enum: [COUNT, COUNT_DISTINCT, SUM, RATIO], description: "计数、版本去重、合计或汇总后求比率。" }
+              numerator: { type: string, enum: [REQUIREMENTS, MISSING_ITEMS, COVERED_ITEMS, READY_ITEMS, SELECTED_VERSIONS, REQUIRED, ELIGIBLE, READY, MISSING, PENDING], description: "分子或计数依据。" }
+              denominator: { type: string, enum: [REQUIREMENTS, REQUIRED], description: "比率的需求项数或目标份数。" }
+              unit: { type: string, enum: [项, 份], description: "计数或分母单位。" }
+        templates:
+          type: array
+          maxItems: 8
+          description: "原批次批准的报告模板。"
+          items:
+            type: object
+            required: [key, title, metrics, exports]
+            properties:
+              key: { type: string, description: "模板键。" }
+              title: { type: string, description: "模板名称。" }
+              metrics: { type: array, items: { type: string }, description: "按顺序展示的指标键。" }
+              exports: { type: array, items: { type: string, enum: [CSV, HTML, MARKDOWN] }, description: "允许的导出格式。" }
+        tools:
+          type: array
+          maxItems: 4
+          description: "仅可按已授权批次查询需求引用的工具。"
+          items:
+            type: object
+            required: [key, description, timeoutMs, maxRows]
+            properties:
+              key: { type: string, description: "已注册的只读工具键。" }
+              description: { type: string, description: "工具的业务用途。" }
+              timeoutMs: { type: integer, minimum: 1, maximum: 3000, description: "单次调用等待上限，毫秒。" }
+              maxRows: { type: integer, minimum: 1, maximum: 10, description: "单次查询最多返回的证据条数。" }
+    IndustryQuery:
+      title: "只读行业查询条件"
+      description: "身份来自登录态，不接受自定义查询、外部地址或凭据。"
+      type: object
+      additionalProperties: false
+      required: [key, epoch, status]
+      properties:
+        key: { type: string, minLength: 1, maxLength: 64, description: "已确认的工具键。" }
+        epoch: { type: integer, format: int64, minimum: 1, description: "所选配置代次。" }
+        status: { type: string, enum: [MISSING, PENDING], description: "缺件或合格待上架。" }
+        group: { type: integer, minimum: 0, description: "分组下标，从零开始。省略时查该配置下的全部必需需求。" }
+      example: { key: sales-demo.find_gaps, epoch: 1, status: MISSING, group: 0 }
+    IndustryAnswer:
+      title: "行业查询证据"
+      description: "仅返回本次授权的需求修订指针，没有匹配项时不扩大范围。"
+      type: object
+      required: [runId, key, behavior, epoch, status, revisionIds, more]
+      properties:
+        runId: { type: string, format: uuid, description: "原覆盖批次。" }
+        key: { type: string, description: "实际查询工具键。" }
+        behavior: { type: integer, minimum: 1, description: "原行为版本。" }
+        epoch: { type: integer, format: int64, minimum: 1, description: "绑定的配置代次。" }
+        status: { type: string, enum: [MISSING, PENDING], description: "本次查询范围。" }
+        revisionIds: { type: array, maxItems: 10, items: { type: string, format: uuid }, description: "允许核查的需求修订标识。" }
+        more: { type: boolean, description: "存在更多匹配行，可返回分组明细查看。" }
+        reason: { type: string, enum: [NO_MATCH], description: "无匹配行时的原因。" }
+    IndustryModule:
+      title: "已装配行业能力"
+      description: "安装状态、版本和本空间配置。缺席时仅返回原绑定摘要。"
+      type: object
+      required: [key, name, version, rule, behaviors, types, fields, dependencies, status, epoch]
+      properties:
+        key: { type: string, description: "扩展键。" }
+        name: { type: string, description: "扩展名称。" }
+        version: { type: string, description: "装配代码版本，缺席时显示上次绑定版本。" }
+        rule: { type: string, description: "规则键。" }
+        qualityRule: { type: [string, 'null'], description: "专业检查键，仅覆盖模块为空。" }
+        metrics: { type: array, items: { type: string }, description: "支持的行业指标名称。" }
+        tools: { type: array, items: { type: string }, description: "已登记只读工具的用途。" }
+        reports: { type: array, items: { type: string }, description: "支持的行业报告名称。" }
+        behaviors: { type: array, items: { type: integer, minimum: 1 }, description: "支持的行为版本。" }
+        types: { type: array, items: { type: string }, description: "适用需求类型。" }
+        fields: { type: array, items: { type: string }, description: "可传给规则的字段白名单。" }
+        dependencies: { type: array, items: { type: string }, description: "前置模块。" }
+        status: { type: string, enum: [DISABLED, ENABLED, MISSING, INCOMPATIBLE], description: "未启用、已启用、模块缺席或不兼容。" }
+        epoch: { type: integer, format: int64, minimum: 0, description: "绑定代次，未配置为零。" }
+        behavior: { type: integer, minimum: 1, description: "上次选定的行为版本。" }
+        changedAt: { type: string, format: date-time, description: "最近变更的时刻。" }
+    IndustryChange:
+      title: "行业变更条件"
+      description: "仅允许管理员预检已装配的版本，不接受代码、地址或身份。"
+      type: object
+      required: [action, behavior, epoch]
+      properties:
+        action: { type: string, enum: [ENABLE, CONFIGURE, DISABLE], description: "启用、修改默认版本或停用。" }
+        behavior: { type: integer, minimum: 1, description: "目标行为版本，停用时保持当前值。" }
+        epoch: { type: integer, format: int64, minimum: 0, description: "当前绑定代次。" }
+    IndustryPreview:
+      title: "行业影响预检"
+      description: "仅管理员本人可以在十分钟内确认。权限、装配、在途单据或资格水位变化后重新预检。"
+      type: object
+      required: [previewId, key, action, behavior, epoch, expiresAt, requirements, orders, releases, blockers]
+      properties:
+        previewId: { type: string, format: uuid, description: "预检标识。" }
+        key: { type: string, description: "目标模块。" }
+        action: { type: string, enum: [ENABLE, CONFIGURE, DISABLE], description: "操作。" }
+        behavior: { type: integer, minimum: 1, description: "目标行为版本。" }
+        epoch: { type: integer, format: int64, minimum: 0, description: "预期代次。" }
+        expiresAt: { type: string, format: date-time, description: "确认截止时间，不含截止时刻。" }
+        requirements: { type: integer, format: int64, minimum: 0, description: "当前有效需求数。" }
+        orders: { type: integer, format: int64, minimum: 0, description: "在途制作单数。" }
+        releases: { type: integer, format: int64, minimum: 0, description: "开放或待开放清单数。" }
+        blockers: { type: array, items: { type: string }, description: "阻断原因，非空时不允许确认。" }
+    IndustryConfirm:
+      title: "确认行业变更"
+      description: "只接受本人预检返回的标识，条件不能替换。"
+      type: object
+      required: [previewId]
+      properties:
+        previewId: { type: string, format: uuid, description: "一次性预检标识。" }
+    IndustryReceipt:
+      title: "行业变更回执"
+      description: "相同幂等键和参数重发时返回原变更结果，最新状态另查目录。"
+      type: object
+      required: [key, epoch, behavior, enabled, previewId]
+      properties:
+        key: { type: string, description: "模块键。" }
+        epoch: { type: integer, format: int64, minimum: 0, description: "成功变更产生的代次。" }
+        behavior: { type: integer, minimum: 1, description: "本次选择的行为版本。" }
+        enabled: { type: boolean, description: "本次变更后的启用状态。" }
+        previewId: { type: string, format: uuid, description: "关联的预检与审计对象标识。" }
     CoverageReason:
       title: "覆盖排除原因"
-      description: "候选版本未计入有效覆盖的稳定原因码。"
+      description: "候选版本未计入有效覆盖的稳定原因码。FIELD_MISMATCH 表示业务字段缺少或不一致，REVIEW_RULE_MISMATCH 表示无法确认已按需求冻结的附加要求审核，ALREADY_ALLOCATED 表示独占分配冲突。INDUSTRY_MISMATCH 为行业规则不符，INDUSTRY_REVIEW 为需要补证。"
       type: string
-      enum: [TYPE_MISMATCH, ASSET_WITHDRAWN, VERSION_NOT_PUBLISHED, VERSION_NOT_CURRENT, LICENSE_NOT_VERIFIED, LICENSE_SCOPE_MISMATCH, LICENSE_PERIOD_MISMATCH, FILE_NOT_READY, DUPLICATE_CONTENT, CAPACITY_EXCEEDED]
+      enum: [TYPE_MISMATCH, FIELD_MISMATCH, REVIEW_RULE_MISMATCH, ALREADY_ALLOCATED, ASSET_WITHDRAWN, VERSION_NOT_PUBLISHED, VERSION_NOT_CURRENT, LICENSE_NOT_VERIFIED, LICENSE_SCOPE_MISMATCH, LICENSE_PERIOD_MISMATCH, FILE_NOT_READY, DUPLICATE_CONTENT, CAPACITY_EXCEEDED, INDUSTRY_MISMATCH, INDUSTRY_REVIEW]
     CoverageExclusion:
       title: "排除数量摘要"
       description: "同一排除原因对应的候选资产数量。"
@@ -5550,7 +7800,7 @@ components:
         runNumber: { type: integer, minimum: 1, description: "计划内递增批次序号。" }
         rulesVersion: { type: string, description: "覆盖计算规则版本代码。" }
         asOf: { type: string, format: date-time, description: "计算采用的业务时点。" }
-        inputWatermark: { type: object, additionalProperties: true, description: "计算输入水位摘要，包含计划与需求修订、候选数量。" }
+        inputWatermark: { type: object, additionalProperties: true, description: "计算输入水位摘要，包含计划与需求修订、候选数量。有行业规则时 industryRules 记录修订、规则、版本、代次和模块摘要，industryDecisions 分组统计判断原因。存在行业统计时 industrySnapshots 表示快照数量。" }
         channelReadinessStatus: { type: string, enum: [NOT_CONNECTED, READY], description: "渠道就绪能力状态；NOT_CONNECTED 表示回执尚未接入。" }
         summary: { $ref: '#/components/schemas/CoverageSummary', description: "本批覆盖数量汇总。" }
         status: { $ref: '#/components/schemas/CoverageRunStatus', description: "批次完成状态。" }
@@ -5610,6 +7860,324 @@ components:
         createdAt: { type: string, format: date-time, description: "缺口首次创建时间。" }
         updatedAt: { type: string, format: date-time, description: "缺口最近更新时间。" }
         lockVersion: { type: integer, minimum: 0, description: "缺口预占、释放或重算更新的乐观锁版本。" }
+    # 固定指标定义由业务事实和时区决定，不接受环境变量覆盖。比例与均值汇总后保留一位小数。
+    ReportOption:
+      title: "报告模板"
+      description: "按当前空间和权限列出可用的报告条件。"
+      type: object
+      required: [key, title, units, feedback]
+      properties:
+        key: { type: string, maxLength: 64, pattern: '^(core[.](readiness|production|usage)|(?!core[.])[a-z][a-z0-9-]{0,39}[.][a-z][a-z0-9_]*)$', description: "内置模板键或已登记的行业模板键，例如 sales-demo.preparation。" }
+        title: { type: string, description: "模板名称。" }
+        units: { type: boolean, description: "是否可按组织限定范围。" }
+        feedback: { type: boolean, description: "是否可附带领取反馈汇总。" }
+    ReportParameters:
+      title: "报告参数"
+      description: "制作按观察时刻的组织归属、原始截止和首次审核时间统计。行业模板按指定批次和配置代次保留统计，其余模板按最近覆盖批次或清单当前修订冻结。"
+      type: object
+      required: [template, details, feedback]
+      properties:
+        template: { type: string, maxLength: 64, pattern: '^(core[.](readiness|production|usage)|(?!core[.])[a-z][a-z0-9-]{0,39}[.][a-z][a-z0-9_]*)$', description: "内置模板键或已登记的行业模板键，例如 sales-demo.preparation。" }
+        sourceId: { type: string, format: uuid, description: "准备和行业模板填写计划标识，使用模板填写清单标识。" }
+        runId: { type: string, format: uuid, description: "行业模板必填，所选计划的原始覆盖批次。其他模板省略。" }
+        bindingEpoch: { type: integer, format: int64, minimum: 1, description: "行业模板必填，所选原批次的配置代次。其他模板省略。" }
+        period: { $ref: '#/components/schemas/MetricPeriod', description: "仅制作模板必填，按工作空间时区。" }
+        typeCode: { type: string, pattern: '^[a-zA-Z0-9._-]{1,64}$', description: "制作资料类型，默认全部。" }
+        unitId: { type: string, format: uuid, description: "组织标识，仅成员管理员可用，默认全部组织。" }
+        details: { type: boolean, description: "是否包含明细，默认关闭，最多两千行，制作参与任务也至多两千条。" }
+        feedback: { type: boolean, description: "是否附带该修订领取反馈汇总，默认关闭，须有全空间反馈读取权限。" }
+    ReportPreview:
+      title: "预览请求"
+      description: "可选提供需要重新生成的报告标识。"
+      type: object
+      required: [parameters]
+      properties:
+        reportId: { type: string, format: uuid, description: "原报告标识，创建首版时省略。" }
+        parameters: { $ref: '#/components/schemas/ReportParameters', description: "用户选择的参数。" }
+    ReportConfirmation:
+      title: "确认请求"
+      description: "同一令牌只接受一次新命令。"
+      type: object
+      required: [token]
+      properties:
+        token: { type: string, format: uuid, description: "预览返回的版本标识，十分钟内有效。" }
+    ReportFileRequest:
+      title: "导出请求"
+      description: "基于指定成功版本导出附件。"
+      type: object
+      required: [format]
+      properties:
+        format: { type: string, enum: [HTML, MARKDOWN, CSV], description: "文件格式。" }
+    ReportShareRequest:
+      title: "报告分享请求"
+      description: "指定本空间可读范围完整的其他成员和未来截止时刻。"
+      type: object
+      required: [username, expiresAt]
+      properties:
+        username: { type: string, minLength: 1, maxLength: 128, description: "接收人账号。" }
+        expiresAt: { type: string, format: date-time, description: "截止时刻。" }
+    ReportFeedbackRequest:
+      title: "报告反馈请求"
+      description: "仅创建人可将待核查反馈标记为已处理。"
+      type: object
+      required: [feedback]
+      properties:
+        feedback: { type: string, enum: [HELPFUL, CHECK_DATA, CHECK_SCOPE, RESOLVED], description: "收件人标记有用、核对范围或核对数据，创建人标记已处理。" }
+    ReportFigure:
+      title: "报告指标"
+      description: "名称、单位和口径随版本保留。"
+      type: object
+      required: [label, unit, metric]
+      properties:
+        label: { type: string, description: "指标名称。" }
+        unit: { type: string, description: "分母或计数单位。" }
+        metric: { $ref: '#/components/schemas/Metric', description: "原始指标值和口径。" }
+    ReportRow:
+      title: "报告明细"
+      description: "只保留必要文字和证据指针。"
+      type: object
+      required: [sourceId, label, detail]
+      properties:
+        sourceId: { type: string, format: uuid, description: "需求修订、任务或清单项标识。" }
+        label: { type: string, description: "业务名称。" }
+        detail: { type: string, description: "统计时的证据说明。" }
+    ReportDocument:
+      title: "冻结报告内容"
+      description: "预览和历史重放使用同一数据，禁止回填后续事实。"
+      type: object
+      required: [parameters, title, templateVersion, observedAt, scope, notes, metrics, rows]
+      properties:
+        parameters: { $ref: '#/components/schemas/ReportParameters', description: "确认条件。" }
+        title: { type: string, description: "统计标题。" }
+        templateVersion: { type: integer, description: "模板版本。" }
+        exports: { type: array, items: { type: string, enum: [HTML, MARKDOWN, CSV] }, description: "行业模板允许的导出格式。内置模板省略，沿用原有三种格式。" }
+        observedAt: { type: string, format: date-time, description: "业务观察时刻。" }
+        batchId: { type: string, format: uuid, description: "覆盖批次或清单修订标识，制作时省略。" }
+        scope: { type: string, description: "统计范围及过滤条件。" }
+        notes: { type: array, items: { type: string }, description: "确定性摘要和限制。" }
+        metrics: { type: array, items: { $ref: '#/components/schemas/ReportFigure' }, description: "原始指标及口径。" }
+        rows: { type: array, items: { $ref: '#/components/schemas/ReportRow' }, description: "可选证据行，不含明细时为空数组。" }
+    ReportView:
+      title: "报告预览与版本"
+      description: "预览的版本标识即一次性确认令牌，生成后只作为版本指针。"
+      type: object
+      required: [reportId, versionId, document]
+      properties:
+        reportId: { type: string, format: uuid, description: "报告标识。" }
+        versionId: { type: string, format: uuid, description: "版本标识。" }
+        versionNo: { type: integer, description: "已确认的版本序号。" }
+        expiresAt: { type: string, format: date-time, description: "未确认预览的到期时刻。" }
+        generatedAt: { type: string, format: date-time, description: "作业实际生成成功时刻。" }
+        document: { $ref: '#/components/schemas/ReportDocument', description: "冻结的内容。" }
+        warning: { type: string, description: "读取时的失效或范围提示。" }
+    ReportJob:
+      title: "报告作业"
+      description: "只暴露本人作业进度，失败后复核权限并按原任务重试。"
+      type: object
+      required: [id, workspaceId, versionId, kind, status, attempt, createdAt]
+      properties:
+        id: { type: string, format: uuid, description: "作业标识，导出时兼作下载标识。" }
+        workspaceId: { type: string, format: uuid, description: "所属空间。" }
+        versionId: { type: string, format: uuid, description: "版本标识。" }
+        kind: { type: string, enum: [GENERATE, HTML, MARKDOWN, CSV], description: "生成或导出类型。" }
+        status: { type: string, enum: [QUEUED, RUNNING, FAILED, SUCCEEDED], description: "作业状态。" }
+        attempt: { type: integer, description: "领取次数，首次排队为零。" }
+        createdAt: { type: string, format: date-time, description: "入队时刻。" }
+        finishedAt: { type: string, format: date-time, description: "作业结束时刻。" }
+    ReportEntry:
+      title: "报告索引"
+      description: "本人确认的报告版本进度。"
+      type: object
+      required: [reportId, versionId, template, versionNo, jobId, status, createdAt]
+      properties:
+        reportId: { type: string, format: uuid, description: "报告标识。" }
+        versionId: { type: string, format: uuid, description: "版本标识。" }
+        template: { type: string, maxLength: 64, pattern: '^(core[.](readiness|production|usage)|(?!core[.])[a-z][a-z0-9-]{0,39}[.][a-z][a-z0-9_]*)$', description: "内置模板键或已登记的行业模板键，例如 sales-demo.preparation。" }
+        versionNo: { type: integer, description: "同报告内的版本序号。" }
+        jobId: { type: string, format: uuid, description: "生成作业标识。" }
+        status: { type: string, enum: [QUEUED, RUNNING, FAILED, SUCCEEDED], description: "作业状态。" }
+        createdAt: { type: string, format: date-time, description: "入队时刻。" }
+        finishedAt: { type: string, format: date-time, description: "作业结束时刻。" }
+    ReportShare:
+      title: "报告分享记录"
+      description: "授权到期或撤销后不可凭分享标识打开。"
+      type: object
+      required: [id, versionId, recipientId, recipient, expiresAt]
+      properties:
+        id: { type: string, format: uuid, description: "分享标识。" }
+        versionId: { type: string, format: uuid, description: "版本标识。" }
+        recipientId: { type: string, format: uuid, description: "接收人标识。" }
+        recipient: { type: string, description: "接收人账号。" }
+        expiresAt: { type: string, format: date-time, description: "截止时刻。" }
+        revokedAt: { type: string, format: date-time, description: "主动撤销时刻。" }
+        feedback: { type: string, enum: [HELPFUL, CHECK_DATA, CHECK_SCOPE, RESOLVED], description: "当前反馈或处置状态。" }
+    ReportEntryPage:
+      title: "报告版本分页"
+      description: "页码从零开始，默认每页二十条，最多一百条。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/ReportEntry' }, description: "当前页记录。" }
+        page: { type: integer, description: "当前页码。" }
+        size: { type: integer, description: "请求页大小。" }
+        hasMore: { type: boolean, description: "是否还有下一页。" }
+    ReportSharePage:
+      title: "报告分享分页"
+      description: "页码从零开始，默认每页二十条，最多一百条。"
+      type: object
+      required: [items, page, size, hasMore]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/ReportShare' }, description: "当前页记录。" }
+        page: { type: integer, description: "当前页码。" }
+        size: { type: integer, description: "请求页大小。" }
+        hasMore: { type: boolean, description: "是否还有下一页。" }
+    Metric:
+      title: "业务指标值"
+      description: "保留分子和分母，分母为零或缺证据时省略数值并返回原因。计数不带分母。"
+      type: object
+      required: [key, version, unit]
+      properties:
+        key: { type: string, description: "稳定指标键，例如 core.first_pass。" }
+        version: { type: integer, minimum: 1, description: "计算口径版本，初版为 1。" }
+        unit: { type: string, enum: [PERCENT, MEAN, COUNT], description: "百分比、每单平均次数或计数。" }
+        numerator: { type: integer, format: int64, minimum: 0, description: "原始分子或计数，证据不足时省略。" }
+        denominator: { type: integer, format: int64, minimum: 0, description: "原始分母，零表示没有样本，纯计数或无证据时省略。" }
+        value: { type: number, minimum: 0, description: "汇总后展示值，百分比 66.7 表示 66.7%。没有可靠数值时省略。" }
+        reason: { type: string, enum: [NO_SAMPLE, NO_REQUIRED, NOT_CALCULATED, FAILED, NOT_CONNECTED, UNVERIFIED, NOT_DUE, NO_BASELINE, NO_SNAPSHOT], description: "无样本、无必需项、未计算、批次失败、渠道未接入、截止待核验、尚未到期、没有对应基线或无开放名单。" }
+    MetricPeriod:
+      title: "统计周期"
+      description: "本周、上周、近三十个自然日含今天、全部。自然周从当地周一开始。"
+      type: string
+      enum: [THIS_WEEK, LAST_WEEK, LAST_30_DAYS, ALL]
+    MetricWindow:
+      title: "统计业务时间窗口"
+      description: "按业务时区的自然日边界计算，包含开始时刻，不含结束时刻。"
+      type: object
+      required: [period, timezone, observedAt]
+      properties:
+        period: { $ref: '#/components/schemas/MetricPeriod', description: "统计周期。" }
+        timezone: { type: string, description: "计划或工作空间的业务时区。" }
+        from: { type: string, format: date-time, description: "窗口起点，全部时缺省。" }
+        until: { type: string, format: date-time, description: "窗口终点，全部时缺省。" }
+        observedAt: { type: string, format: date-time, description: "服务端本次观察时刻，带时区。" }
+    DeadlineResult:
+      title: "按期准备结果"
+      description: "考核基线仅含首次启用时冻结的必需项，任一到期项缺少证据时不计算部分比率。"
+      type: object
+      required: [window, due, upcoming, unverified, added, onTime]
+      properties:
+        window: { $ref: '#/components/schemas/MetricWindow', description: "按计划时区和冻结截止时间筛选。" }
+        due: { type: integer, description: "已到截止的基线项数。" }
+        upcoming: { type: integer, description: "未到截止的基线项数。" }
+        unverified: { type: integer, description: "已到截止但未核实的基线项数。" }
+        added: { type: integer, description: "窗口内基线后新增项数，单列。" }
+        onTime: { $ref: '#/components/schemas/Metric', description: "按期准备率 core.ontime_rate，截止前就绪份数除以到期冻结份数。" }
+    ReadinessMetrics:
+      title: "内容准备指标"
+      description: "本批指标与历史截止证据各自计算，过时批次只能参考。"
+      type: object
+      required: [coverage, readiness, gapItems, gapUnits, all, week]
+      properties:
+        coverage: { $ref: '#/components/schemas/Metric', description: "本批合格份数占目标份数，core.coverage_rate。" }
+        readiness: { $ref: '#/components/schemas/Metric', description: "本批渠道就绪份数占目标份数，core.readiness_rate。" }
+        gapItems: { $ref: '#/components/schemas/Metric', description: "未就绪必需项数，core.gap_items。" }
+        gapUnits: { $ref: '#/components/schemas/Metric', description: "目标与渠道就绪之差，含待上架份数，core.gap_units。" }
+        all: { $ref: '#/components/schemas/DeadlineResult', description: "计划全部截止留档。" }
+        week: { $ref: '#/components/schemas/DeadlineResult', description: "本周截止留档。" }
+    ProductionFocus:
+      title: "制作明细范围"
+      description: "依次为窗口内应交、逾期未合格、迟交已合格、首审、首审后发生退回。"
+      type: string
+      enum: [DELIVERY, OVERDUE, LATE, FIRST_REVIEW, REWORK]
+    ProductionTotals:
+      title: "各资料类型交付与审核统计"
+      description: "按制作单计数，退回按实际次数。"
+      type: object
+      required: [typeCode, due, onTime, late, overdue, reviewed, firstPassed, returns, inProgress]
+      properties:
+        typeCode: { type: string, description: "派单时冻结的资料类型编码。" }
+        due: { type: integer, description: "窗口内应交非取消单数。" }
+        onTime: { type: integer, description: "最终通过稿于截止前提交的单数。" }
+        late: { type: integer, description: "最终通过稿于截止时或以后提交的单数。" }
+        overdue: { type: integer, description: "已到截止仍无通过稿的单数。" }
+        reviewed: { type: integer, description: "窗口内首次有效审核的单数。" }
+        firstPassed: { type: integer, description: "首审通过单数。" }
+        returns: { type: integer, description: "本期首审队列截至观察时的退回总次数。" }
+        inProgress: { type: integer, description: "首审队列中仍在制的单数。" }
+    ProductionEvidence:
+      title: "制作单统计证据"
+      description: "足以核对时间和审核结果的可见任务，不含稿件正文。"
+      type: object
+      required: [id, title, typeCode, status, dueAt, returns]
+      properties:
+        id: { type: string, format: uuid, description: "制作单标识。" }
+        title: { type: string, description: "制作单标题。" }
+        typeCode: { type: string, description: "派单的资料类型。" }
+        status: { $ref: '#/components/schemas/WorkOrderStatus', description: "当前任务状态。" }
+        assigneeId: { type: string, format: uuid, description: "受派人标识，未分派时缺省。" }
+        dueAt: { type: string, format: date-time, description: "交付截止时刻，带时区。" }
+        approvedSubmissionAt: { type: string, format: date-time, description: "最终通过稿的提交时刻，尚未通过时缺省。" }
+        firstReviewedAt: { type: string, format: date-time, description: "实际首审时刻，无审核时缺省。" }
+        firstPassed: { type: boolean, description: "首审是否通过，无审核时缺省。" }
+        returns: { type: integer, description: "本单已发生的退回次数。" }
+    ProductionReport:
+      title: "制作和审核表现"
+      description: "应交按截止时间，首审和返工按首次有效审核时间。当前页不影响分母。"
+      type: object
+      required: [workspaceId, window, restricted, focus, delivery, firstPass, rework, late, overdue, upcoming, inProgress, byType, evidence, assignees]
+      properties:
+        workspaceId: { type: string, format: uuid, description: "当前工作空间标识。" }
+        window: { $ref: '#/components/schemas/MetricWindow', description: "空间业务时区的统计窗口。" }
+        restricted: { type: boolean, description: "是否只统计当前账号的受派、受审或可发布范围。" }
+        typeCode: { type: string, description: "可选精确资料类型。" }
+        focus: { $ref: '#/components/schemas/ProductionFocus', description: "当前明细条件。" }
+        delivery: { $ref: '#/components/schemas/Metric', description: "按期合格交付率 core.delivery_ontime。" }
+        firstPass: { $ref: '#/components/schemas/Metric', description: "首审通过率 core.first_pass。" }
+        rework: { $ref: '#/components/schemas/Metric', description: "平均退回次数 core.rework_mean。" }
+        late: { type: integer, description: "已合格但迟交单数。" }
+        overdue: { type: integer, description: "逾期仍未合格的单数。" }
+        upcoming: { type: integer, description: "未到截止且暂无合格稿的单数。" }
+        inProgress: { type: integer, description: "首审后仍在制的单数。" }
+        byType: { type: array, items: { $ref: '#/components/schemas/ProductionTotals' }, description: "按退回次数降序、类型编码升序分组。" }
+        assignees: { type: object, additionalProperties: { type: string }, description: "当前页受派人标识到显示名的映射。" }
+        evidence:
+          type: object
+          description: "所选明细范围中的任务分页。"
+          required: [items, page, size, hasMore]
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/ProductionEvidence' }, description: "本页任务。" }
+            page: { type: integer, description: "从零开始的页码。" }
+            size: { type: integer, description: "每页条数。" }
+            hasMore: { type: boolean, description: "是否还有下一页。" }
+    UsageReport:
+      title: "清单使用证据"
+      description: "只统计开放时的应领成员，历史失效记录仍反映曾经发生的事实，无名单时不返回人数。"
+      type: object
+      required: [workspaceId, releaseId, revisionId, revisionNo, observedAt, claimRate, useRate, items]
+      properties:
+        workspaceId: { type: string, format: uuid, description: "当前空间。" }
+        releaseId: { type: string, format: uuid, description: "清单标识。" }
+        revisionId: { type: string, format: uuid, description: "当前修订标识。" }
+        revisionNo: { type: integer, description: "当前修订号。" }
+        observedAt: { type: string, format: date-time, description: "观察时刻，带时区。" }
+        capturedAt: { type: string, format: date-time, description: "开放时名单冻结时刻，旧版缺省。" }
+        claimRate: { $ref: '#/components/schemas/Metric', description: "至少领取一项的应领人数占比 core.claim_rate。" }
+        useRate: { $ref: '#/components/schemas/Metric', description: "至少确认一项的应领人数占比 core.use_rate。" }
+        downloaded: { type: integer, description: "至少下载过一项的应领人数。" }
+        complete: { type: integer, description: "领齐整个清单的人数。" }
+        allConfirmed: { type: integer, description: "确认全部内容的人数。" }
+        items:
+          type: array
+          description: "按内容项列出应领人员的去重人数，保留无人领取项。"
+          items:
+            type: object
+            required: [itemId, title, claimed, downloaded, confirmed]
+            properties:
+              itemId: { type: string, format: uuid, description: "清单内容项标识。" }
+              title: { type: string, description: "锁定的版本标题。" }
+              claimed: { type: integer, description: "曾领取人数。" }
+              downloaded: { type: integer, description: "有下载事件的人数。" }
+              confirmed: { type: integer, description: "明确确认使用的人数。" }
     DeadlineSnapshot:
       title: "需求截止留档"
       description: "冻结需求数量和截止时刻，结果仅写一次；迟到补录不能改写历史履约。"
@@ -5632,8 +8200,9 @@ components:
       description: "当前计划配置、最近完整覆盖批次、需求结果行和持续缺口。"
       type: object
       additionalProperties: false
-      required: [plan, lines, gaps]
+      required: [plan, lines, gaps, metrics]
       properties:
+        metrics: { $ref: '#/components/schemas/ReadinessMetrics', description: "本批覆盖和准备、全计划和本周截止履约。" }
         stale: { type: boolean, description: "输入资格水位、计划修订、规则或渠道时效发生变化时为真，必须重算；历史批次不覆盖。" }
         deadlines: { type: array, items: { $ref: '#/components/schemas/DeadlineSnapshot' }, description: "首次启用冻结的截止履约记录，后增需求单独标识；缺证据不计算按期准备率。" }
         plan: { $ref: '#/components/schemas/Plan', description: "当前计划配置。" }
@@ -5677,6 +8246,8 @@ components:
         path: { $ref: '#/components/schemas/WorkOrderPath', description: "本单采用的补缺路径。" }
         title: { type: string, maxLength: 512, description: "制作单标题。" }
         typeCode: { type: string, maxLength: 64, description: "目标资料类型编码。" }
+        typeRule: { $ref: '#/components/schemas/FrozenContentType', description: "沿用派单时冻结的需求定义。" }
+        businessFields: { $ref: '#/components/schemas/BusinessFields', description: "派单时需求修订冻结的业务字段，正式入库沿用这些值。" }
         formatSpec: { type: string, maxLength: 1000, description: "交付格式要求。" }
         quantity: { type: integer, minimum: 1, maximum: 1, description: "本单预占和交付份数；首期固定为 1，多份需求拆成多张制作单。" }
         purpose: { type: string, enum: [INTERNAL, EXTERNAL, RESTRICTED], description: "冻结的允许用途。" }
@@ -5754,6 +8325,7 @@ components:
       required: [lockVersion, title, fileIds, sourceLicense, evidence]
       properties:
         lockVersion: { type: integer, minimum: 0, description: "提交时读取到的制作单乐观锁版本号。" }
+        businessFields: { $ref: '#/components/schemas/BusinessFields', description: "行业稿件可补充字段，不得覆盖需求已指定的值。普通稿件省略。" }
         title: { type: string, minLength: 1, maxLength: 512, description: "稿件标题。" }
         fileIds: { type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: { type: string, format: uuid }, description: "由提交人上传至本单暂存资产的文件 ID。" }
         sourceLicense: { $ref: '#/components/schemas/SourceLicense', description: "随稿冻结的来源许可声明。" }
@@ -5779,6 +8351,7 @@ components:
       properties:
         id: { type: string, format: uuid, description: "稿件版本 ID。" }
         workOrderId: { type: string, format: uuid, description: "所属制作单 ID。" }
+        businessFields: { $ref: '#/components/schemas/BusinessFields', description: "含派单条件和补充信息的行业稿件快照。" }
         submissionNumber: { type: integer, minimum: 1, description: "制作单内递增提交序号。" }
         title: { type: string, description: "稿件标题。" }
         fileIds: { type: array, items: { type: string, format: uuid }, description: "冻结引用文件 ID。" }
@@ -5824,6 +8397,7 @@ components:
       additionalProperties: false
       required: [order, deliverables, reviews, timeline]
       properties:
+        qualityChecks: { type: object, additionalProperties: { type: array, items: { $ref: '#/components/schemas/QualityCheck' } }, description: "按稿件 UUID 分组的检查事实。" }
         order: { $ref: '#/components/schemas/WorkOrder', description: "制作单当前状态与快照。" }
         deliverables: { type: array, items: { $ref: '#/components/schemas/DeliverableVersion' }, description: "按提交序号倒序排列的全部稿件版本。" }
         reviews: { type: array, items: { $ref: '#/components/schemas/DeliverableReview' }, description: "追加保存的稿件审核决定。" }
@@ -6137,6 +8711,7 @@ components:
         planId: { type: [string, 'null'], format: uuid, description: "下一轮需求所属草稿计划 ID；仅 NEXT_ROUND 必填。" }
         requirementTitle: { type: [string, 'null'], maxLength: 512, description: "下一轮需求标题；仅 NEXT_ROUND 使用。" }
         requirementType: { type: [string, 'null'], maxLength: 64, description: "下一轮需求资料类型编码；仅 NEXT_ROUND 使用。" }
+        matchFields: { $ref: '#/components/schemas/BusinessFields', description: "转下一轮需求时的匹配字段，须满足类型的必填条件。" }
         quantity: { type: [integer, 'null'], minimum: 1, maximum: 100, description: "下一轮需求目标份数；省略时服务端采用 1。" }
         deadlineAt: { type: [string, 'null'], format: date-time, description: "下一轮需求截止时间；仅 NEXT_ROUND 必填。" }
     FeedbackResolutionRequest:
@@ -6521,6 +9096,42 @@ components:
           required: [data]
           properties:
             data: { $ref: '#/components/schemas/ClaimCatalogPage', description: "接口返回的开放领取目录分页。" }
+    ApiResponseTargetProgress:
+      title: "应领成员进度响应"
+      description: "统一响应信封，人数只统计清单开放时的有效受众。"
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/TargetProgress', description: "应领成员统计与未领齐分页。" }
+    TargetProgress:
+      title: "应领成员进度"
+      description: "未曾开放或升级前无快照时返回空值，不能推断为应领零人。"
+      type: object
+      properties:
+        capturedAt: { type: [string, 'null'], format: date-time, description: "开放时的名单冻结时刻，按 UTC 记录。" }
+        expected: { type: [integer, 'null'], minimum: 0, description: "应领成员人数。" }
+        complete: { type: [integer, 'null'], minimum: 0, description: "已领取全部内容项的人数。" }
+        confirmed: { type: [integer, 'null'], minimum: 0, description: "每项均有确认使用记录的人数。" }
+        missing:
+          type: [object, 'null']
+          description: "仅成员管理员可查阅的未领齐名单，按缺少项数降序、成员标识升序。"
+          required: [items, page, size, hasMore]
+          properties:
+            page: { type: integer, minimum: 0, description: "当前页码，从 0 开始。" }
+            size: { type: integer, minimum: 1, maximum: 100, description: "每页人数上限。" }
+            hasMore: { type: boolean, description: "是否仍有下一页。" }
+            items:
+              description: "当前页需要跟进的成员。"
+              type: array
+              items:
+                type: object
+                required: [userId, displayName, missing]
+                properties:
+                  userId: { type: string, format: uuid, description: "目标成员标识。" }
+                  displayName: { type: string, description: "当前展示名称。" }
+                  missing: { type: integer, minimum: 1, description: "尚未领取的内容项数量。" }
     ClaimCount:
       title: "清单内容项领取统计"
       description: "同一领取可同时计入已确认使用和已失效。"
@@ -6573,8 +9184,10 @@ components:
       title: "使用反馈汇总"
       description: "按当前成员读取权限、登记日期和来源计算的反馈快照。"
       type: object
-      required: [start, end, timezone, observedAt, counts, days, scenarios]
+      required: [start, end, timezone, observedAt, counts, days, scenarios, closedRate, personal]
       properties:
+        personal: { type: boolean, description: "是否只统计本人提交的反馈。" }
+        closedRate: { $ref: '#/components/schemas/Metric', description: "反馈关闭率 core.feedback_closed，当前已关闭条数除以区间内可见登记条数，重开剔出分子。" }
         start: { type: string, format: date, description: "统计首日，含当天。" }
         end: { type: string, format: date, description: "统计末日，含当天。" }
         timezone: { type: string, description: "工作空间时区。" }
@@ -6707,6 +9320,8 @@ components:
         batchId: { type: string, format: uuid, description: "所属上传批次标识（UUID）。" }
         status: { $ref: '#/components/schemas/UploadJobStatus', description: "当前上传任务状态。" }
         originalName: { type: string, maxLength: 512, description: "规范化后的原始文件名（去除路径与控制字符）。" }
+        receivedPartBytes: { type: [integer, 'null'], format: int64, minimum: 0, description: "仅本人未合并的分片任务可见，完整接收的分片字节数，零表示仅登记清单。" }
+        declaredSizeBytes: { type: [integer, 'null'], format: int64, minimum: 1, description: "仅本人未合并的分片任务可见，准备时声明的原件总字节数。" }
         sizeBytes: { type: integer, format: int64, minimum: 0, description: "实际暂存的文件字节数；未完成暂存或提前拒绝时为 0。" }
         declaredMimeType: { type: string, description: "客户端声明的 MIME 类型，仅用于一致性核对；未声明时为空字符串。" }
         detectedMimeType: { type: string, description: "服务端根据文件内容探测到的 MIME 类型；未完成探测时为空字符串。" }

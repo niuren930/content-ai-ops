@@ -79,6 +79,11 @@ public interface PlanningRepository {
     /** 保存覆盖批次及其需求覆盖结果行。 */
     void createRun(CoverageRun run, List<CoverageLine> lines);
 
+    /** 与覆盖批次同事务保存行业口径和贡献行。 */
+    void saveInsights(UUID workspaceId, UUID runId, List<IndustrySnapshot> snapshots);
+    /** 只读取指定空间内已冻结的行业结果。 */
+    List<IndustrySnapshot> insights(UUID workspaceId, UUID runId);
+
     /** 查询某覆盖批次的全部需求覆盖结果行。 */
     List<CoverageLine> listLines(UUID workspaceId, UUID runId);
 

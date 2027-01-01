@@ -279,7 +279,7 @@ public class FileIntakeService {
         return new Staged(path, name, mime, ext, size, sha, "", detected, code, reason, quarantine);
     }
     /** 提取规范化扩展名。 */
-    private String extension(String name) {
+    public static String extension(String name) {
         int dot = name.lastIndexOf('.');
         return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
     }

@@ -3,6 +3,7 @@ package com.contentaiops.platform.infrastructure.persistence.repository;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
 import com.contentaiops.platform.application.port.out.workspace.WorkspaceRepository;
+import com.contentaiops.platform.domain.asset.ContentTypeRule;
 import com.contentaiops.platform.domain.workspace.CustomRole;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
@@ -10,11 +11,14 @@ import com.contentaiops.platform.domain.workspace.WorkspaceFeature;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspaceMode;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
+import com.contentaiops.platform.domain.workspace.WorkspaceUnit;
 import com.contentaiops.platform.infrastructure.mapper.CustomRoleMapper;
 import com.contentaiops.platform.infrastructure.mapper.MembershipMapper;
 import com.contentaiops.platform.infrastructure.mapper.WorkspaceMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.MembershipEntity;
 import com.contentaiops.platform.infrastructure.persistence.entity.WorkspaceEntity;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.Arrays;
@@ -36,6 +40,8 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     private final Clock clock;
     /** 空间内自定义角色的持久化映射。 */
     private final CustomRoleMapper roleMapper;
+    /** 资料类型的不可变定义与版本内容使用相同的 JSON 编解码。 */
+    private final ObjectMapper json;
 
     /** 分页查询工作空间内有效的审核员成员并还原为领域对象。 */
     public List<WorkspaceMembership> findReviewers(UUID workspaceId, long offset, int limit) {
@@ -47,11 +53,48 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
             WorkspaceMapper workspaceMapper,
             MembershipMapper membershipMapper,
             Clock clock,
-            CustomRoleMapper roleMapper) {
+            CustomRoleMapper roleMapper,
+            ObjectMapper json) {
+        this.json = json;
         this.roleMapper = roleMapper;
         this.workspaceMapper = workspaceMapper;
         this.membershipMapper = membershipMapper;
         this.clock = clock;
+    }
+
+    /** 无法解析的配置不能按无约束处理。 */
+    private ContentTypeRule decodeRule(String value) {
+        try {
+            return json.readValue(value, ContentTypeRule.class);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("读取资料类型失败", ex);
+        }
+    }
+
+    /** 只返回每种类型的最新定义。 */
+    @Override
+    public List<ContentTypeRule> contentTypes(UUID workspaceId) {
+        return workspaceMapper.contentTypes(workspaceId).stream()
+                .map(this::decodeRule)
+                .toList();
+    }
+
+    /** 查询未注册的类型时保留兼容行为。 */
+    @Override
+    public Optional<ContentTypeRule> contentType(UUID workspaceId, String code) {
+        return Optional.ofNullable(workspaceMapper.contentType(workspaceId, code))
+                .map(this::decodeRule);
+    }
+
+    /** 完整保存本次定义，由应用事务负责与审计一并提交。 */
+    @Override
+    public void appendContentType(UUID workspaceId, ContentTypeRule rule, UUID actor) {
+        try {
+            workspaceMapper.appendContentType(
+                    workspaceId, rule.code(), rule.revision(), json.writeValueAsString(rule), actor);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("保存资料类型失败", ex);
+        }
     }
 
     /** 创建开通空间并同步写入创建者的 OWNER 成员关系。 */
@@ -143,7 +186,13 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
     /** 按工作空间分页查询成员列表。 */
     @Override
     public List<WorkspaceMembership> findMembers(UUID workspaceId, long offset, int limit) {
-        return hydrate(workspaceId, membershipMapper.selectMembers(workspaceId, offset, limit));
+        return hydrate(workspaceId, membershipMapper.selectMembers(workspaceId, null, offset, limit));
+    }
+
+    /** 批量装配目标受众成员的角色与显式拒绝项。 */
+    @Override
+    public List<WorkspaceMembership> findAudienceMembers(UUID workspaceId, String audience, long offset, int limit) {
+        return hydrate(workspaceId, membershipMapper.selectMembers(workspaceId, audience, offset, limit));
     }
 
     /** 分页查询制作单可指派或审核的候选成员（PRODUCER/REVIEWER）。 */
@@ -362,6 +411,42 @@ public class WorkspaceRepositoryImpl implements WorkspaceRepository {
                                 .map(com.contentaiops.platform.domain.workspace.WorkspacePermission::valueOf)
                                 .collect(Collectors.toUnmodifiableSet()),
                 entity.getLockVersion(),
-                decodeFeatures(entity.getEnabledFeatures()));
+                decodeFeatures(entity.getEnabledFeatures()),
+                entity.unitId);
+    }
+
+    /** 查询空间单位目录。 */
+    @Override
+    public List<WorkspaceUnit> units(UUID ws, long offset, int limit) {
+        return workspaceMapper.units(ws, offset, limit);
+    }
+    /** 取得本空间的单位配置。 */
+    @Override
+    public Optional<WorkspaceUnit> unit(UUID ws, UUID id) {
+        return Optional.ofNullable(workspaceMapper.unit(ws, id));
+    }
+    /** 保留停用成员的当前归属。 */
+    @Override
+    public boolean hasUnitMembers(UUID ws, UUID id) {
+        return workspaceMapper.hasUnitMembers(ws, id);
+    }
+    /** 新单位版本为零，修改时须逐版递增，重名统一报告冲突。 */
+    @Override
+    public void saveUnit(WorkspaceUnit unit) {
+        try {
+            if (unit.lockVersion() == 0) workspaceMapper.insertUnit(unit);
+            else if (workspaceMapper.updateUnit(unit) != 1) throw new ApplicationExceptions.Conflict("单位已变更，请刷新后再试");
+        } catch (DuplicateKeyException duplicate) {
+            throw new ApplicationExceptions.Conflict("该空间已有同名单位");
+        }
+    }
+    /** 成员配置和组织归属在同一事务写入，任意冲突令整批回滚。 */
+    @Override
+    public void changeUnit(UUID ws, UUID unitId, UUID user, long version, boolean assign) {
+        if (membershipMapper.touchConfiguration(ws, user, version) != 1)
+            throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
+        int changed =
+                assign ? workspaceMapper.assignUnit(ws, unitId, user) : workspaceMapper.removeUnit(ws, unitId, user);
+        if (changed != 1) throw new ApplicationExceptions.Conflict(ErrorMessages.MEMBERSHIP_UPDATE_CONFLICT);
     }
 }

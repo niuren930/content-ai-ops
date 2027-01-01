@@ -1,5 +1,6 @@
 package com.contentaiops.platform.infrastructure.preview;
 
+import com.contentaiops.platform.domain.file.DocumentText;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -25,6 +26,20 @@ final class OfficeText {
 
     /** 根据声明类型选择主文档、前二十张幻灯片或首个工作表。 */
     static byte[] read(InputStream input, String mime) throws IOException {
+        var text = read(input, mime, false);
+        if (text.isBlank()) throw new IOException("没有可读取的正文");
+        return text.substring(0, Math.min(MAX_TEXT, text.length())).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** 检索覆盖所有编号的工作表和幻灯片，预览仍保留原有页数和字数限制。 */
+    static DocumentText index(InputStream input, String mime) throws IOException {
+        String text = read(input, mime, true);
+        return DocumentText.extracted(text, text.length() > DocumentText.MAX_CHARACTERS);
+    }
+
+    /** 只读内部正文部件，检索时不插入预览的页码文案。 */
+    private static String read(InputStream input, String mime, boolean indexing) throws IOException {
+        int limit = indexing ? DocumentText.MAX_CHARACTERS + 1 : MAX_TEXT;
         boolean sheet = mime.endsWith("spreadsheetml.sheet");
         var parts = new TreeMap<Integer, byte[]>();
         byte[] buffer = new byte[8192];
@@ -33,7 +48,7 @@ final class OfficeText {
             for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                 if (++count > 1024) throw new IOException("文档部件过多");
                 String name = entry.getName();
-                int index = part(name, mime);
+                int index = part(name, mime, indexing);
                 var data = new ByteArrayOutputStream();
                 for (int n = zip.read(buffer); n != -1; n = zip.read(buffer)) {
                     total += n;
@@ -58,12 +73,13 @@ final class OfficeText {
                 throw new XMLStreamException("不允许外部引用");
             });
             for (var entry : parts.entrySet()) {
-                if (text.length() >= MAX_TEXT) break;
+                if (text.length() >= limit) break;
                 var xml = factory.createXMLStreamReader(new ByteArrayInputStream(entry.getValue()));
                 try {
-                    if (mime.endsWith("presentationml.presentation"))
+                    if (indexing && !text.isEmpty()) text.append(' ');
+                    if (!indexing && mime.endsWith("presentationml.presentation"))
                         text.append("第 ").append(entry.getKey()).append(" 页\n\n");
-                    extract(xml, entry.getKey() == 0, sheet, strings, text);
+                    extract(xml, entry.getKey() == 0, sheet, strings, text, limit);
                 } finally {
                     xml.close();
                 }
@@ -71,13 +87,19 @@ final class OfficeText {
         } catch (XMLStreamException | NumberFormatException e) {
             throw new IOException("文档结构无效", e);
         }
-        if (text.toString().isBlank()) throw new IOException("没有可读取的正文");
-        if (text.length() > MAX_TEXT) text.setLength(MAX_TEXT);
-        return text.toString().getBytes(StandardCharsets.UTF_8);
+        return text.toString();
     }
 
     /** 只读固定内部路径，忽略批注、页眉、关系、脚本与嵌入对象。 */
-    private static int part(String name, String mime) {
+    private static int part(String name, String mime, boolean indexing) {
+        if (indexing
+                && mime.endsWith("presentationml.presentation")
+                && name.matches("ppt/slides/slide[1-9][0-9]{0,8}[.]xml"))
+            return Integer.parseInt(name.substring(16, name.length() - 4));
+        if (indexing
+                && mime.endsWith("spreadsheetml.sheet")
+                && name.matches("xl/worksheets/sheet[1-9][0-9]{0,8}[.]xml"))
+            return Integer.parseInt(name.substring(19, name.length() - 4));
         if (mime.endsWith("wordprocessingml.document") && name.equals("word/document.xml")) return 1;
         if (mime.endsWith("spreadsheetml.sheet")) {
             if (name.equals("xl/sharedStrings.xml")) return 0;
@@ -88,13 +110,20 @@ final class OfficeText {
         return -1;
     }
 
+    /** 限制重复引用长共享字符串导致的输出放大。 */
+    private static void append(StringBuilder text, String value, int limit) {
+        int count = Math.min(value.length(), limit - text.length());
+        if (count > 0 && count < value.length() && Character.isHighSurrogate(value.charAt(count - 1))) count--;
+        text.append(value, 0, count);
+    }
+
     /** 只处理文本节点；电子表格取缓存值，不计算公式。 */
     private static void extract(
-            XMLStreamReader xml, boolean dictionary, boolean sheet, List<String> strings, StringBuilder text)
+            XMLStreamReader xml, boolean dictionary, boolean sheet, List<String> strings, StringBuilder text, int limit)
             throws XMLStreamException, IOException {
         boolean shared = false;
         var item = new StringBuilder();
-        while (xml.hasNext() && text.length() < MAX_TEXT) {
+        while (xml.hasNext() && text.length() < limit) {
             int event = xml.next();
             if (event == XMLStreamConstants.DTD || event == XMLStreamConstants.ENTITY_REFERENCE)
                 throw new IOException("不支持实体定义");
@@ -104,7 +133,7 @@ final class OfficeText {
                     case "t" -> {
                         String value = xml.getElementText();
                         if (dictionary) item.append(value);
-                        else text.append(value);
+                        else append(text, value, limit);
                     }
                     case "v" -> {
                         if (sheet && !dictionary) {
@@ -114,7 +143,7 @@ final class OfficeText {
                                 if (index < 0 || index >= strings.size()) throw new IOException("表格文本索引无效");
                                 value = strings.get(index);
                             }
-                            text.append(value);
+                            append(text, value, limit);
                         }
                     }
                     case "br" -> text.append('\n');

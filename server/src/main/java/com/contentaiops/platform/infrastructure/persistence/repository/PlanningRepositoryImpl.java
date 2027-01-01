@@ -2,6 +2,7 @@ package com.contentaiops.platform.infrastructure.persistence.repository;
 
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.port.out.planning.PlanningRepository;
+import com.contentaiops.platform.domain.asset.ContentTypeRule;
 import com.contentaiops.platform.domain.planning.*;
 import com.contentaiops.platform.infrastructure.mapper.PlanningMapper;
 import com.contentaiops.platform.infrastructure.persistence.entity.*;
@@ -28,6 +29,18 @@ public class PlanningRepositoryImpl implements PlanningRepository {
         this.mapper = mapper;
         this.history = history;
         this.json = json.copy().disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    }
+
+    /** 按实际执行时的结构保存，不从当前装配重建。 */
+    @Override
+    public void saveInsights(UUID workspaceId, UUID runId, List<IndustrySnapshot> snapshots) {
+        history.saveInsights(workspaceId, runId, write(snapshots));
+    }
+    /** 老批次与纯通用计划都没有行业统计。 */
+    @Override
+    public List<IndustrySnapshot> insights(UUID workspaceId, UUID runId) {
+        var payload = history.insights(workspaceId, runId);
+        return payload == null ? List.of() : read(payload, new TypeReference<List<IndustrySnapshot>>() {});
     }
 
     /** 查询当前输入水位。 */
@@ -139,13 +152,16 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                                 row.revisionNo,
                                 row.revisionTitle,
                                 row.revisionTypeCode,
+                                matchFields(row.matchFields),
+                                row.exclusive,
                                 row.revisionQuantity,
                                 row.revisionRequired,
                                 row.revisionDeadlineAt,
                                 read(row.revisionAcceptanceItems, new TypeReference<List<String>>() {}),
                                 row.revisionChangeReason,
                                 row.revisionCreatedBy,
-                                row.revisionCreatedAt)))
+                                row.revisionCreatedAt,
+                                row.typeRule == null ? null : read(row.typeRule, ContentTypeRule.class))))
                 .toList();
     }
 
@@ -163,14 +179,14 @@ public class PlanningRepositoryImpl implements PlanningRepository {
     @Override
     public void createRequirement(PlanRequirement requirement, RequirementRevision revision) {
         mapper.insertRequirement(requirementRow(requirement));
-        mapper.insertRevision(revisionRow(revision));
+        insertRevision(revision);
     }
 
     /** 追加新需求修订并以乐观锁更新需求当前修订号，冲突时抛出并发冲突异常。 */
     @Override
     public void reviseRequirement(PlanRequirement requirement, RequirementRevision revision) {
         // 先追加不可变修订，再以乐观锁切换当前修订号
-        mapper.insertRevision(revisionRow(revision));
+        insertRevision(revision);
         // 需求已被其他请求修改时抛出并发冲突
         if (mapper.updateRequirement(requirementRow(requirement)) != 1) {
             throw new ApplicationExceptions.Conflict("需求已被其他请求修改，请刷新后重试");
@@ -378,13 +394,34 @@ public class PlanningRepositoryImpl implements PlanningRepository {
                 row.revisionNo,
                 row.title,
                 row.typeCode,
+                matchFields(row.matchFields),
+                row.exclusive,
                 row.quantity,
                 row.required,
                 row.deadlineAt,
                 read(row.acceptanceItems, new TypeReference<List<String>>() {}),
                 row.changeReason,
                 row.createdBy,
-                row.createdAt);
+                row.createdAt,
+                row.typeRule == null ? null : read(row.typeRule, ContentTypeRule.class));
+    }
+
+    /** 历史修订没有扩展记录，仍按原类型匹配。 */
+    private Map<String, String> matchFields(String value) {
+        return value == null ? Map.of() : read(value, new TypeReference<Map<String, String>>() {});
+    }
+
+    /** 与修订共用应用事务，禁止后续修改已派单的匹配条件。 */
+    private void insertRevision(RequirementRevision revision) {
+        RequirementRevisionRow row = revisionRow(revision);
+        mapper.insertRevision(row);
+        if (revision.typeRule() != null)
+            mapper.bindType(row, revision.typeRule().revision());
+        if (!revision.matchFields().isEmpty() || revision.exclusive()) {
+            row.matchFields = write(revision.matchFields());
+            row.exclusive = revision.exclusive();
+            mapper.insertMatching(row);
+        }
     }
 
     /** 将领域需求修订转换为持久化行，验收项序列化为 JSON。 */

@@ -1,5 +1,6 @@
 package com.contentaiops.platform.interfaces.rest.workorder.dto;
 
+import com.contentaiops.platform.application.extension.IndustryQuality.History;
 import com.contentaiops.platform.application.workorder.*;
 import com.contentaiops.platform.domain.asset.SourceLicense;
 import com.contentaiops.platform.domain.workorder.*;
@@ -25,6 +26,10 @@ public final class WorkOrderResponses {
             WorkOrderPath path,
             String title,
             String typeCode,
+            /** 制作单源需求的业务字段快照。 */
+            Map<String, String> businessFields,
+            /** 制作单所用的不可变类型修订。 */
+            com.contentaiops.platform.domain.asset.ContentTypeRule typeRule,
             String formatSpec,
             int quantity,
             String purpose,
@@ -71,6 +76,8 @@ public final class WorkOrderResponses {
                     order.path(),
                     order.title(),
                     order.typeCode(),
+                    order.businessFields(),
+                    order.typeRule(),
                     order.formatSpec(),
                     order.quantity(),
                     order.purpose(),
@@ -117,6 +124,8 @@ public final class WorkOrderResponses {
             SourceLicense sourceLicense,
             Map<String, String> evidence,
             String notes,
+            /** 本次审核所依据的完整行业字段。 */
+            Map<String, String> businessFields,
             DeliverableStatus status,
             UUID submittedBy,
             OffsetDateTime submittedAt,
@@ -133,6 +142,7 @@ public final class WorkOrderResponses {
                     value.sourceLicense(),
                     value.evidence(),
                     value.notes(),
+                    value.businessFields(),
                     value.status(),
                     value.submittedBy(),
                     value.submittedAt(),
@@ -178,14 +188,17 @@ public final class WorkOrderResponses {
             WorkOrderViewResponse order,
             List<Deliverable> deliverables,
             List<Review> reviews,
-            List<TimelineEvent> timeline) {
+            List<TimelineEvent> timeline,
+            /** 按稿件标识分组的行业检查记录。 */
+            Map<UUID, List<History>> qualityChecks) {
         /** 将制作单详情聚合映射为响应模型。 */
         public static Detail from(WorkOrderDetail value) {
             return new Detail(
                     WorkOrderViewResponse.from(value.order()),
                     value.deliverables().stream().map(Deliverable::from).toList(),
                     value.reviews().stream().map(Review::from).toList(),
-                    value.events().stream().map(TimelineEvent::from).toList());
+                    value.events().stream().map(TimelineEvent::from).toList(),
+                    value.qualityChecks());
         }
     }
 

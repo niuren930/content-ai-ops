@@ -5,6 +5,9 @@ import java.util.UUID;
 
 /** 制作单持久化行。 */
 public class WorkOrderRow {
+    /** 需求修订关联的类型配置 JSON，未登记规则时为空。 */
+    public String typeRule;
+
     public UUID id;
     public UUID workspaceId;
     public UUID planId;
@@ -16,6 +19,9 @@ public class WorkOrderRow {
     public String path;
     public String title;
     public String typeCode;
+    /** 从不可变需求修订读取的字段快照 JSON，无规则时为空。 */
+    public String businessFields;
+
     public String formatSpec;
     public int quantity;
     public String purpose;

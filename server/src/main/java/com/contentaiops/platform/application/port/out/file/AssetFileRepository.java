@@ -11,6 +11,49 @@ import java.util.UUID;
  * <p>查询始终同时限定 workspaceId 与 assetId，避免通过文件或资产 ID 跨租户访问。
  */
 public interface AssetFileRepository {
+    /** 可见附件中的首处命中，按资产与文件关联去重。
+     * @param file 重新授权的附件
+     * @param assetTitle 所属内容标题
+     * @param before 命中前的有限上下文
+     * @param matched 保留原文大小写的匹配片段
+     * @param after 命中后的有限上下文
+     * @param partial 是否有未提取的内容
+     * @param currentVersion 可读的当前正式版编号，未匹配或无权核实时为空
+     * @param ocrPage 扫描文字首处命中的原件页码，普通文档为空
+     * @param ocrConfidence 命中页的词置信度均值，范围 0 至 100
+     */
+    record TextHit(
+            AssetFile file,
+            String assetTitle,
+            String before,
+            String matched,
+            String after,
+            boolean partial,
+            Integer currentVersion,
+            Integer ocrPage,
+            Integer ocrConfidence) {}
+    /** 只统计本人可预览的受支持附件关联。
+     * @param searchable 已提取且有可检索文字的数量
+     * @param partial 可检索但存在截断的数量
+     * @param pending 等待处理或重试的数量
+     * @param empty 未识别出文字的数量
+     * @param failed 超出限制或解析失败的数量
+     */
+    record TextCoverage(long searchable, long partial, long pending, long empty, long failed) {}
+    /** 正文按字面匹配，授权过滤先于分页。 */
+    List<TextHit> searchText(
+            UUID workspaceId,
+            UUID actorId,
+            boolean restrictedAssets,
+            boolean restrictedFiles,
+            String query,
+            boolean currentOnly,
+            long offset,
+            int limit);
+    /** 查询提取进度时同样限制到可预览的关联。 */
+    TextCoverage textCoverage(
+            UUID workspaceId, UUID actorId, boolean restrictedAssets, boolean restrictedFiles, boolean currentOnly);
+
     /** 按授权范围读取每份资产的封面候选，提供文件标识时只检查该文件。 */
     List<AssetFile> previews(
             UUID workspaceId,

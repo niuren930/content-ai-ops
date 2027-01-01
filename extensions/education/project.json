@@ -1,0 +1,8 @@
+{
+  "platform": "0.1.2",
+  "sdk_api": 1,
+  "entry": "example.education.Application",
+  "module": "Education",
+  "key": "education-demo",
+  "version": "0.1.2"
+}

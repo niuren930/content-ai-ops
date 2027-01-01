@@ -20,6 +20,7 @@ const pages: PageEntry[] = [
   { key: 'work-orders', label: '协作任务', any: ['WORK_ORDER_READ'], group: 'team' },
   { key: 'planning', label: '内容计划', any: ['PLAN_READ'], group: 'team' },
   { key: 'distribution', label: '内容分发', any: ['RELEASE_READ', 'CLAIM_READ'], group: 'team' },
+  { key: 'reports', label: '报告中心', any: ['PLAN_READ', 'WORK_ORDER_READ'], group: 'team' },
   { key: 'feedback', label: '反馈与统计', any: ['FEEDBACK_READ', 'EXPORT_DATA'], group: 'team' },
   { key: 'settings', label: '系统设置', any: ['WORKSPACE_MANAGE_MEMBERS'], group: 'settings' },
   { key: 'members', label: '成员与权限', any: ['WORKSPACE_MANAGE_MEMBERS'], group: 'settings' },
@@ -27,14 +28,15 @@ const pages: PageEntry[] = [
 ]
 
 /** 未登记的页面默认不可见，具体内容仍由接口复核。 */
-export function canVisit(key: PageKey, permissions: WorkspacePermission[]) {
+export function canVisit(key: PageKey, permissions: WorkspacePermission[], canReadTargetProgress = false) {
+  if (key === 'reports' && canReadTargetProgress && permissions.includes('CLAIM_READ') && permissions.includes('RELEASE_READ')) return true
   const page = pages.find(item => item.key === key)
   return !!page && (!page.any.length || page.any.some(permission => permissions.includes(permission)))
 }
 
 /** 仅有领取或导出等单项能力时，说明点击后真正可用的操作。 */
-export function workspaceMenu(permissions: WorkspacePermission[]) {
-  return pages.filter(item => canVisit(item.key, permissions)).map(item => {
+export function workspaceMenu(permissions: WorkspacePermission[], canReadTargetProgress = false) {
+  return pages.filter(item => canVisit(item.key, permissions, canReadTargetProgress)).map(item => {
     if (item.key === 'feedback' && !permissions.includes('FEEDBACK_READ')) return { ...item, label: '业务导出' }
     if (item.key === 'distribution' && !permissions.includes('RELEASE_READ')) return { ...item, label: '领取中心' }
     if (item.key === 'uploads' && !permissions.includes('ASSET_READ')) return { ...item, label: '上传文件' }

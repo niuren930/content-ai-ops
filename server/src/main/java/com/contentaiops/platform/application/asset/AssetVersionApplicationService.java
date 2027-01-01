@@ -3,6 +3,8 @@ package com.contentaiops.platform.application.asset;
 import com.contentaiops.platform.application.audit.*;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.extension.IndustryQuality;
+import com.contentaiops.platform.application.extension.IndustryQuality.Stage;
 import com.contentaiops.platform.application.file.AssetFileApplicationService;
 import com.contentaiops.platform.application.file.DownloadedFile;
 import com.contentaiops.platform.application.pagination.*;
@@ -34,6 +36,10 @@ public class AssetVersionApplicationService {
     private final AssetFileApplicationService fileAccess;
     private final ContentInvalidationPort distributionInvalidation;
     private final Clock clock;
+    /** 采纳整理结果时按同一事务复核来源。 */
+    private final MetadataAdviceService advice;
+    /** 行业规则按登记时的版本执行。 */
+    private final IndustryQuality quality;
 
     /** 创建版本应用服务并注入版本、资产、文件、权限、审计、分发失效与时钟依赖。 */
     public AssetVersionApplicationService(
@@ -46,7 +52,11 @@ public class AssetVersionApplicationService {
             AuditService audit,
             AssetFileApplicationService fileAccess,
             ContentInvalidationPort distributionInvalidation,
-            Clock clock) {
+            Clock clock,
+            MetadataAdviceService advice,
+            IndustryQuality quality) {
+        this.quality = quality;
+        this.advice = advice;
         this.versions = versions;
         this.assets = assets;
         this.attachments = attachments;
@@ -72,6 +82,23 @@ public class AssetVersionApplicationService {
                 versions.list(
                         workspaceId, assetId, ContentScope.restrictedActor(context), page.offset(), page.fetchSize()),
                 page);
+    }
+
+    /** 从站内提醒定位具体版本，仍要求资产和版本分别满足可见范围。 */
+    @Transactional(readOnly = true)
+    public AssetVersion detail(UUID workspaceId, UUID assetId, UUID versionId, UUID actorId, RequestMetadata request) {
+        AssetVersion version = readable(workspaceId, assetId, versionId, actorId, request);
+        requireAsset(workspaceId, assetId);
+        if (assets.isWorkOrderStaging(workspaceId, assetId)) throw new ApplicationExceptions.NotFound("版本不存在");
+        return version;
+    }
+
+    /** 只允许能读取该资产版本的主体核对历史专业检查。 */
+    @Transactional(readOnly = true)
+    public List<IndustryQuality.History> qualityHistory(
+            UUID ws, UUID asset, UUID version, UUID actor, RequestMetadata request) {
+        detail(ws, asset, version, actor, request);
+        return quality.history(ws, version);
     }
 
     /** 分页查询指定版本的审核、许可核验与撤回等处理决定记录。 */
@@ -117,12 +144,24 @@ public class AssetVersionApplicationService {
         AssetVersion existing =
                 versions.findRequest(workspaceId, assetId, actorId, requestKey).orElse(null);
         if (existing != null) {
-            if (!existing.content().equals(content)
-                    || !Objects.equals(existing.previousVersionId(), previousVersionId)) {
+            // 跨配置修订重放只按原版本的规则解释，不读取当前已停用或已变更的定义。
+            boolean identical;
+            try {
+                identical = Objects.equals(existing.content().bindingEpoch(), content.bindingEpoch())
+                        && existing.content()
+                                .equals(content.governedBy(existing.content().typeRule()));
+            } catch (IllegalArgumentException mismatch) {
+                // 换了类型或去掉必填字段同样属于同键异参，保持原有冲突语义。
+                identical = false;
+            }
+            if (!identical || !Objects.equals(existing.previousVersionId(), previousVersionId)) {
                 throw new ApplicationExceptions.Conflict("同一幂等键不能用于不同的版本内容");
             }
             return existing;
         }
+        var rule = workspaces.contentType(workspaceId, content.typeCode()).orElse(null);
+        quality.validateRegistration(workspaceId, assetId, content, rule);
+        content = content.governedBy(rule);
         // 若声明前置版本，则校验其存在且对当前操作人可见
         if (previousVersionId != null) {
             AssetVersion previous = find(workspaceId, assetId, previousVersionId);
@@ -154,6 +193,8 @@ public class AssetVersionApplicationService {
                 actorId,
                 OffsetDateTime.now(clock));
         versions.create(version);
+        quality.bind(version);
+        if (content.suggestionId() != null) advice.adopt(version, actorId, request);
         // 版本确认登记后同步标记文件为已导入，并记录创建审计
         for (UUID fileId : content.fileIds()) files.markImported(workspaceId, fileId);
         record(version, actorId, AuditAction.VERSION_CREATE, request);
@@ -182,7 +223,9 @@ public class AssetVersionApplicationService {
                 .filter(m -> m.allows(WorkspacePermission.ASSET_REVIEW))
                 .isPresent();
         if (!reviewerAvailable) throw new ApplicationExceptions.BadRequest("审核人必须是本空间有效且具有审核权的成员");
-        return save(current.submit(reviewerId), actorId, AuditAction.VERSION_SUBMIT, request);
+        var submitted = current.submit(reviewerId);
+        quality.version(current, Stage.SUBMIT, actorId, request);
+        return save(submitted, actorId, AuditAction.VERSION_SUBMIT, request);
     }
 
     /** 审核人处理被分派的版本，记录通过或要求修改的审核决定。 */
@@ -210,8 +253,9 @@ public class AssetVersionApplicationService {
                     versionId);
             throw new ApplicationExceptions.Forbidden("只能审核分派给自己且不是本人制作的稿件");
         }
-        AssetVersion result =
-                save(current.review(actorId, approved, reason, checks), actorId, AuditAction.VERSION_REVIEW, request);
+        var reviewed = current.review(actorId, approved, reason, checks);
+        if (approved) quality.version(current, Stage.APPROVE, actorId, request);
+        AssetVersion result = save(reviewed, actorId, AuditAction.VERSION_REVIEW, request);
         // 追加审核决定时间线，供后续追溯
         decision(result, actorId, approved ? "APPROVED" : "CHANGES_REQUESTED", reason, checks);
         return result;
@@ -271,6 +315,7 @@ public class AssetVersionApplicationService {
                 throw new ApplicationExceptions.Conflict("文件必须已确认登记并通过安全检查，才能发布");
             }
         }
+        quality.version(current, Stage.PUBLISH, actorId, request);
         AssetVersion result = save(published, actorId, AuditAction.VERSION_PUBLISH, request);
         // 发布成功后更新资产当前版本指针
         versions.setCurrent(workspaceId, assetId, versionId);
@@ -342,6 +387,9 @@ public class AssetVersionApplicationService {
     private WorkspaceContext writeContext(
             UUID workspaceId, UUID assetId, UUID actorId, WorkspacePermission permission, RequestMetadata request) {
         access.require(workspaceId, actorId, permission, request);
+        // 行业配置和业务动作遵循空间、资产的锁顺序，等待后重新鉴权。
+        if (permission == WorkspacePermission.ASSET_WRITE || permission == WorkspacePermission.ASSET_REVIEW)
+            workspaces.lockQualification(workspaceId);
         // 锁定资产行以串行化同一资产的版本变更，并在锁内复查权限
         versions.lockAsset(workspaceId, assetId);
         var context = access.require(workspaceId, actorId, permission, request);

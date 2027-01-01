@@ -137,6 +137,26 @@ export class ApiClient {
     })
   }
 
+  /** 原生播放器不能附加自定义头，先用同源登录 Cookie 检查一字节，避免整件下载或暴露令牌。 */
+  async playback(path: string, type: string, size: number, signal: AbortSignal): Promise<string> {
+    const token = this.token
+    const url = new URL(this.baseUrl + path, window.location.origin)
+    if (!token || url.origin !== window.location.origin) throw new Error('请在登录服务的同一站点打开媒体。')
+    const response = await this.fetchImpl(url.href, {
+      headers: this.tracedHeaders({ Range: 'bytes=0-0' }), credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+    })
+    if (response.status === 401) throw new Error('媒体播放需要同站点登录，请允许本站 Cookie 并重新登录。')
+    if (!response.ok) throw await this.toError(response)
+    if (response.status !== 206 || response.headers.get('Content-Range') !== 'bytes 0-0/' + size
+      || response.headers.get('Content-Type')?.split(';')[0] !== type || response.headers.get('Content-Length') !== '1') {
+      await response.body?.cancel()
+      throw new Error('媒体分段响应与原件不符，请刷新页面或检查代理设置。')
+    }
+    if ((await response.arrayBuffer()).byteLength !== 1 || this.token !== token) throw new Error('媒体或会话已变化，请重新打开。')
+    signal.throwIfAborted()
+    return url.href
+  }
+
   /** 下载二进制响应并复用统一的认证、错误与会话失效处理。 */
   async download(path: string, signal?: AbortSignal): Promise<Blob> {
     const requestToken = this.token

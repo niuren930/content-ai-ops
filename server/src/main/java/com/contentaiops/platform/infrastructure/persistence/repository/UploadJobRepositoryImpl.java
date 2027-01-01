@@ -33,6 +33,11 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
         this.mapper = mapper;
     }
 
+    /** 获取当前可续传的已核对字节数。 */
+    @Override
+    public Long receivedPartBytes(UUID ws, UUID id) {
+        return mapper.receivedPartBytes(ws, id);
+    }
     /** 读取冻结的准备请求大小，原有任务允许空值。 */
     @Override
     public Long declaredSize(UUID workspaceId, UUID jobId) {
@@ -66,6 +71,7 @@ public class UploadJobRepositoryImpl implements UploadJobRepository {
     @Override
     public void closeBatch(UUID workspaceId, UUID batchId) {
         mapper.closeBatch(workspaceId, batchId);
+        mapper.discardBatchParts(workspaceId, batchId);
     }
     /** 查询当前批次是否仍接受文件。 */
     @Override

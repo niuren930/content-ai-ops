@@ -1,10 +1,17 @@
+import type { IndustryInsights, IndustryQuery, IndustryAnswer } from '../types/insights'
+import type { QualityCheck, IndustryChange, IndustryChoice, IndustryModule, IndustryPreview, IndustryReceipt } from '../types/industry'
+import { reportApi } from './reports'
 import type { FileLifecycleStatus, FileLifecycleView, FileRetentionPolicy, WorkspaceUploadPolicy, UploadTransferOptions } from '../types/api'
 import type {
   Asset,
   AssetFolder,
+  ContentTypeRule,
   TeamFolder,
   AssetMark,
   AssetFile,
+  FileTextSearch,
+  KnowledgeAnswer,
+  KnowledgeReference,
   AuditEvent,
   LoginResponse,
   Member,
@@ -16,6 +23,7 @@ import type {
   CustomRole, RoleDraft, RoleCatalog,
   AssetVersion,
   VersionContent,
+  MetadataSuggestion,
   VersionDecision,
   ReviewerOption,
   PageResult,
@@ -32,6 +40,9 @@ import type {
   Gap,
   WorkOrder,
   WorkOrderStatus,
+  ProductionQuery,
+  ProductionReport,
+  UsageReport,
   WorkOrderDetail,
   WorkOrderCandidate,
   WorkOrderPath,
@@ -46,6 +57,7 @@ import type {
   CatalogView,
   ClaimView,
   ClaimCount,
+  TargetProgress, WorkspaceUnit, UnitProgress, InboxNotice, InboxFilter,
   ClaimQuery,
   ClaimEvent,
   FeedbackView,
@@ -65,6 +77,7 @@ import type {
   ImportJobStatus,
   ImportAction,
 } from '../types/api'
+import { hashParts, partBytes, sendParts } from './uploadParts'
 import type { ApiClient } from './client'
 
 /** 注册接口请求体。 */
@@ -96,6 +109,12 @@ export interface PlanPayload {
 
 /** 创建或修改需求时提交的不可变修订字段。 */
 export interface RequirementPayload {
+  /** 行业需求编辑时看到的规则绑定代次。 */
+  bindingEpoch?: number
+  /** 更新时省略保留旧条件，空对象清除条件。 */
+  matchFields?: Record<string, string>
+  /** 更新时省略沿用现有的独占设置。 */
+  exclusive?: boolean
   stableKey?: string
   status?: RequirementStatus
   title: string
@@ -124,6 +143,8 @@ export interface CreateWorkOrderPayload {
 
 /** 提交不可变制作稿件。 */
 export interface DeliverablePayload {
+  /** 制作人补充的行业事实，派单条件保持不变。 */
+  businessFields?: Record<string, string>
   lockVersion: number
   title: string
   fileIds: string[]
@@ -178,8 +199,11 @@ export interface ReceiptPayload {
 
 /** 封装平台全部业务接口，统一维护路径与请求体结构。 */
 export class PlatformApi {
-  /** 注入底层 HTTP 客户端。 */
-  constructor(private readonly client: ApiClient) {}
+  /** 所有报告请求沿用同一登录会话。 */
+  reports(workspaceId: string) { return reportApi(this.client, workspaceId) }
+
+  /** 播放时取当前已确认的账号标识，防止另一标签页变更 Cookie 后沿用旧页面。 */
+  constructor(private readonly client: ApiClient, private readonly viewer: () => string | undefined = () => undefined) {}
 
   /** 仅用于展示检查能力，禁止从健康状态推断单个文件可用。 */
   scanConfig() {
@@ -412,8 +436,36 @@ export class PlatformApi {
     })
   }
 
+  /** 顶栏只查询当前账号在该空间的未读数量。 */
+  unreadNotices(workspaceId: string) {
+    return this.client.request<number>('/workspaces/' + workspaceId + '/inbox/unread', { cache: 'no-store' })
+  }
+
+  /** 通过服务端业务时钟和实时权限读取一页消息。 */
+  inbox(workspaceId: string, filter: InboxFilter | 'EXPIRING' | 'EXPIRING_SOON' | 'EXPIRED', page: number, size: number) {
+    const query = new URLSearchParams({ filter, page: String(page), size: String(size) })
+    return this.client.request<PageResult<InboxNotice>>('/workspaces/' + workspaceId + '/inbox?' + query, { cache: 'no-store' })
+  }
+
+  /** 按已展示的键标记本人已读，实际业务处理仍需单独提交。 */
+  readNotices(workspaceId: string, keys: string[]) {
+    return this.client.request<null>('/workspaces/' + workspaceId + '/inbox/read', { method: 'POST', body: JSON.stringify({ keys }) })
+  }
+
+  /** 定位早于首屏的版本时也须由服务端重新校验读取范围。 */
+  getVersion(workspaceId: string, assetId: string, versionId: string) {
+    return this.client.request<AssetVersion>('/workspaces/' + workspaceId + '/assets/' + assetId + '/versions/' + versionId, { cache: 'no-store' })
+  }
+
   listVersions(workspaceId: string, assetId: string, page = 0) {
     return this.client.request<PageResult<AssetVersion>>(`/workspaces/${workspaceId}/assets/${assetId}/versions?page=${page}&size=50`)
+  }
+
+  /** 建议按精确版本和附件生成，不提交文件正文、地址或身份。 */
+  suggestMetadata(workspaceId: string, assetId: string, versionId: string, fileId: string, signal: AbortSignal) {
+    return this.client.request<MetadataSuggestion>(`/workspaces/${workspaceId}/assets/${assetId}/versions/${versionId}/files/${fileId}/metadata-suggestions`, {
+      method: 'POST', signal, cache: 'no-store',
+    })
   }
 
   createVersion(workspaceId: string, assetId: string, requestKey: string, content: VersionContent, previousVersionId: string | null) {
@@ -427,6 +479,11 @@ export class PlatformApi {
     return this.client.request<AssetVersion>(`/workspaces/${workspaceId}/assets/${assetId}/versions/${versionId}/${action}`, {
       method: 'POST', body: JSON.stringify(body),
     })
+  }
+
+  /** 读取当前有权查看的具体版本的专业检查结果。 */
+  qualityChecks(workspaceId: string, assetId: string, versionId: string) {
+    return this.client.request<QualityCheck[]>('/workspaces/' + workspaceId + '/assets/' + assetId + '/versions/' + versionId + '/quality-checks', { cache: 'no-store' })
   }
 
   versionDecisions(workspaceId: string, assetId: string, versionId: string, page = 0) {
@@ -484,6 +541,31 @@ export class PlatformApi {
     return this.client.download(`/workspaces/${workspaceId}/assets/${assetId}/files/${fileId}/preview${thumbnail ? '?thumbnail=true' : ''}`, signal)
   }
 
+  /** 为当前附件构造仅在同源登录会话有效的播放地址，不把登录凭据交给播放器。 */
+  async playbackSource(file: AssetFile, signal: AbortSignal) {
+    const viewer = this.viewer()
+    if (!viewer || !['audio/mpeg', 'video/mp4'].includes(file.mimeType)) throw new Error('请重新登录并选择音视频附件。')
+    const params = new URLSearchParams({ viewer, revision: String(file.storageRevision) })
+    const path = `/workspaces/${file.workspaceId}/assets/${file.assetId}/files/${file.fileId}/playback?${params}`
+    return this.client.playback(path, file.mimeType, file.sizeBytes, signal)
+  }
+
+  /** 查询正式版引文，原问题不进入 URL、浏览器缓存或自动重试。 */
+  askLibrary(workspaceId: string, question: string, useModel: boolean, signal: AbortSignal, reference?: KnowledgeReference, hybrid = false) {
+    // 即便调用方传入整条引文，也只提交限定范围所需的四个坐标。
+    const source = reference && { assetId: reference.assetId, versionId: reference.versionId, fileId: reference.fileId, revision: reference.revision }
+    return this.client.request<KnowledgeAnswer>('/workspaces/' + workspaceId + '/library/answers', {
+      method: 'POST', body: JSON.stringify({ question, useModel, source, hybrid: hybrid || undefined }), cache: 'no-store', signal,
+    })
+  }
+
+  /** 正文关键词仅放请求体，不通过 URL、自动建议或缓存传递。 */
+  searchFileText(workspaceId: string, keyword: string, page: number, size: number, signal: AbortSignal, currentOnly = false) {
+    const params = new URLSearchParams({ page: String(page), size: String(size) })
+    return this.client.request<FileTextSearch>('/workspaces/' + workspaceId + '/library/text-search?' + params,
+      { method: 'POST', body: JSON.stringify({ keyword, currentOnly }), signal, cache: 'no-store' })
+  }
+
   /** 分页查询指定资产关联的文件。 */
   listAssetFiles(workspaceId: string, assetId: string, page = 0, size = 50) {
     return this.client.request<PageResult<AssetFile>>(
@@ -511,6 +593,39 @@ export class PlatformApi {
     return this.client.request<PageResult<Member>>(
       `/workspaces/${workspaceId}/members?page=${page}&size=${size}`,
     )
+  }
+
+  /** 当前成员读取资料类型，不缓存其他空间的配置。 */
+  contentTypes(workspaceId: string) {
+    return this.client.request<ContentTypeRule[]>(`/workspaces/${workspaceId}/content-types`)
+  }
+
+  /** 按上次读取的修订号追加类型定义，冲突时由管理员重新核对。 */
+  saveContentType(workspaceId: string, rule: ContentTypeRule) {
+    return this.client.request<ContentTypeRule>(`/workspaces/${workspaceId}/content-types`, {
+      method: 'POST', body: JSON.stringify(rule),
+    })
+  }
+
+  /** 按页读取组织单位，不能由受众组名推测。 */
+  units(workspaceId: string, page: number, size: number) {
+    return this.client.request<PageResult<WorkspaceUnit>>(`/workspaces/${workspaceId}/units?page=${page}&size=${size}`)
+  }
+
+  /** 新建时仅提交名称，改名或调整状态明确提交旧版本。 */
+  saveUnit(workspaceId: string, name: string, unit?: WorkspaceUnit) {
+    const body = unit ? { name, enabled: unit.enabled, lockVersion: unit.lockVersion } : { name }
+    return this.client.request<WorkspaceUnit>('/workspaces/' + workspaceId + '/units' + (unit ? '/' + unit.id : ''), {
+      method: unit ? 'PUT' : 'POST', body: JSON.stringify(body),
+    })
+  }
+
+  /** 使用原始选择中的成员版本，禁止提交角色、权限和受众。 */
+  changeUnitMembers(workspaceId: string, unit: WorkspaceUnit, assign: boolean, selection: Member[]) {
+    const members = selection.map(({ userId, lockVersion }) => ({ userId, lockVersion }))
+    return this.client.request<null>('/workspaces/' + workspaceId + '/units/' + unit.id + '/members', {
+      method: 'POST', body: JSON.stringify({ lockVersion: unit.lockVersion, assign, members }),
+    })
   }
 
   /** 读取当前空间角色目录，服务端复核成员管理权限。 */
@@ -577,6 +692,11 @@ export class PlatformApi {
     return this.client.request<PageResult<Plan>>(`/workspaces/${workspaceId}/plans?page=${page}&size=${size}`)
   }
 
+  /** 分发时重新核对指定计划的锁版本，避免误启用他人改动的草稿。 */
+  getPlan(workspaceId: string, planId: string) {
+    return this.client.request<Plan>(`/workspaces/${workspaceId}/plans/${planId}`)
+  }
+
   createPlan(workspaceId: string, requestKey: string, payload: PlanPayload) {
     return this.client.request<Plan>(`/workspaces/${workspaceId}/plans`, {
       method: 'POST', headers: { 'Idempotency-Key': requestKey }, body: JSON.stringify(payload),
@@ -593,6 +713,30 @@ export class PlatformApi {
     return this.client.request<Plan>(`/workspaces/${workspaceId}/plans/${planId}/activate`, {
       method: 'POST', body: JSON.stringify({ lockVersion }),
     })
+  }
+
+  /** 仅工作空间管理员可查看装配及启用状态。 */
+  industryModules(workspaceId: string) {
+    return this.client.request<IndustryModule[]>('/workspaces/' + workspaceId + '/extensions', { cache: 'no-store' })
+  }
+
+  /** 预检仅记录操作和影响范围。 */
+  previewIndustry(workspaceId: string, key: string, change: IndustryChange) {
+    return this.client.request<IndustryPreview>('/workspaces/' + workspaceId + '/extensions/' + encodeURIComponent(key) + '/preview', {
+      method: 'POST', body: JSON.stringify(change),
+    })
+  }
+
+  /** 提交唯一预检标识及并发前置条件，网络重发沿用同一键。 */
+  confirmIndustry(workspaceId: string, preview: IndustryPreview, key: string) {
+    return this.client.command<IndustryReceipt>('/workspaces/' + workspaceId + '/extensions/' + encodeURIComponent(preview.key) + '/' + preview.action.toLowerCase(), {
+      method: 'POST', headers: { 'If-Match': '"' + preview.epoch + '"' }, body: JSON.stringify({ previewId: preview.previewId }),
+    }, key)
+  }
+
+  /** 计划维护人员只获得本空间已启用的规则。 */
+  industryChoices(workspaceId: string) {
+    return this.client.request<IndustryChoice[]>('/workspaces/' + workspaceId + '/plans/industry-rules', { cache: 'no-store' })
   }
 
   listRequirements(workspaceId: string, planId: string, page = 0, size = 50) {
@@ -615,12 +759,24 @@ export class PlatformApi {
   }
 
   getCoverage(workspaceId: string, planId: string) {
-    return this.client.request<CoverageView>(`/workspaces/${workspaceId}/plans/${planId}/coverage`)
+    return this.client.request<CoverageView>(`/workspaces/${workspaceId}/plans/${planId}/coverage`, { cache: 'no-store' })
   }
 
   recalculateCoverage(workspaceId: string, planId: string, requestKey: string) {
     return this.client.request<CoverageView>(`/workspaces/${workspaceId}/plans/${planId}/coverage/recalculate`, {
       method: 'POST', headers: { 'Idempotency-Key': requestKey },
+    })
+  }
+
+  /** 只读指定计划内原始批次的指标与证据。 */
+  industryInsights(workspaceId: string, planId: string, runId: string) {
+    return this.client.request<IndustryInsights>('/workspaces/' + workspaceId + '/plans/' + planId + '/coverage/runs/' + runId + '/industry-insights', { cache: 'no-store' })
+  }
+
+  /** 明确传递只读查询和当前分组，禁止缓存复用。 */
+  queryIndustry(workspaceId: string, planId: string, runId: string, query: IndustryQuery) {
+    return this.client.request<IndustryAnswer>('/workspaces/' + workspaceId + '/plans/' + planId + '/coverage/runs/' + runId + '/industry-tools', {
+      method: 'POST', body: JSON.stringify(query), cache: 'no-store',
     })
   }
 
@@ -634,6 +790,13 @@ export class PlatformApi {
     return this.client.request<PageResult<Gap>>(
       `/workspaces/${workspaceId}/plans/${planId}/gaps?page=${page}&size=${size}`,
     )
+  }
+
+  /** 制作指标与看板共用来源范围，汇总与本页任务证据由一次请求取得。 */
+  productionReport(workspaceId: string, query: ProductionQuery, page = 0, size = 10, signal?: AbortSignal) {
+    const params = new URLSearchParams({ period: query.period, focus: query.focus, page: String(page), size: String(size) })
+    if (query.typeCode) params.set('typeCode', query.typeCode)
+    return this.client.request<ProductionReport>('/workspaces/' + workspaceId + '/work-orders/report?' + params, { cache: 'no-store', signal })
   }
 
   listWorkOrders(workspaceId: string, status: WorkOrderStatus | '' = '', page = 0, size = 50, overview = false) {
@@ -774,9 +937,27 @@ export class PlatformApi {
     return this.client.request<PageResult<ClaimView>>(`/workspaces/${workspaceId}/claims?${params}`)
   }
 
+  /** 清单使用率仅统计冻结的应领人员，返回当前修订供调用方核验。 */
+  usageReport(workspaceId: string, releaseId: string, signal?: AbortSignal) {
+    return this.client.request<UsageReport>('/workspaces/' + workspaceId + '/claims/usage?' + new URLSearchParams({ releaseId }), { cache: 'no-store', signal })
+  }
+
   /** 仅在展开清单统计时汇总领取，不读取领取文件和事件。 */
   claimReport(workspaceId: string, releaseId: string) {
     return this.client.request<ClaimCount[]>(`/workspaces/${workspaceId}/claims/report?releaseId=${releaseId}`)
+  }
+
+  /** 分页核对当前清单开放时的应领名单，成员详情由服务端单独授权。 */
+  targetProgress(workspaceId: string, releaseId: string, page: number, size: number) {
+    const params = new URLSearchParams({ releaseId, page: String(page), size: String(size) })
+    return this.client.request<TargetProgress>(`/workspaces/${workspaceId}/claims/targets?${params}`)
+  }
+
+  /** 按开放时的单位归属和同一人的整包完成情况汇总。 */
+  unitProgress(workspaceId: string, releaseId: string, page: number, size: number, filter?: 'NO_RECIPIENT' | 'INCOMPLETE' | 'NO_CONFIRMATION' | 'NOT_ALL_CONFIRMED') {
+    const params = new URLSearchParams({ releaseId, page: String(page), size: String(size) })
+    if (filter) params.set('filter', filter)
+    return this.client.request<UnitProgress>('/workspaces/' + workspaceId + '/claims/unit-targets?' + params, { cache: 'no-store' })
   }
 
   getClaim(workspaceId: string, claimId: string) {
@@ -819,7 +1000,7 @@ export class PlatformApi {
   feedbackReport(workspaceId: string, period: number, source: FeedbackQuery['source']) {
     const params = new URLSearchParams({ period: String(period) })
     if (source) params.set('source', source)
-    return this.client.request<FeedbackSummary>(`/workspaces/${workspaceId}/feedback/report?${params}`)
+    return this.client.request<FeedbackSummary>(`/workspaces/${workspaceId}/feedback/report?${params}`, { cache: 'no-store' })
   }
 
   createFeedback(
@@ -892,12 +1073,33 @@ export class PlatformApi {
   private async managedUpload(workspaceId: string, file: File, batchId: string, options: UploadTransferOptions): Promise<UploadJob> {
     const traceId = crypto.randomUUID()
     const headers = { 'X-Trace-Id': traceId }
-    const job = await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/prepare`, {
+    const hashes = options.resumeJob || file.size > partBytes ? await hashParts(file, options) : null
+    const job = options.resumeJob ?? await this.client.request<UploadJob>(`/workspaces/${workspaceId}/upload-jobs/prepare`, {
       method: 'POST', signal: options.signal,
       headers: { ...headers, 'Idempotency-Key': options.prepareKey ?? crypto.randomUUID() },
       body: JSON.stringify({ batchId, originalName: file.name, declaredMimeType: file.type, declaredSizeBytes: file.size, retryOfJobId: options.retryOfJobId }),
     })
     options.onPrepared?.(job)
+    if (hashes && ['QUEUED', 'RETRYING', 'UPLOADING'].includes(job.status)) {
+      const root = `/workspaces/${workspaceId}/upload-jobs/${job.id}`
+      try {
+        if (job.status !== 'UPLOADING') {
+          const started = await this.client.request<UploadJob>(root + '/start', { method: 'POST', headers, signal: options.signal })
+          options.onStatus?.(started)
+        }
+        return await sendParts(this.client, root, job, file, hashes, options, traceId)
+      } catch (error) {
+        // 暂停或断网均保留清单。仅查询回执，不能用普通中断接口清除断点。
+        if (!options.signal?.aborted) {
+          const updated = await this.getUploadJob(workspaceId, job.id).catch(() => null)
+          if (updated) {
+            options.onStatus?.(updated)
+            if (['READY_FOR_CONFIRM', 'IMPORTED'].includes(updated.status)) return updated
+          }
+        }
+        throw error
+      }
+    }
     // 同键查询可能取回已结束的任务，不能再次启动、传输或中断该任务。
     if (!['QUEUED', 'RETRYING'].includes(job.status)) {
       if (['UPLOADING', 'UPLOADED', 'CHECKING'].includes(job.status)) throw new Error('任务仍在处理中，请稍后刷新状态')

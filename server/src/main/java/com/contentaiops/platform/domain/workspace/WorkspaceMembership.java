@@ -17,6 +17,7 @@ import java.util.UUID;
  * @param deniedPermissions 成员显式拒绝项，与空间开关分开保存
  * @param enabledFeatures 当前工作空间开启的功能快照
  * @param lockVersion 成员配置并发版本
+ * @param unitId 本空间内的组织归属，未分配时为空，不参与授权
  */
 public record WorkspaceMembership(
         UUID workspaceId,
@@ -28,7 +29,33 @@ public record WorkspaceMembership(
         Set<String> audienceGroups,
         Set<WorkspacePermission> deniedPermissions,
         long lockVersion,
-        Set<WorkspaceFeature> enabledFeatures) {
+        Set<WorkspaceFeature> enabledFeatures,
+        UUID unitId) {
+    /** 未载入组织归属时沿用原有授权边界。 */
+    public WorkspaceMembership(
+            UUID workspaceId,
+            UUID userId,
+            String username,
+            String displayName,
+            Set<WorkspaceRole> roles,
+            MembershipStatus status,
+            Set<String> audienceGroups,
+            Set<WorkspacePermission> deniedPermissions,
+            long lockVersion,
+            Set<WorkspaceFeature> enabledFeatures) {
+        this(
+                workspaceId,
+                userId,
+                username,
+                displayName,
+                roles,
+                status,
+                audienceGroups,
+                deniedPermissions,
+                lockVersion,
+                enabledFeatures,
+                null);
+    }
 
     /** 兼容未附带空间快照的成员配置，历史空间默认开放全部模块。 */
     public WorkspaceMembership(
@@ -174,6 +201,13 @@ public record WorkspaceMembership(
     public boolean belongsToAudience(String audience) {
         // 受众匹配前去除首尾空白，只有显式分配才返回 true
         return audience != null && audienceGroups.contains(audience.trim());
+    }
+
+    /** 统计基线只纳入可自行查看且可领取的在组成员，后续访问仍按当前授权判断。 */
+    public boolean expectedRecipient(String audience) {
+        return belongsToAudience(audience)
+                && allows(WorkspacePermission.CLAIM_READ)
+                && allows(WorkspacePermission.CLAIM_USE);
     }
 
     /** 单成员受众组数量上限，单人和批量分配共用。 */

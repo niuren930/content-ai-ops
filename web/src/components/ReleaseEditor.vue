@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ReleasePlanSetup from './ReleasePlanSetup.vue'
+import { channelLabel, purposes, typeLabel } from '../constants/contentDictionary'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { errorMessageOf } from '../api/feedback'
 import { collectPages } from '../api/pagination'
@@ -19,6 +21,8 @@ const props = defineProps<{
   permissions: WorkspacePermission[]
   /** 仅允许修订打开表单时选中的草稿。 */
   draft: ReleaseView | null
+  /** 版本详情内的快捷入口只预填该正式版本。 */
+  initialVersion?: AssetVersion
 }>()
 const emit = defineEmits<{
   (event: 'saved', value: ReleaseView): void
@@ -26,10 +30,18 @@ const emit = defineEmits<{
 }>()
 const busy = defineModel<boolean>('busy', { required: true })
 const zone = props.draft?.revision.timezone || props.timezone || 'UTC'
-const canReadAssets = props.permissions.includes('ASSET_READ')
+const canReadAssets = computed(() => props.permissions.includes('ASSET_READ'))
+/** 预填数据仅在创建时使用，不修改旧清单。 */
+const initial = !props.draft && props.initialVersion?.workspaceId === props.workspaceId && props.initialVersion.status === 'PUBLISHED'
+  && props.initialVersion.licenseStatus === 'VERIFIED' && props.initialVersion.publication ? props.initialVersion : undefined
 const plans = ref<Plan[]>([])
 const assets = ref<Asset[]>([])
-const selectedItems = ref<ReleaseItem[]>([...(props.draft?.items ?? [])])
+/** 从可读版本快照提取清单行，不将来源证据带入发布请求。 */
+function releaseItem(current: AssetVersion): ReleaseItem {
+  return { id: current.id, assetId: current.assetId, assetVersionId: current.id,
+    title: current.content.title, typeCode: current.content.typeCode }
+}
+const selectedItems = ref<ReleaseItem[]>(initial ? [releaseItem(initial)] : [...(props.draft?.items ?? [])])
 const selectedAssetId = ref('')
 const selectedVersionId = ref('')
 const version = ref<AssetVersion>()
@@ -41,6 +53,17 @@ const searching = ref(false)
 const loadingVersion = ref(false)
 const assetError = ref('')
 const planError = ref('')
+/** 列表读取完成前不允许创建，避免迟到的列表覆盖刚启用的计划。 */
+const plansLoaded = ref(false)
+/** 一次发放只快捷创建一份计划。 */
+const prepared = ref(false)
+/** 只接收当前空间且匹配正式版的启用计划。 */
+function usePreparedPlan(plan: Plan) {
+  if (!live || plan.workspaceId !== props.workspaceId || plan.status !== 'ACTIVE' || !matchesPublication(plan)) return
+  plans.value = [plan, ...plans.value.filter(item => item.id !== plan.id)]
+  releaseForm.planId = plan.id
+  prepared.value = true
+}
 const error = ref('')
 const retry = ref(0)
 const key = requestKeyForSubmission()
@@ -55,7 +78,7 @@ const releaseForm = reactive({
   /** 来源计划在追加修订时保持不变。 */
   planId: props.draft?.planId ?? '',
   /** 展示给领取成员的清单标题。 */
-  title: props.draft?.revision.title ?? '',
+  title: props.draft?.revision.title ?? initial?.content.title ?? '',
   /** 清单时区下的开放开始时间。 */
   openFrom: local(props.draft?.revision.openFrom ?? new Date().toISOString()),
   /** 结束时间不能超出计划使用窗口。 */
@@ -64,6 +87,14 @@ const releaseForm = reactive({
   note: props.draft?.revision.note ?? '',
 })
 const source = computed(() => plans.value.find(item => item.id === releaseForm.planId) ?? props.draft?.revision)
+/** 正式版快速发放仅列出核准范围覆盖完整计划窗口的启用计划，保存时由服务端再次校验。 */
+function matchesPublication(plan: Plan) {
+  if (!initial) return true
+  const scope = initial.publication
+  return scope && plan.audience === scope.audience && plan.channel === scope.channel && plan.region === scope.region
+    && plan.purpose === scope.purpose && Date.parse(plan.useFrom) >= Date.parse(scope.from)
+    && Date.parse(plan.useUntil) <= Date.parse(scope.until) && Date.parse(plan.useUntil) > Date.now()
+}
 const duplicate = computed(() => selectedItems.value.some(item => item.assetVersionId === selectedVersionId.value))
 
 /** 仅在编辑时加载范围选项，避免发布人查看回执时也读取全部计划。 */
@@ -72,8 +103,9 @@ async function loadPlans() {
   planError.value = ''
   try {
     const result = await collectPages((index, limit) => props.api.listPlans(props.workspaceId, index, limit), plan => plan.id, () => live)
-    plans.value = result.filter(plan => plan.workspaceId === props.workspaceId && plan.status === 'ACTIVE')
-    if (!props.draft) releaseForm.planId = plans.value[0]?.id ?? ''
+    plans.value = result.filter(plan => plan.workspaceId === props.workspaceId && plan.status === 'ACTIVE' && matchesPublication(plan))
+    plansLoaded.value = true
+    if (!props.draft) releaseForm.planId = initial && plans.value.length > 1 ? '' : plans.value[0]?.id ?? ''
   } catch (cause) {
     planError.value = errorMessageOf(cause)
   }
@@ -88,7 +120,7 @@ watch(() => releaseForm.planId, () => {
 /** 标题检索只返回有正式版本的资产。输入或翻页后旧选择即时失效。 */
 watch(search, () => { page.value = 0 }, { flush: 'sync' })
 watch([search, page, retry], ([title, index], previous, cleanup) => {
-  if (!canReadAssets) return
+  if (!canReadAssets.value || initial) return
   let active = true
   selectedAssetId.value = ''
   assets.value = []
@@ -150,10 +182,7 @@ watch(selectedAssetId, async (assetId, _, cleanup) => {
 function addSelectedVersion() {
   const current = version.value
   if (!current || current.id !== selectedVersionId.value || duplicate.value || selectedItems.value.length >= 100) return
-  selectedItems.value.push({
-    id: current.id, assetId: current.assetId, assetVersionId: current.id,
-    title: current.content.title, typeCode: current.content.typeCode,
-  })
+  selectedItems.value.push(releaseItem(current))
   selectedAssetId.value = ''
   error.value = ''
 }
@@ -176,6 +205,12 @@ async function submitRelease() {
     if (!openFrom || !openUntil || Date.parse(openFrom) >= Date.parse(openUntil)) throw new Error('开放结束时间必须晚于开始时间。')
     if (!source.value || !releaseForm.title.trim() || !selectedItems.value.length) throw new Error('请选择计划，填写标题并加入至少一个版本。')
     if (Date.parse(openUntil) > Date.parse(source.value.useUntil)) throw new Error('开放结束时间不能晚于计划使用结束时间。')
+    if (initial) {
+      const asset = await props.api.getAsset(props.workspaceId, initial.assetId)
+      if (!live || !canReadAssets.value || !props.permissions.includes('RELEASE_MANAGE') || !props.permissions.includes('PLAN_READ')) return
+      if (asset.workspaceId !== props.workspaceId || asset.id !== initial.assetId || asset.status === 'WITHDRAWN'
+        || asset.currentVersionId !== initial.id) throw new Error('当前正式版已变化，请取消后刷新内容，再核对要发放的版本。')
+    }
     const payload = {
       title: releaseForm.title.trim(), openFrom, openUntil, timezone: zone, note: releaseForm.note.trim(),
       items: selectedItems.value.map(item => ({ assetId: item.assetId, versionId: item.assetVersionId })),
@@ -184,7 +219,9 @@ async function submitRelease() {
     const result = draft
       ? await props.api.reviseRelease(props.workspaceId, draft.id, draft.lockVersion, payload)
       : await props.api.createRelease(props.workspaceId, key.forBody(body), body)
-    if (live) emit('saved', result)
+    if (!live) return
+    if (result.workspaceId !== props.workspaceId) throw new Error('返回的清单与当前工作空间不一致。')
+    emit('saved', result)
   } catch (cause) {
     error.value = errorMessageOf(cause)
   } finally {
@@ -194,17 +231,25 @@ async function submitRelease() {
 </script>
 
 <template>
-  <form class="panel form-stack release-form" @submit.prevent="submitRelease">
+  <form class="panel form-stack release-form" :aria-busy="busy" @submit.prevent="submitRelease">
     <div class="dist-heading">
       <h2>{{ draft ? '追加清单修订' : '创建发布清单' }}</h2>
       <button class="quiet" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
     </div>
+    <div v-if="initial?.publication" class="scope">
+      <strong>发放 v{{ initial.number }} · {{ initial.content.title }}</strong>
+      <p>{{ purposes[initial.publication.purpose] }} · {{ initial.publication.audience }} · {{ channelLabel(initial.publication.channel) }} · {{ initial.publication.region }}</p>
+      <p>仅列出上述范围内的有效计划。保存草稿后，仍须锁定清单、核验渠道并开放领取。</p>
+    </div>
+    <ReleasePlanSetup v-if="initial?.publication && plansLoaded && !prepared && permissions.includes('PLAN_MANAGE')" v-model:busy="busy"
+      :version="initial" :workspace-id="workspaceId" :api="api" :timezone="zone" @ready="usePreparedPlan" />
+    <p v-if="prepared" role="status">新计划已启用，请核对清单并保存草稿。</p>
     <h3>领取范围与排期</h3>
     <div class="config-grid">
       <label v-if="!draft">来源计划
         <select v-model="releaseForm.planId" required :disabled="busy">
           <option value="" disabled>请选择已启用计划</option>
-          <option v-for="plan in plans" :key="plan.id" :value="plan.id">{{ plan.title }} · {{ plan.audience }} · {{ plan.channel }}</option>
+          <option v-for="plan in plans" :key="plan.id" :value="plan.id">{{ plan.title }} · {{ plan.audience }} · {{ channelLabel(plan.channel) }}</option>
         </select>
       </label>
       <label>清单标题<input v-model="releaseForm.title" required maxlength="512" :disabled="busy" /></label>
@@ -213,9 +258,10 @@ async function submitRelease() {
       <label class="wide-label">修订说明<input v-model="releaseForm.note" maxlength="2000" :disabled="busy" /></label>
     </div>
     <p v-if="planError" role="alert">{{ planError }} <button class="quiet" type="button" @click="loadPlans">重试</button></p>
-    <p v-else-if="source" class="scope">{{ source.audience }} · {{ source.channel }} · {{ source.region }} · 使用至 {{ distributionTime(source.useUntil, zone) }}</p>
+    <p v-else-if="source" class="scope">{{ source.audience }} · {{ channelLabel(source.channel) }} · {{ source.region }} · 使用至 {{ distributionTime(source.useUntil, zone) }}</p>
+    <p v-else-if="initial && plansLoaded && !plans.length" class="muted">没有符合该版本范围的启用计划。{{ permissions.includes('PLAN_MANAGE') ? '请在上方新建计划。' : '请联系运营负责人安排计划。' }}</p>
     <p v-else class="muted">需要可读取的启用计划才能创建清单。</p>
-    <fieldset v-if="canReadAssets" :disabled="busy">
+    <fieldset v-if="!initial && canReadAssets" :disabled="busy">
       <legend>选择当前正式版</legend>
       <div class="picker">
         <label>搜索资产<input v-model="search" type="search" placeholder="按资产标题查找" maxlength="512" /></label>
@@ -236,12 +282,12 @@ async function submitRelease() {
       <UiPager v-if="page || more" v-model="page" :has-more="more" :count="assets.length" :size="size" />
       <p v-if="assetError" role="alert">{{ assetError }} <button type="button" class="quiet" @click="retry++">重试</button></p>
     </fieldset>
-    <p v-else class="muted">需要资产读取权限才能添加版本。</p>
+    <p v-else-if="!initial" class="muted">需要资产读取权限才能添加版本。</p>
     <h3>清单内容 · {{ selectedItems.length }} / 100</h3>
     <div v-if="!selectedItems.length" class="empty-state scope">选择资产后加入清单，锁定后将保留所选版本。</div>
     <div v-for="(item, index) in selectedItems" :key="item.assetVersionId" class="dist-row">
-      <div><strong>{{ item.title }}</strong><p class="muted">{{ item.typeCode }} · 版本 {{ item.assetVersionId.slice(0, 8) }}</p></div>
-      <button type="button" class="quiet" :disabled="busy" @click="selectedItems.splice(index, 1)">移除</button>
+      <div><strong>{{ item.title }}</strong><p class="muted">{{ typeLabel(item.typeCode) }} · 版本 {{ item.assetVersionId.slice(0, 8) }}</p></div>
+      <button v-if="!initial" type="button" class="quiet" :disabled="busy" @click="selectedItems.splice(index, 1)">移除</button>
     </div>
     <p v-if="error" class="notice" role="alert">{{ error }}</p>
     <button class="primary" type="submit" :disabled="busy || !selectedItems.length || !releaseForm.planId">{{ draft ? '保存新修订' : '保存草稿' }}</button>
@@ -249,7 +295,9 @@ async function submitRelease() {
 </template>
 
 <style scoped>
-.release-form { max-width: 980px; }
+.release-form { max-width: 980px; overflow-wrap: anywhere; }
+.dist-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.config-grid label { min-width: 0; }
 h3, legend { font-weight: 600; padding: 0; font-size: 15px; }
 fieldset { margin: 0; padding: 0; border: 0; }
 .picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: end; gap: 12px; margin-top: 10px; }

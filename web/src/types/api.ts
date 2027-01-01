@@ -2,7 +2,7 @@
 export type AuthMode = 'login' | 'register'
 
 /** 主工作区当前展示的页面标识。 */
-export type PageKey = 'overview' | 'assets' | 'uploads' | 'planning' | 'work-orders' | 'distribution' | 'feedback' | 'members' | 'settings' | 'audit'
+export type PageKey = 'overview' | 'assets' | 'uploads' | 'planning' | 'work-orders' | 'distribution' | 'feedback' | 'reports' | 'members' | 'settings' | 'audit'
 
 /** 后端统一成功响应外层结构。 */
 export interface ApiResponse<T> {
@@ -192,6 +192,97 @@ export interface AssetFile {
   createdAt: string
 }
 
+/** 问答中的受控引文，只能重新进入该版本核对原件。 */
+export interface KnowledgeSource {
+  /** 所属资产。 */
+  assetId: string
+  /** 当前有效的正式版本。 */
+  versionId: string
+  /** 版本序号。 */
+  versionNumber: number
+  /** 冻结的版本标题。 */
+  title: string
+  /** 原件标识。 */
+  fileId: string
+  /** 附件原始名称。 */
+  fileName: string
+  /** 文件存储修订。 */
+  revision: number
+  /** 提取时刻。 */
+  indexedAt: string
+  /** 规范化正文的字符位置，从一开始。 */
+  start: number
+  /** 可核对的正文，不解析为标记。 */
+  quote: string
+  /** 扫描件命中原页。 */
+  ocrPage?: number
+  /** 识别引擎报告的页内平均分。 */
+  ocrConfidence?: number
+  /** 标记该引文是否获准交由本机模型选择。 */
+  modelAllowed: boolean
+  /** 索引只提取了部分原件。 */
+  partial: boolean
+}
+
+/** 追问只复用引文坐标，正文和标题都不进入下次请求。 */
+export type KnowledgeReference = Pick<KnowledgeSource, 'assetId' | 'versionId' | 'fileId' | 'revision'>
+
+/** 只在当前问答窗口内持有的查询结果。 */
+export interface KnowledgeAnswer {
+  /** 检索路径及回退原因，独立于问答选段状态。 */
+  retrieval: 'LITERAL' | 'HYBRID' | 'NOT_READY' | 'UNAVAILABLE' | 'LIMIT'
+  /** 结果来源或未采用模型的原因。 */
+  mode: 'MATCH' | 'MODEL' | 'FALLBACK' | 'NO_ANSWER' | 'NO_PERMISSION' | 'QUOTA'
+  /** 服务器最后复核的时间。 */
+  asOf: string
+  /** 实际用于召回的关键词。 */
+  terms: string[]
+  /** 已授权引文，模型选中时第一条为推荐依据。 */
+  citations: KnowledgeSource[]
+}
+
+/** 每个可预览的资产附件关联只展示首处匹配。 */
+export interface FileTextHit {
+  /** 扫描件首处命中的原始页码，从 1 开始。 */
+  ocrPage?: number
+  /** 命中页内各词识别置信度的平均值，范围 0 至 100。 */
+  ocrConfidence?: number
+  /** 命中附件的元数据，不提供公开下载地址。 */
+  file: AssetFile
+  /** 在该空间内可见的资产标题。 */
+  assetTitle: string
+  /** 仅在当前可读的正式版本引用此附件时返回该版本号。 */
+  currentVersion?: number | null
+  /** 命中前最多 64 个字符。 */
+  before: string
+  /** 实际匹配的原始大小写。 */
+  matched: string
+  /** 命中后最多 96 个字符。 */
+  after: string
+  /** 原件文字或页数超过提取限制。 */
+  partial: boolean
+}
+/** 搜索和进度都按本人当前可预览的附件关联计算。 */
+export interface FileTextSearch {
+  /** 当前服务是否开放本机图像文字识别。 */
+  ocrEnabled?: boolean
+  /** 授权过滤后的分页，顺序为关联时间倒序。 */
+  hits: PageResult<FileTextHit>
+  /** 仅统计支持正文提取的附件类型。 */
+  coverage: {
+    /** 可搜索附件数，含部分已提取。 */
+    searchable: number
+    /** 发生截断的可搜索附件数。 */
+    partial: number
+    /** 等待首次处理或重试的附件数。 */
+    pending: number
+    /** 无文字层的附件数。 */
+    empty: number
+    /** 超限或无法提取的附件数。 */
+    failed: number
+  }
+}
+
 /** 工作空间成员信息。 */
 export type WorkspaceRole = `R_${string}` | 'OWNER' | 'ADMIN' | 'OPERATOR' | 'PRODUCER' | 'REVIEWER' | 'PUBLISHER' | 'CONSUMER' | 'VIEWER'
 export type WorkspacePermission = 'WORKSPACE_MANAGE_MEMBERS' | 'WORKSPACE_VIEW_AUDIT' | 'ASSET_READ' | 'ASSET_WRITE' | 'ASSET_REVIEW' | 'ASSET_PUBLISH' | 'ASSET_WITHDRAW' | 'FILE_READ' | 'FILE_WRITE' | 'PLAN_READ' | 'PLAN_MANAGE' | 'COVERAGE_RUN' | 'GAP_READ' | 'GAP_MANAGE' | 'WORK_ORDER_READ' | 'WORK_ORDER_CREATE' | 'WORK_ORDER_EXECUTE' | 'WORK_ORDER_MANAGE' | 'WORK_ORDER_REVIEW' | 'RELEASE_READ' | 'RELEASE_MANAGE' | 'RELEASE_CONTROL' | 'CLAIM_READ' | 'CLAIM_USE' | 'FEEDBACK_CREATE' | 'FEEDBACK_READ' | 'FEEDBACK_MANAGE' | 'EXPORT_DATA'
@@ -212,7 +303,84 @@ export interface SourceLicense {
   validUntil: string | null
 }
 
+/** 空间内受控资料类型，业务值以规范化文本保存。 */
+export interface ContentField {
+  /** 业务字段名，同时作为 CSV 列名和匹配条件键。 */
+  name: string
+  /** 录入控件和后端校验方式。 */
+  kind: 'TEXT' | 'NUMBER' | 'DATE' | 'BOOLEAN' | 'SINGLE' | 'MULTI'
+  /** 新建版本和计划需求是否必须填写。 */
+  required: boolean
+  /** 单选、多选的可用值。 */
+  options: string[]
+}
+
+/** 资料类型修订，编码在工作空间内唯一，历史对象保存创建时的定义。 */
+export interface ContentTypeRule {
+  /** 冻结的行业策略，普通类型没有绑定。 */
+  industry?: import('./industry').IndustryPolicy | null
+  /** 稳定的类型编码。 */
+  code: string
+  /** 可阅读的业务名称。 */
+  name: string
+  /** 新建时为零，编辑时提交读取到的修订号。 */
+  revision: number
+  /** 关闭后只保留历史解释能力。 */
+  enabled: boolean
+  /** 允许的字段和约束。 */
+  fields: ContentField[]
+  /** 追加的必检项，编码用于绑定证据，名称用于显示。 */
+  checks: { code: string, label: string }[]
+}
+
+/** 单份附件的整理结果。只能在用户确认后带入同一资产的修订。 */
+export interface MetadataSuggestion {
+  /** 由服务端绑定的运行标识。 */
+  id: string
+  /** 许可和原文所属版本。 */
+  versionId: string
+  /** 唯一来源附件。 */
+  fileId: string
+  /** 本机规则或模型，不混淆结果来源。 */
+  engine: 'RULES' | 'MODEL'
+  /** 模型标识或规则版本。 */
+  model: string
+  /** 本次只参考了附件开头部分。 */
+  truncated: boolean
+  /** 已经服务端核验的三类候选。 */
+  advice: {
+    /** 建议摘要原句。 */
+    summary: string
+    /** 从原文核对过的词组。 */
+    tags: string[]
+    /** 当前可选的类型，无合适类型为空串。 */
+    typeCode: string
+    /** 规范化正文中的位置，按建议顺序排列。 */
+    evidence: Array<{
+      /** 摘要、关键词或类型。 */
+      field: 'SUMMARY' | 'TAG' | 'TYPE'
+      /** 从 1 开始的首字符位置。 */
+      start: number
+      /** 连续字符数。 */
+      length: number
+      /** 本次模型自评，规则模式无分数。 */
+      confidence?: number
+    }>
+  }
+}
+
+/** 版本随登记冻结，旧数据可以没有摘要。 */
 export interface VersionContent {
+  /** 仅行业类型登记时带入所见配置代次。 */
+  bindingEpoch?: number | null
+  /** 可手工录入，也可采纳后修改。 */
+  summary?: string
+  /** 用户主动采用的整理运行，服务端再次核对权限。 */
+  suggestionId?: string
+  /** 服务端在版本创建时冻结，客户端不能替换。 */
+  typeRule?: ContentTypeRule | null
+  /** 冻结业务字段，未配置时使用空集合。 */
+  businessFields?: Record<string, string>
   title: string
   typeCode: string
   tags: string[]
@@ -260,7 +428,7 @@ export interface ReviewerOption { id: string; displayName: string }
 
 export type PlanStatus = 'DRAFT' | 'ACTIVE' | 'ENDED' | 'CANCELLED'
 export type RequirementStatus = 'ACTIVE' | 'INACTIVE'
-export type CoverageReason = 'TYPE_MISMATCH' | 'ASSET_WITHDRAWN' | 'VERSION_NOT_PUBLISHED' | 'VERSION_NOT_CURRENT' | 'LICENSE_NOT_VERIFIED' | 'LICENSE_SCOPE_MISMATCH' | 'LICENSE_PERIOD_MISMATCH' | 'FILE_NOT_READY' | 'DUPLICATE_CONTENT' | 'CAPACITY_EXCEEDED'
+export type CoverageReason = 'REVIEW_RULE_MISMATCH' | 'FIELD_MISMATCH' | 'ALREADY_ALLOCATED' | 'TYPE_MISMATCH' | 'ASSET_WITHDRAWN' | 'VERSION_NOT_PUBLISHED' | 'VERSION_NOT_CURRENT' | 'LICENSE_NOT_VERIFIED' | 'LICENSE_SCOPE_MISMATCH' | 'LICENSE_PERIOD_MISMATCH' | 'FILE_NOT_READY' | 'DUPLICATE_CONTENT' | 'CAPACITY_EXCEEDED'
 
 export interface Plan {
   id: string
@@ -285,6 +453,12 @@ export interface Plan {
 }
 
 export interface RequirementSnapshot {
+  /** 需求修订绑定的资料类型。 */
+  typeRule?: ContentTypeRule | null
+  /** 所有字段均须与版本精确匹配。 */
+  matchFields?: Record<string, string>
+  /** 同批次独占入选内容，默认允许共享。 */
+  exclusive?: boolean
   requirementId: string
   workspaceId: string
   planId: string
@@ -395,6 +569,8 @@ export interface DeadlineSnapshot {
 }
 
 export interface CoverageView {
+  /** 服务端按同一批次和独立截止证据计算，兼容旧版无指标的响应。 */
+  metrics?: ReadinessMetrics
   /** 过时结果只能参考，须重新计算。 */
   stale?: boolean
   deadlines?: DeadlineSnapshot[]
@@ -419,6 +595,10 @@ export interface WorkOrder {
   gapId: string
   path: WorkOrderPath
   title: string
+  /** 选用派单时的审核项名称，避免读取当前配置。 */
+  typeRule?: ContentTypeRule | null
+  /** 来自派单时需求修订的业务字段。 */
+  businessFields?: Record<string, string>
   typeCode: string
   formatSpec: string
   quantity: number
@@ -455,6 +635,8 @@ export interface WorkOrder {
 }
 
 export interface DeliverableVersion {
+  /** 含需求约束的不可变稿件字段。 */
+  businessFields?: Record<string, string>
   id: string
   workOrderId: string
   submissionNumber: number
@@ -490,6 +672,8 @@ export interface WorkOrderTimelineEvent {
 }
 
 export interface WorkOrderDetail {
+  /** 按稿件标识分组的专业检查历史。 */
+  qualityChecks?: Record<string, import('./industry').QualityCheck[]>
   order: WorkOrder
   deliverables: DeliverableVersion[]
   reviews: DeliverableReview[]
@@ -559,8 +743,12 @@ export interface RoleCatalog {
 }
 
 export interface Member {
+  /** 仅表示当前空间内的组织归属，不授予内容访问权。 */
+  unitId?: string | null
   /** 当前成员具备跨归属编辑资产的操作权。 */
   workspaceAssetWrite?: boolean
+  /** 同时具备全空间清单和领取读取范围，仅用于显示人员进度入口。 */
+  canReadTargetProgress?: boolean
   workspaceId: string
   userId: string
   username: string
@@ -677,6 +865,105 @@ export interface ClaimQuery {
   keyword?: string
 }
 
+/** 发布时应领成员尚缺的内容数量。 */
+export interface MissingRecipient {
+  /** 目标成员标识，重名时用于区分。 */
+  userId: string
+  /** 账号当前展示名称。 */
+  displayName: string
+  /** 从未领取的清单内容项数。 */
+  missing: number
+}
+
+/** 空间内的单层组织单位。 */
+export interface WorkspaceUnit {
+  /** 所属空间。 */
+  workspaceId: string
+  /** 单位稳定标识。 */
+  id: string
+  /** 可修改的单位名称。 */
+  name: string
+  /** 停用时不能再分配成员。 */
+  enabled: boolean
+  /** 单位设置的并发版本，成员另有各自版本。 */
+  lockVersion: number
+}
+
+/** 单位内按人、汇总时按单位去重的三种数量。 */
+interface CompletionCounts {
+  /** 应领数量。 */
+  expected: number
+  /** 领齐整包的数量。 */
+  complete: number
+  /** 确认整包的数量。 */
+  confirmed: number
+}
+/** 清单开放时单位汇总，一人完成与全员完成并列展示。 */
+export interface UnitProgress {
+  /** 未捕获归属时保留未知状态。 */
+  counts?: (CompletionCounts & {
+    /** 冻结时间。 */
+    capturedAt: string
+    /** 全员领齐的单位数。 */
+    allComplete: number
+    /** 全员确认的单位数。 */
+    allConfirmed: number
+    /** 应领但未分配单位的成员数。 */
+    unassigned: number
+  }) | null
+  /** 仅兼任成员管理员时提供各单位的人员数量。 */
+  units?: PageResult<CompletionCounts & {
+    /** 开放时的单位标识。 */
+    unitId: string
+    /** 开放时的单位名称。 */
+    name: string
+  }> | null
+}
+
+/** 站内消息只展示当前仍可见的处理动作和结果。 */
+export type NoticeKind = 'ORDER_ASSIGN' | 'ORDER_ACCEPT' | 'ORDER_DELIVER' | 'ORDER_REVISE' | 'ORDER_REVIEW' | 'ORDER_PUBLISH'
+  | 'VERSION_REVIEW' | 'VERSION_REVISE' | 'VERSION_LICENSE' | 'VERSION_PUBLISH' | 'VERSION_EXPIRY'
+  | 'RELEASE_LOCK' | 'RELEASE_OPEN' | 'RELEASE_DISPOSE' | 'CLAIM_COLLECT' | 'CLAIM_CONFIRM' | 'CLAIM_WITHDRAWN'
+  | 'FEEDBACK_HANDLE' | 'FEEDBACK_RESULT'
+/** 提醒列表可按已读或时效阶段缩小范围。 */
+export type InboxFilter = 'ALL' | 'UNREAD' | 'URGENT'
+/** 提醒跳转只传必要标识，不把标题带入 URL 或浏览器存储。 */
+export interface NoticeTarget {
+  /** 待处理事项类型。 */
+  kind: NoticeKind
+  /** 要打开的工作单、资产、清单、领取记录或反馈。 */
+  targetId: string
+  /** 版本或清单内容项的稳定标识。 */
+  detailId?: string | null
+}
+/** 业务状态改变后由服务端重新计算的个人提醒。 */
+export interface InboxNotice extends NoticeTarget {
+  /** 绑定状态和时效阶段的已读键。 */
+  key: string
+  /** 已经通过读取权限核对的标题。 */
+  title: string
+  /** 截止时刻，展示时换算至当前空间时区。 */
+  dueAt?: string | null
+  /** 由服务端时钟判断时效。 */
+  urgency: 'NORMAL' | 'SOON' | 'LATE' | 'WITHDRAWN'
+  /** 只表示该账号标记过当前状态。 */
+  read: boolean
+}
+
+/** 未捕获名单的旧清单不推断人数。 */
+export interface TargetProgress {
+  /** 开放时的基线时刻。 */
+  capturedAt: string | null
+  /** 应领人数。 */
+  expected: number | null
+  /** 已领齐人数，含后续失效的记录。 */
+  complete: number | null
+  /** 每项均有使用确认的人数。 */
+  confirmed: number | null
+  /** 仅兼任成员管理员时提供。 */
+  missing?: PageResult<MissingRecipient> | null
+}
+
 /** 单个清单内容项的可见领取情况。 */
 export interface ClaimCount {
   /** 清单内容项。 */
@@ -763,6 +1050,10 @@ export interface FeedbackQuery {
 
 /** 当前成员可见范围内的反馈汇总，不含反馈内容。 */
 export interface FeedbackSummary {
+  /** 当前状态已关闭的登记反馈占比。 */
+  closedRate?: Metric
+  /** 只统计本人提交。 */
+  personal?: boolean
   /** 空间起始自然日。 */
   start: string
   /** 空间截止自然日。 */
@@ -889,6 +1180,10 @@ export interface UploadDuplicateAsset {
 
 /** 独立上传任务及预检结果。 */
 export interface UploadJob {
+  /** 本人可续传时才返回已收到的完整分片字节数，零表示清单已登记。 */
+  receivedPartBytes?: number | null
+  /** 分片任务准备时声明的文件总字节数。 */
+  declaredSizeBytes?: number | null
   id: string
   batchId: string
   status: UploadJobStatus
@@ -1055,6 +1350,10 @@ export interface WorkspaceUploadPolicy {
 
 /** 网络上传事件与任务登记回调，切换空间时由调用方中止。 */
 export interface UploadTransferOptions {
+  /** 重选原件时沿用原任务和批次，不再发起准备请求。 */
+  resumeJob?: UploadJob
+  /** 仅在服务端已冻结原始清单后允许暂停。 */
+  onPartStage?: (stage: 'HASHING' | 'SENDING' | 'MERGING', received: number) => void
   /** 同一文件准备请求丢失回执时复用，避免产生两个排队任务。 */
   prepareKey?: string
   signal?: AbortSignal
@@ -1190,4 +1489,181 @@ export interface TaskObservation {
   requestId?: string
   /** 来源链路标识，历史数据可能缺失。 */
   traceId?: string
+}
+
+/** 稳定指标和口径版本，缺少依据时不返回数值。 */
+export interface Metric {
+  /** 指标字典键。 */
+  key: string
+  /** 计算口径版本。 */
+  version: number
+  /** 百分比、次每单或计数。 */
+  unit: 'PERCENT' | 'MEAN' | 'COUNT'
+  /** 业务数量或分子。 */
+  numerator?: number
+  /** 同范围的实际样本量。 */
+  denominator?: number
+  /** 服务端汇总并保留一位小数的值。 */
+  value?: number
+  /** 无值原因。 */
+  reason?: string
+}
+/** 服务端按业务时区确定日期边界。 */
+export type MetricPeriod = 'THIS_WEEK' | 'LAST_WEEK' | 'LAST_30_DAYS' | 'ALL'
+/** 固定观察时刻的统计窗口。 */
+export interface MetricWindow {
+  /** 所选周期。 */
+  period: MetricPeriod
+  /** 业务时区。 */
+  timezone: string
+  /** 包含起点，全部时间时省略。 */
+  from?: string
+  /** 不包含终点。 */
+  until?: string
+  /** 服务端观察时刻。 */
+  observedAt: string
+}
+/** 计划截止基线与证据完整性。 */
+export interface DeadlineResult {
+  /** 按计划时区划定的周期。 */
+  window: MetricWindow
+  /** 到期项数。 */
+  due: number
+  /** 未到期项数。 */
+  upcoming: number
+  /** 到期但缺证据项数。 */
+  unverified: number
+  /** 基线后新增项数。 */
+  added: number
+  /** 冻结的就绪份数占比。 */
+  onTime: Metric
+}
+/** 批次与历史履约各自使用独立的分母。 */
+export interface ReadinessMetrics {
+  /** 合格覆盖率。 */
+  coverage: Metric
+  /** 发放准备率。 */
+  readiness: Metric
+  /** 未就绪需求项数。 */
+  gapItems: Metric
+  /** 发放缺件数量。 */
+  gapUnits: Metric
+  /** 全计划基线。 */
+  all: DeadlineResult
+  /** 本周截止基线。 */
+  week: DeadlineResult
+}
+/** 制作报表的可追溯明细范围。 */
+export type ProductionFocus = 'DELIVERY' | 'OVERDUE' | 'LATE' | 'FIRST_REVIEW' | 'REWORK'
+/** 制作统计的查询条件。 */
+export interface ProductionQuery {
+  /** 按空间自然日划定的周期。 */
+  period: MetricPeriod
+  /** 明细条件不改变汇总。 */
+  focus: ProductionFocus
+  /** 派单时的资料类型编码。 */
+  typeCode?: string
+}
+/** 每个资料类型的汇总，按退回总次数降序。 */
+export interface ProductionTotals {
+  /** 资料类型。 */
+  typeCode: string
+  /** 应交非取消单数。 */
+  due: number
+  /** 按时交付单数。 */
+  onTime: number
+  /** 迟交已通过单数。 */
+  late: number
+  /** 已到期未合格单数。 */
+  overdue: number
+  /** 首审单数。 */
+  reviewed: number
+  /** 首次审核通过单数。 */
+  firstPassed: number
+  /** 累计退回次数。 */
+  returns: number
+  /** 首审后仍在制单数。 */
+  inProgress: number
+}
+/** 制作单证据不包含原件文字。 */
+export interface ProductionEvidence extends Pick<WorkOrder, 'id' | 'title' | 'typeCode' | 'status' | 'assigneeId' | 'dueAt'> {
+  /** 最终通过稿提交时间。 */
+  approvedSubmissionAt?: string
+  /** 首次审核时间。 */
+  firstReviewedAt?: string
+  /** 首次是否通过。 */
+  firstPassed?: boolean
+  /** 本单退回次数。 */
+  returns: number
+}
+/** 非取消应交与已首审队列分别计数。 */
+export interface ProductionReport {
+  /** 所属空间。 */
+  workspaceId: string
+  /** 时间范围。 */
+  window: MetricWindow
+  /** 本人仅有部分任务读取权。 */
+  restricted: boolean
+  /** 精确资料类型。 */
+  typeCode?: string
+  /** 当前明细范围。 */
+  focus: ProductionFocus
+  /** 按期交付率。 */
+  delivery: Metric
+  /** 首次审核通过率。 */
+  firstPass: Metric
+  /** 平均退回次数。 */
+  rework: Metric
+  /** 迟交已合格单数。 */
+  late: number
+  /** 已到期未合格单数。 */
+  overdue: number
+  /** 未到期且未通过的单数。 */
+  upcoming: number
+  /** 首审后仍在制单数。 */
+  inProgress: number
+  /** 类型排名。 */
+  byType: ProductionTotals[]
+  /** 本页证据。 */
+  evidence: PageResult<ProductionEvidence>
+  /** 本页受派人展示名。 */
+  assignees: Record<string, string>
+}
+/** 清单使用统计仅含开放时冻结人群。 */
+export interface UsageReport {
+  /** 所属空间。 */
+  workspaceId: string
+  /** 发放清单。 */
+  releaseId: string
+  /** 清单修订。 */
+  revisionId: string
+  /** 修订号。 */
+  revisionNo: number
+  /** 服务端观察时刻。 */
+  observedAt: string
+  /** 开放时名单冻结时间。 */
+  capturedAt?: string
+  /** 至少领取一项的人数占比。 */
+  claimRate: Metric
+  /** 至少确认一项的人数占比。 */
+  useRate: Metric
+  /** 至少下载一项的去重人数。 */
+  downloaded?: number
+  /** 领齐人数。 */
+  complete?: number
+  /** 确认整包人数。 */
+  allConfirmed?: number
+  /** 每项的去重用户数。 */
+  items: {
+    /** 清单项标识。 */
+    itemId: string
+    /** 冻结标题。 */
+    title: string
+    /** 领取人数。 */
+    claimed: number
+    /** 下载人数。 */
+    downloaded: number
+    /** 确认人数。 */
+    confirmed: number
+  }[]
 }

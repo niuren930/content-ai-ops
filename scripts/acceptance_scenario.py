@@ -23,9 +23,11 @@ SCAN_POLL_SECONDS = 0.1
 class Scenario:
     """保存合成对象身份与脱敏请求证据，断言失败始终带当前阶段和 trace_id。"""
 
-    def __init__(self, base_url, report):
+    def __init__(self, base_url, report, *, password=SYNTHETIC_PASSWORD):
         """接收隔离应用地址；状态只在本次进程中保存，不缓存历史授权。"""
         self.base_url = base_url
+        # 对外展示的本机演示由启动器提供本轮随机口令，自动验收仍用固定合成口令。
+        self.password = password
         self.report = report
         self.accounts = {}
         self.stage = "初始化"
@@ -40,7 +42,7 @@ class Scenario:
             raise AssertionError(f"阶段={self.stage}，trace_id={self.trace}：{description}")
         self.report["assertions"] += 1
 
-    def request(self, method, path, actor=None, body=None, expected=200, file=None, fields=None, key=None, binary=False):
+    def request(self, method, path, actor=None, body=None, expected=200, file=None, fields=None, key=None, binary=False, if_match=None):
         """发送带追踪标识的请求，报告只记路径、状态和标识，不记令牌及正文。"""
         request_id = str(uuid.uuid4())
         headers = {"X-Request-Id": request_id, "X-Trace-Id": request_id}
@@ -48,6 +50,8 @@ class Scenario:
             headers["satoken"] = self.accounts[actor]["token"]
         if key:
             headers["Idempotency-Key"] = key
+        if if_match is not None:
+            headers["If-Match"] = if_match
         data = None
         if file is not None:
             boundary = "acceptance-" + uuid.uuid4().hex
@@ -109,7 +113,7 @@ class Scenario:
     def login(self, actor):
         """重新登录固定虚构账号，恢复后不用旧会话冒充新授权。"""
         account = self.accounts[actor]
-        result = self.request("POST", "/auth/login", body={"username": account["username"], "password": SYNTHETIC_PASSWORD})
+        result = self.request("POST", "/auth/login", body={"username": account["username"], "password": self.password})
         account.update(token=result["token"], userId=result["user"]["id"])
 
     def workspace(self, prefix):
@@ -118,7 +122,7 @@ class Scenario:
             actor = prefix + "_" + role
             username = "qa_" + actor
             self.accounts[actor] = {"username": username}
-            self.request("POST", "/auth/register", body={"username": username, "password": SYNTHETIC_PASSWORD, "displayName": "合成" + ROLES[role]}, expected=201)
+            self.request("POST", "/auth/register", body={"username": username, "password": self.password, "displayName": "合成" + ROLES[role]}, expected=201)
             self.login(actor)
         workspace = self.request("POST", "/workspaces", prefix + "_admin", {"name": "合成空间" + prefix.upper(), "timezone": "UTC"}, 201)
         root = "/workspaces/" + workspace["id"]
@@ -129,18 +133,18 @@ class Scenario:
         self.request("PUT", root + "/members/" + member["userId"] + "/audiences", prefix + "_admin", {"audienceGroups": ["consultants"], "lockVersion": member["lockVersion"]})
         return root
 
-    def upload(self, name, content, actor="a_operator", batch=None, retry_of=None):
+    def upload(self, name, content, actor="a_operator", batch=None, retry_of=None, mime="text/plain"):
         """走准备、开始、真实 multipart 传输和后台扫描；不能用直接 SQL 伪造 CLEAN。"""
         root = self.ws[actor[0]]
         if batch is None:
             batch = self.request("POST", root + "/upload-batches", actor, expected=201, key=str(uuid.uuid4()))["id"]
-        preparation = {"batchId": batch, "originalName": name, "declaredMimeType": "text/plain", "declaredSizeBytes": len(content)}
+        preparation = {"batchId": batch, "originalName": name, "declaredMimeType": mime, "declaredSizeBytes": len(content)}
         if retry_of:
             preparation["retryOfJobId"] = retry_of
         job = self.request("POST", root + "/upload-jobs/prepare", actor, preparation, 201, key=str(uuid.uuid4()))
         self.request("POST", root + "/upload-jobs/" + job["id"] + "/start", actor)
         job = self.request("POST", root + "/upload-jobs/" + job["id"] + "/content", actor,
-                           file=(name, content, "text/plain"))
+                           file=(name, content, mime))
         self.check(job["status"] == "READY_FOR_CONFIRM", "传输后只进入待确认，不能直接成为正式版本")
         deadline = time.monotonic() + SCAN_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
@@ -157,10 +161,15 @@ class Scenario:
                 "purposes": [purpose], "audiences": ["consultants"], "channels": ["LOCAL"], "regions": ["CN"],
                 "validFrom": self.date(-1), "validUntil": self.date(until)}
 
-    def version(self, asset, file_id, title, kind="guide", purpose="EXTERNAL", previous=None, publish=True, until=90):
+    def version(self, asset, file_id, title, kind="guide", purpose="EXTERNAL", previous=None, publish=True, until=90, business_fields=None, extra_checks=(), binding_epoch=None):
         """运营登记、独立审核和发布负责人核验分开执行；不可变内容不原地覆盖。"""
         root = self.ws["a"] + "/assets/" + asset + "/versions"
         body = {"content": {"title": title, "typeCode": kind, "tags": [], "fileIds": [file_id], "sourceLicense": self.source(purpose, until)}}
+        # 历史版本升级演练仍发送旧请求，仅跨行业样例带入字段。
+        if binding_epoch is not None:
+            body['content']['bindingEpoch'] = binding_epoch
+        if business_fields is not None:
+            body["content"]["businessFields"] = business_fields
         if previous:
             body["previousVersionId"] = previous
         version = self.request("POST", root, "a_operator", body, 201, key=str(uuid.uuid4()))
@@ -168,7 +177,10 @@ class Scenario:
             return version
         path = root + "/" + version["id"]
         version = self.request("POST", path + "/submit", "a_operator", {"lockVersion": version["lockVersion"], "reviewerId": self.accounts["a_reviewer"]["userId"]})
-        version = self.request("POST", path + "/review", "a_reviewer", {"lockVersion": version["lockVersion"], "approved": True, "reason": "逐项核对合成内容", "checks": {"CONTENT_CORRECT": True, "FORMAT_READABLE": True, "PURPOSE_MATCH": True}})
+        # 固定检查基础项，行业用例必须显式声明期望的额外检查，不能直接按返回值全部通过。
+        checks = {"CONTENT_CORRECT": True, "FORMAT_READABLE": True, "PURPOSE_MATCH": True}
+        checks.update(dict.fromkeys(extra_checks, True))
+        version = self.request("POST", path + "/review", "a_reviewer", {"lockVersion": version["lockVersion"], "approved": True, "reason": "逐项核对合成内容", "checks": checks})
         version = self.request("POST", path + "/license", "a_publisher", {"lockVersion": version["lockVersion"], "decision": "VERIFIED", "reason": "核对虚构证据与范围"})
         return self.request("POST", path + "/publish", "a_publisher", {"lockVersion": version["lockVersion"], "scope": {"purpose": purpose, "audience": "consultants", "channel": "LOCAL", "region": "CN", "from": self.date(0), "until": self.date(min(until, 30))}})
 
@@ -351,6 +363,22 @@ class Scenario:
         self.fixtures = {"asset": first_asset, "guideVersion": v2["id"], "guideFile": revised["fileId"], "guideSha256": revised["sha256"], "orderPath": order_path, "download": download, "releasePath": release_path, "feedbackPath": feedback_path, "archivedFile": archive_job["fileId"], "otherAsset": b_asset}
         self.fixtures["invitationId"] = invitation["id"]
         return self.fixtures
+
+    def check_searchable_guide(self):
+        """核对正常调度后当前可见附件的正文，允许升级时异步补建，不将搜索词放入请求地址。"""
+        path = self.ws['a'] + '/library/text-search'
+        deadline = time.monotonic() + 45
+        while True:
+            result = self.request('POST', path, 'a_operator', {'keyword': '复习指南修订内容'})
+            hits = result['hits']['items']
+            if hits or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        self.check(len(hits) == 1 and hits[0]['file']['fileId'] == self.fixtures['guideFile']
+                   and hits[0]['file']['assetId'] == self.fixtures['asset'] and hits[0]['matched'] == '复习指南修订内容',
+                   '正文检索必须定位正式指南的准确附件')
+        self.request('POST', path, 'a_admin', {'keyword': '复习指南修订内容'}, expected=403)
+        self.request('POST', path, 'b_operator', {'keyword': '复习指南修订内容'}, expected=403)
 
     def after_restore(self, base_url, stage="新环境恢复后的 HTTP 权限与业务复查"):
         """在全新应用会话中复核固定业务身份、字节、撤回、成员停用和空间权限。"""

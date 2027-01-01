@@ -158,6 +158,15 @@ public record AssetVersion(
         return next(status, decision, reviewerId, reviewComment, publication);
     }
 
+    /** 允许整理的用途必须单独声明并经过许可核验，不能由普通发布用途推导。 */
+    public boolean allowsMetadata(UUID fileId, OffsetDateTime now) {
+        return status != VersionStatus.WITHDRAWN
+                && licenseStatus == LicenseStatus.VERIFIED
+                && content.fileIds().contains(fileId)
+                && content.sourceLicense().validAt(now)
+                && content.sourceLicense().purposes().contains("AI_METADATA");
+    }
+
     /** 仅核验通过且完整覆盖目标用途和使用时段的许可可用于发布或分发。 */
     public boolean hasVerifiedLicenseFor(PublicationScope scope) {
         return licenseStatus == LicenseStatus.VERIFIED

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SavedAssetFilters from './SavedAssetFilters.vue'
 import { workspaceTime } from '../api/time'
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import AssetViewer from './AssetViewer.vue'
@@ -13,6 +14,11 @@ import { publicationLabels, useAssetCatalog } from '../composables/useAssetCatal
 import type { PlatformApi } from '../api/platform'
 import type { Asset, AssetFile, AssetFolder, Member, TeamFolder } from '../types/api'
 
+/** 用户主动切换后才加载正文检索，不把输入写入目录筛选。 */
+const FileTextSearch = defineAsyncComponent(() => import('./FileTextSearch.vue'))
+/** 单独保留目录状态，搜索不会修改上传位置。 */
+const searchingText = ref(false)
+
 /** 目录工具只在进入内容库后加载。 */
 const AssetOrganizer = defineAsyncComponent(() => import('./AssetOrganizer.vue'))
 
@@ -25,6 +31,8 @@ const props = withDefaults(defineProps<{
   workspaceId?: string
   /** 从首页或其他业务页带入当前空间的标题搜索。 */
   initialQuery?: string
+  /** 消息指定的版本入口编号，仅用于打开对应资产的版本分区。 */
+  versionEntry?: number
   /** 当前空间的成员身份和可用受众。 */
   member?: Member
   /** 受众组输入建议来自已授权的成员列表。 */
@@ -107,6 +115,21 @@ watch([() => props.selectedAssetId, loading], ([id, pending], [previous]) => {
   ;(original ?? searchInput.value)?.focus()
 }, { flush: 'post' })
 
+/** 只在身份与工作空间一致且能读取附件时提供正文搜索。 */
+const canSearchText = computed(() => props.canReadFiles && props.member?.status === 'ACTIVE' && props.member.workspaceId === props.workspaceId && !!props.api && !!props.workspaceId)
+watch([canSearchText, () => props.member?.userId, () => props.workspaceId], () => { searchingText.value = false })
+/** 下拉选项与本机筛选校验共用同一份后缀白名单。 */
+const extensions = ['pdf','docx','pptx','xlsx','csv','txt','md','png','jpg','jpeg','webp','mp4','mp3','wav']
+/** 文件权限变动会影响文件名检索和后缀过滤，重新按当前权限读取目录。 */
+watch(() => props.canReadFiles, allowed => {
+  if (!allowed) extension.value = ''
+  retry.value++
+})
+/** 相同条件重新套用时也要重新向服务端复核。 */
+function applySavedFilter() {
+  page.value = 0
+  retry.value++
+}
 const grid = ref(false)
 /** 个人文件夹与详情路由分离，返回列表时保留目录和选择。 */
 const folder = ref<AssetFolder>()
@@ -205,10 +228,16 @@ function submitAsset() {
       </div>
     </div>
 
-    <button v-if="api && workspaceId && !selecting" class="secondary mobile-directory" type="button" :aria-expanded="directoryOpen" @click="directoryOpen = !directoryOpen">
+    <div v-if="canSearchText && !selecting" class="search-modes" role="group" aria-label="查找方式">
+      <button type="button" class="quiet" :aria-pressed="!searchingText" @click="searchingText = false">浏览内容库</button>
+      <button type="button" class="quiet" :aria-pressed="searchingText" @click="searchingText = true"><UiIcon name="search" />搜正文</button>
+    </div>
+    <FileTextSearch v-if="canSearchText && searchingText && api && workspaceId" :workspace-id="workspaceId" :api="api" :active="!selectedAssetId"
+      :initial-query="query" :file-busy="fileBusy" @detail="emit('selectAsset', $event)" @download="emit('downloadAssetFile', $event)" />
+    <button v-if="api && workspaceId && !selecting && !searchingText" class="secondary mobile-directory" type="button" :aria-expanded="directoryOpen" @click="directoryOpen = !directoryOpen">
       <UiIcon name="assets" />{{ directoryOpen ? '收起目录' : '目录与整理' }}
     </button>
-    <div class="library-layout" :class="{ browsing: api && workspaceId && !selecting, opened: directoryOpen }">
+    <div v-show="!searchingText" class="library-layout" :class="{ browsing: api && workspaceId && !selecting, opened: directoryOpen }">
     <AssetOrganizer v-if="api && workspaceId" v-model:team="team" :member="member" :members="members" :key="workspaceId" :workspace-id="workspaceId" :api="api"
       :items="items" :pending="loading || !!error" v-model:scope="scope" v-model:folder="folder"
       v-model:selecting="selecting" v-model:selected="selected" v-model:saving="saving" @refresh="retry++" />
@@ -222,7 +251,7 @@ function submitAsset() {
     <div class="asset-filters">
       <div class="search-field">
         <UiIcon name="search" />
-        <input ref="searchInput" v-model="query" type="search" maxlength="512" :aria-label="member ? '搜索内容库' : '搜索内容标题'" :placeholder="member ? (canReadFiles ? '标题、标签或文件名' : '标题或标签') : '搜索内容标题'" />
+        <input ref="searchInput" v-model="query" type="search" maxlength="512" :aria-label="member ? '搜索内容库' : '搜索内容标题'" :placeholder="member ? (canReadFiles ? '标题、标签、业务字段或文件名' : '标题、标签或业务字段') : '搜索内容标题'" />
       </div>
       <select v-model="filter" aria-label="筛选资产状态">
         <option value="">全部状态</option>
@@ -230,7 +259,7 @@ function submitAsset() {
       </select>
       <select v-if="member && canReadFiles" v-model="extension" aria-label="文件类型">
         <option value="">全部类型</option>
-        <option v-for="ext in ['pdf','docx','pptx','xlsx','csv','txt','md','png','jpg','jpeg','webp','mp4','mp3','wav']" :key="ext" :value="ext">{{ ext.toUpperCase() }}</option>
+        <option v-for="ext in extensions" :key="ext" :value="ext">{{ ext.toUpperCase() }}</option>
       </select>
       <select v-show="scope !== 'recent'" v-model="sort" aria-label="资产排序">
         <option value="NEWEST">最新创建</option>
@@ -242,6 +271,9 @@ function submitAsset() {
         <button type="button" title="网格视图" aria-label="网格视图" :aria-pressed="grid" @click="grid = true"><UiIcon name="overview" /></button>
       </div>
     </div>
+    <SavedAssetFilters v-if="member?.status === 'ACTIVE' && workspaceId && member.workspaceId === workspaceId && !selecting" :workspace-id="workspaceId" :user-id="member.userId"
+      :can-read-files="canReadFiles" :extensions="extensions" v-model:query="query" v-model:label="label" v-model:filter="filter" v-model:sort="sort"
+      v-model:extension="extension" @applied="applySavedFilter" />
     <div v-if="label" class="labels active-label"><button type="button" @click="label = ''">标签 · {{ label }} ×</button></div>
     <AssetViewer v-if="api && workspaceId && canReadFiles && !selectedAssetId && slides.length" ref="viewer"
       :api="api" :workspace-id="workspaceId" :files="slides" :thumbs="thumbs" catalog :busy="fileBusy"
@@ -348,7 +380,7 @@ function submitAsset() {
     <div v-if="detailError" class="panel empty-state" role="alert">
       {{ detailError }}<button class="secondary" type="button" @click="emit('retryDetail')">重试</button>
     </div>
-    <AssetDetailPanel v-else-if="selectedAsset && selectedAsset.id === selectedAssetId" :key="selectedAssetId"
+    <AssetDetailPanel v-else-if="selectedAsset && selectedAsset.id === selectedAssetId" :key="selectedAssetId + '/' + (versionEntry || 0)" :start-versions="!!versionEntry"
       :asset="selectedAsset" :timezone="timezone" :simple="simple" :api="api" :workspace-id="workspaceId" :writable="canCreate" @renamed="emit('renamed', $event)" :asset-files-error="assetFilesError" :asset-files="assetFiles" :asset-files-has-more="assetFilesHasMore"
       :can-read-files="canReadFiles" :can-upload="canUpload" :file-busy="fileBusy"
       @refresh-asset-files="emit('refreshAssetFiles')" @upload-asset-file="upload"
@@ -360,6 +392,9 @@ function submitAsset() {
 </template>
 
 <style scoped>
+.search-modes { display: flex; flex-wrap: wrap; gap: 10px; margin-block: 14px; }
+.search-modes button { padding: 6px 12px; color: var(--muted); }
+.search-modes [aria-pressed=true] { background: var(--tint); color: var(--accent); }
 .library-layout { display: grid; gap: 18px; margin-top: 24px; }
 .library-layout.browsing { grid-template-columns: clamp(178px, 16vw, 218px) minmax(0, 1fr); gap: 24px; }
 .browsing .organizer { padding-right: 16px; border-right: 1px solid var(--line); }

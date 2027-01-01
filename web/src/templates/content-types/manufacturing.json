@@ -1,0 +1,31 @@
+{
+  "format": "content-ai-ops.content-type.v1",
+  "code": "product_manual",
+  "name": "产品说明书",
+  "fields": [
+    {
+      "name": "产品型号",
+      "kind": "TEXT",
+      "required": true,
+      "options": []
+    },
+    {
+      "name": "修订编号",
+      "kind": "TEXT",
+      "required": true,
+      "options": []
+    },
+    {
+      "name": "安全警示",
+      "kind": "BOOLEAN",
+      "required": false,
+      "options": []
+    }
+  ],
+  "checks": [
+    {
+      "code": "MODEL",
+      "label": "核对适用型号和安全警示"
+    }
+  ]
+}

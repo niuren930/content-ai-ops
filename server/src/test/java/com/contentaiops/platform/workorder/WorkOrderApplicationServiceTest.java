@@ -93,7 +93,13 @@ class WorkOrderApplicationServiceTest {
                 workspaces,
                 access,
                 audit,
-                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC));
+                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC),
+                new com.contentaiops.platform.application.extension.CoverageExtensions(
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.extension.IndustryRules.class),
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.extension.ExtensionRepository.class)),
+                org.mockito.Mockito.mock(com.contentaiops.platform.application.extension.IndustryQuality.class));
     }
 
     @Test
@@ -110,7 +116,7 @@ class WorkOrderApplicationServiceTest {
                         WORKSPACE,
                         plan,
                         1,
-                        "CORE-COVERAGE-3",
+                        "CORE-COVERAGE-4",
                         NOW,
                         Map.of("inputEpoch", 0L),
                         CoverageSummary.empty("NO_REQUIRED_ITEMS"),
@@ -320,6 +326,8 @@ class WorkOrderApplicationServiceTest {
                 WorkOrderPath.CREATE,
                 "补充产品使用案例",
                 "case",
+                Map.of(),
+                null,
                 "PDF，A4",
                 1,
                 "EXTERNAL",
@@ -402,6 +410,8 @@ class WorkOrderApplicationServiceTest {
                 WorkOrderPath.CREATE,
                 "补充产品使用案例",
                 "case",
+                Map.of(),
+                null,
                 "PDF，A4",
                 1,
                 "EXTERNAL",
@@ -455,13 +465,16 @@ class WorkOrderApplicationServiceTest {
                 1,
                 "期中案例",
                 "case",
+                Map.of(),
+                false,
                 1,
                 true,
                 NOW.plusDays(2),
                 List.of("CONTENT_CORRECT", "FORMAT_READABLE"),
                 "首次创建",
                 OPERATOR,
-                NOW);
+                NOW,
+                null);
         return new RequirementSnapshot(requirement, revision);
     }
 

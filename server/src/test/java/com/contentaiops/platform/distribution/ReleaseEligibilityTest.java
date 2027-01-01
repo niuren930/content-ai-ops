@@ -68,7 +68,15 @@ class ReleaseEligibilityTest {
                 UUID.randomUUID(),
                 now.minusDays(3));
         var item = new ReleaseItem(UUID.randomUUID(), workspace, revision.id(), assetId, versionId, "指南", "guide", now);
-        var policy = new ReleaseEligibility(assets, versions, files);
+        var policy = new ReleaseEligibility(
+                assets,
+                versions,
+                files,
+                new com.contentaiops.platform.application.extension.CoverageExtensions(
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.extension.IndustryRules.class),
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.extension.ExtensionRepository.class)));
         assertNull(policy.accessProblem(workspace, item, revision, now.minusNanos(1)));
         assertEquals("许可尚未生效或已经过期", policy.accessProblem(workspace, item, revision, now));
         assertNull(policy.problem(workspace, item, revision));

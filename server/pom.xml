@@ -34,6 +34,18 @@
       <version>1.5.1</version>
       <scope>test</scope>
     </dependency>
+    <!-- PDF 文字层由限时、限堆的独立 JVM 提取，排除重复的日志门面。 -->
+    <dependency>
+      <groupId>org.apache.pdfbox</groupId>
+      <artifactId>pdfbox</artifactId>
+      <version>3.0.8</version>
+      <exclusions>
+        <exclusion>
+          <groupId>commons-logging</groupId>
+          <artifactId>commons-logging</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
     <dependency>
       <groupId>org.flywaydb</groupId>
       <artifactId>flyway-core</artifactId>

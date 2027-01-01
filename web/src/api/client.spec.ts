@@ -11,6 +11,53 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 describe('ApiClient', () => {
+  it('混合检索勾选独立于选段，仅在用户明确请求时传递', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ data: { retrieval: 'HYBRID' } }))
+    const api = new PlatformApi(new ApiClient({ fetchImpl }), () => 'user')
+    await api.askLibrary('s', '习题本', false, new AbortController().signal, undefined, true)
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({ question: '习题本', useModel: false, hybrid: true })
+  })
+  it('追问只发送本轮输入和来源坐标，不传上轮引文和模型权限', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ data: { citations: [] } }))
+    const api = new PlatformApi(new ApiClient({ fetchImpl }), () => 'user')
+    const reference = { assetId: 'a', versionId: 'v', fileId: 'f', revision: 7 }
+    const signal = new AbortController().signal
+    await api.askLibrary('s', '更换滤网', false, signal, { ...reference, ...{ quote: '上一轮原文', modelAllowed: true, title: '手册' } })
+    expect(fetchImpl).toHaveBeenCalledOnce()
+    expect(fetchImpl.mock.calls[0][0]).toBe('/api/v1/workspaces/s/library/answers')
+    expect(fetchImpl.mock.calls[0][1]).toMatchObject({ method: 'POST', cache: 'no-store', signal })
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({ question: '更换滤网', useModel: false, source: reference })
+  })
+
+  it('原生播放器只复用同源会话，地址和请求头不携带页面令牌', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response('x', { status: 206, headers: {
+      'Content-Type': 'audio/mpeg', 'Content-Length': '1', 'Content-Range': 'bytes 0-0/4000000000',
+    } }))
+    const client = new ApiClient({ fetchImpl })
+    client.setToken('secret-token')
+    const api = new PlatformApi(client, () => 'user')
+    const file = { workspaceId: 's', assetId: 'a', fileId: 'f', storageRevision: 3, mimeType: 'audio/mpeg', sizeBytes: 4000000000 } as import('../types/api').AssetFile
+    const signal = new AbortController().signal
+    const url = await api.playbackSource(file, signal)
+    expect(url).toBe(location.origin + '/api/v1/workspaces/s/assets/a/files/f/playback?viewer=user&revision=3')
+    expect(fetchImpl).toHaveBeenCalledWith(url, expect.objectContaining({ signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' }))
+    const headers = fetchImpl.mock.calls[0][1]?.headers as Headers
+    expect(headers.get('Range')).toBe('bytes=0-0')
+    expect(headers.has('satoken')).toBe(false)
+    client.setToken(null)
+    await expect(api.playbackSource(file, signal)).rejects.toThrow('登录')
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
+  it.each([[200, 'audio/mpeg', 'bytes 0-0/5'], [206, 'text/html', 'bytes 0-0/5'], [206, 'audio/mpeg', 'bytes 1-1/5']])('拒绝非预期的媒体探测结果 %s %s %s', async (status, type, range) => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(new Response('x', { status, headers: {
+      'Content-Type': type, 'Content-Length': '1', 'Content-Range': range,
+    } }))
+    const client = new ApiClient({ fetchImpl })
+    client.setToken('token')
+    await expect(client.playback('/media', 'audio/mpeg', 5, new AbortController().signal)).rejects.toThrow('分段响应')
+  })
+
   it('does not let a delayed 401 from an old token clear a new session', async () => {
     let resolve!: (value: Response) => void
     const fetchImpl = vi.fn<typeof fetch>(() => new Promise<Response>((done) => { resolve = done }))

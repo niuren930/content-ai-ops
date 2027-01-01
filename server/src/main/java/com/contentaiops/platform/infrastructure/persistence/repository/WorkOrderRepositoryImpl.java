@@ -184,6 +184,12 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
                 WorkOrderPath.valueOf(row.path),
                 row.title,
                 row.typeCode,
+                row.businessFields == null
+                        ? Map.of()
+                        : read(row.businessFields, new TypeReference<Map<String, String>>() {}),
+                row.typeRule == null
+                        ? null
+                        : read(row.typeRule, com.contentaiops.platform.domain.asset.ContentTypeRule.class),
                 row.formatSpec,
                 row.quantity,
                 row.purpose,
@@ -280,7 +286,10 @@ public class WorkOrderRepositoryImpl implements WorkOrderRepository {
                 DeliverableStatus.valueOf(row.status),
                 row.submittedBy,
                 row.submittedAt,
-                row.lockVersion);
+                row.lockVersion,
+                row.businessFields == null
+                        ? Map.of()
+                        : read(row.businessFields, new TypeReference<Map<String, String>>() {}));
     }
 
     /** 将领域稿件版本转换为持久化行并序列化 JSON 字段。 */

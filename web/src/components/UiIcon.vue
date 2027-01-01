@@ -1,6 +1,8 @@
 <script setup lang="ts">
 /** 统一 24 像素线框图标。图标仅作提示，可访问名称由外层文字或按钮提供。 */
 const paths = {
+  ask: 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2ZM10 9a2 2 0 1 1 3 1.7q-1 .6-1 1.3m0 3h.01',
+  inbox: 'M5 10a7 7 0 0 1 14 0v4l2 3H3l2-3v-4M10 20a2.5 2.5 0 0 0 4 0',
   close: 'M6 6l12 12M18 6 6 18',
   left: 'm15 5-7 7 7 7',
   right: 'm9 5 7 7-7 7',
@@ -15,6 +17,7 @@ const paths = {
   planning: 'M3 5h18v16H3zM3 10h18M7 3v4m10-4v4M7 15h3m4 0h2',
   'work-orders': 'M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM8 8v7m4-7v3m4-3v9',
   distribution: 'M21 3 3 10l7 4 4 7 7-18ZM10 14 21 3',
+  reports: 'M5 3h10l4 4v14H5zM14 3v5h5M8 17v-3m4 3v-7m4 7v-5',
   feedback: 'M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-6 4V5a1 1 0 0 1 1-1ZM7 9h10M7 13h6',
   members: 'M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M9 3a3.5 3.5 0 1 0 .01 7A3.5 3.5 0 0 0 9 3ZM16 3a3.5 3.5 0 0 1 0 7m2 3a5 5 0 0 1 4 5v2',
   settings: 'M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9M7 4h4v4H7zM13 10h4v4h-4zM8 16h4v4H8z',

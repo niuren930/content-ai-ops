@@ -1,3 +1,5 @@
+import type { UploadJob } from '../types/api'
+
 /** 统一显示本地文件、服务器传输结果和空间策略中的字节数。 */
 export function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
@@ -20,6 +22,12 @@ export interface LocalUpload {
   jobId: string
   /** 原准备请求未取得回执时重用，避免创建重复任务。 */
   prepareKey: string
+  /** 刷新后复用任务，选择原文件只恢复预检。 */
+  resumeJob?: UploadJob
+  /** 当前分片阶段，只有传输中可主动暂停。 */
+  partStage?: 'HASHING' | 'SENDING' | 'MERGING'
+  /** 服务端已确认的分片字节数，暂停时忽略在途字节。 */
+  received?: number
   /** 本地排队、传输或结束状态。 */
   state: 'QUEUED' | 'UPLOADING' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
   /** XHR 已传输的请求字节数，包含 multipart 边界。 */

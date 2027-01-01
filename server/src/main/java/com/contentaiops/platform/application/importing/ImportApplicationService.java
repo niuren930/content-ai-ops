@@ -8,6 +8,8 @@ import com.contentaiops.platform.application.command.CommandIdempotencyService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
 import com.contentaiops.platform.application.error.ErrorMessages;
+import com.contentaiops.platform.application.extension.CoverageExtensions;
+import com.contentaiops.platform.application.extension.IndustryQuality;
 import com.contentaiops.platform.application.file.AssetFileApplicationService;
 import com.contentaiops.platform.application.file.FileUploadCommand;
 import com.contentaiops.platform.application.file.FileUploadPolicy;
@@ -15,6 +17,7 @@ import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.pagination.PageResult;
 import com.contentaiops.platform.application.port.out.asset.AssetRepository;
 import com.contentaiops.platform.application.port.out.asset.AssetVersionRepository;
+import com.contentaiops.platform.application.port.out.extension.QualityRepository;
 import com.contentaiops.platform.application.port.out.file.AssetFileRepository;
 import com.contentaiops.platform.application.port.out.file.ContentFileRepository;
 import com.contentaiops.platform.application.port.out.importing.ImportJobRepository;
@@ -102,6 +105,12 @@ public class ImportApplicationService {
     private final Clock clock;
     /** 已接入创建命令的持久化幂等回执。 */
     private final CommandIdempotencyService commands;
+    /** 导入行和原生版本使用同一套类型归属检查。 */
+    private final IndustryQuality quality;
+    /** 只在批次级读取行业配置。 */
+    private final CoverageExtensions industry;
+    /** 保存预览时看到的配置代次。 */
+    private final QualityRepository bindings;
 
     /** 注入导入任务所需仓储、上传批次、资产用例、权限、审计、解析器与策略依赖。 */
     public ImportApplicationService(
@@ -122,7 +131,13 @@ public class ImportApplicationService {
             ImportPolicy importPolicy,
             FileUploadPolicy filePolicy,
             Clock clock,
-            CommandIdempotencyService commands) {
+            CommandIdempotencyService commands,
+            IndustryQuality quality,
+            CoverageExtensions industry,
+            QualityRepository bindings) {
+        this.quality = quality;
+        this.industry = industry;
+        this.bindings = bindings;
         this.importJobs = importJobs;
         this.uploadJobs = uploadJobs;
         this.assets = assets;
@@ -276,7 +291,18 @@ public class ImportApplicationService {
         UUID ownerFilter = ContentScope.restrictedActor(context) == null
                 ? ContentScope.restrictedWriter(context)
                 : context.actorId();
+        // 预览使用同一目录快照，不能为每一行重复读取类型配置。
+        var rules = typeRules(context.workspaceId());
+        var reserved = industry.schemaTypes();
         ImportRowPlanner.CandidateLookup lookup = new ImportRowPlanner.CandidateLookup() {
+            /** 将必填缺失和选项无效记录为单行错误。 */
+            @Override
+            public void validateFields(String typeCode, Map<String, String> values) {
+                var rule = rules.get(typeCode);
+                if (reserved.contains(typeCode) && (rule == null || rule.industry() == null))
+                    throw new IllegalArgumentException("该行业类型尚未启用");
+                if (rule != null) rule.normalize(values);
+            }
             /** 查询同摘要文件已关联且当前用户可写的候选资产。 */
             @Override
             public List<ImportCandidate> byFile(UUID fileId) {
@@ -331,6 +357,17 @@ public class ImportApplicationService {
                 now);
         importJobs.create(job);
         importJobs.createRows(rows);
+        rows.stream()
+                .map(ImportRow::typeCode)
+                .distinct()
+                .map(rules::get)
+                .filter(r -> r != null && r.industry() != null)
+                .forEach(r -> bindings.capture(
+                        context.workspaceId(),
+                        job.id(),
+                        r.code(),
+                        r.industry().module(),
+                        r.industry().epoch()));
         audit.recordSuccess(
                 AuditContext.actor(context.workspaceId(), context.actorId(), request),
                 AuditAction.IMPORT_JOB_CREATE,
@@ -427,13 +464,41 @@ public class ImportApplicationService {
         UUID restrictedWriter = ContentScope.restrictedWriter(context);
         // 第一阶段只做逐行目标与权限预校验，把可预期的业务失败收敛为行级结果。
         List<RowOutcome> outcomes = new ArrayList<>();
+        var rules = typeRules(context.workspaceId());
+        var captured = bindings.selections(workspaceId, job.id()).stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        QualityRepository.Selection::typeCode, QualityRepository.Selection::epoch));
+        var reserved = industry.schemaTypes();
         for (ImportRow row : rows) {
-            outcomes.add(planOutcome(
-                    context, row, resolvedByRow.get(row.rowNo()), lockedJobs, restrictedActor, restrictedWriter));
+            RowOutcome outcome = planOutcome(
+                    context, row, resolvedByRow.get(row.rowNo()), lockedJobs, restrictedActor, restrictedWriter);
+            // 仅新建与追加版本需要复核配置，预览后的规则变更不能拖累其余行。
+            var rule = rules.get(row.typeCode());
+            if (outcome.kind == RowKind.CREATE || outcome.kind == RowKind.APPEND) {
+                try {
+                    var policy = rule == null ? null : rule.industry();
+                    if (!Objects.equals(
+                                    captured.get(row.typeCode()), policy == null ? null : Long.valueOf(policy.epoch()))
+                            || reserved.contains(row.typeCode()) && policy == null)
+                        throw new IllegalArgumentException("行业配置已变更，请重新预览 CSV");
+                    if (rule != null) rule.normalize(ImportRowPlanner.businessFields(row.rawData()));
+                    if (outcome.kind == RowKind.APPEND)
+                        quality.verifyType(workspaceId, outcome.targetAssetId, row.typeCode());
+                } catch (IllegalArgumentException | ApplicationExceptions.Conflict invalid) {
+                    outcome = RowOutcome.failed(
+                            row,
+                            outcome.chosenAction,
+                            outcome.targetAssetId,
+                            outcome.previousVersionId,
+                            "INVALID_FIELD",
+                            invalid.getMessage());
+                }
+            }
+            outcomes.add(outcome);
         }
         // 第二阶段按行序执行写入；内层服务出现并发冲突时整个事务回滚，任务保持待确认可重试。
         for (RowOutcome outcome : outcomes) {
-            executeOutcome(context, outcome, actorId, request);
+            executeOutcome(context, outcome, actorId, request, captured.get(outcome.row.typeCode()));
         }
         // 第三阶段回填逐行结果并同步匹配上传任务状态，最后以汇总对账锁定导入任务。
         for (RowOutcome outcome : outcomes) {
@@ -660,7 +725,8 @@ public class ImportApplicationService {
     }
 
     /** 执行单行写入：新建资产并建版本、追加版本或仅关联文件；写入使用行级确定性幂等键。 */
-    private void executeOutcome(WorkspaceContext context, RowOutcome outcome, UUID actorId, RequestMetadata request) {
+    private void executeOutcome(
+            WorkspaceContext context, RowOutcome outcome, UUID actorId, RequestMetadata request, Long epoch) {
         if (outcome.kind == null || outcome.kind == RowKind.SKIP) {
             return;
         }
@@ -672,7 +738,13 @@ public class ImportApplicationService {
                 Asset asset = assetService.create(workspace, row.title(), actorId, request);
                 fileService.attachExistingFile(workspace, asset.id(), fileId, actorId, request);
                 AssetVersion version = versionService.create(
-                        workspace, asset.id(), rowRequestKey(row), null, contentOf(row, fileId), actorId, request);
+                        workspace,
+                        asset.id(),
+                        rowRequestKey(row),
+                        null,
+                        contentOf(row, fileId, epoch),
+                        actorId,
+                        request);
                 outcome.resultAssetId = asset.id();
                 outcome.resultVersionId = version.id();
             }
@@ -683,7 +755,7 @@ public class ImportApplicationService {
                         outcome.targetAssetId,
                         rowRequestKey(row),
                         outcome.previousVersionId,
-                        contentOf(row, fileId),
+                        contentOf(row, fileId, epoch),
                         actorId,
                         request);
                 outcome.resultAssetId = outcome.targetAssetId;
@@ -751,8 +823,14 @@ public class ImportApplicationService {
         return new ImportSummary(created, appended, linked, skipped, pending, failed);
     }
 
+    /** 同批次共用类型目录，按大小写敏感编码匹配。 */
+    private Map<String, com.contentaiops.platform.domain.asset.ContentTypeRule> typeRules(UUID workspaceId) {
+        return workspaces.contentTypes(workspaceId).stream()
+                .collect(java.util.stream.Collectors.toMap(rule -> rule.code(), rule -> rule));
+    }
+
     /** 构造写入版本的不可变内容：行标题、类型、标签与来源许可声明，文件固定为当前匹配文件。 */
-    private VersionContent contentOf(ImportRow row, UUID fileId) {
+    private VersionContent contentOf(ImportRow row, UUID fileId, Long epoch) {
         SourceLicense license = new SourceLicense(
                 "",
                 row.sourceLabel(),
@@ -768,7 +846,17 @@ public class ImportApplicationService {
                 row.validFrom(),
                 row.validUntil());
         return new VersionContent(
-                row.title(), row.typeCode(), new LinkedHashSet<>(row.tags()), List.of(fileId), license, null);
+                row.title(),
+                row.typeCode(),
+                new LinkedHashSet<>(row.tags()),
+                List.of(fileId),
+                license,
+                null,
+                ImportRowPlanner.businessFields(row.rawData()),
+                null,
+                null,
+                null,
+                epoch);
     }
 
     /** 由导入行 ID 生成确定性幂等键，防止重试产生第二个资产版本。 */

@@ -40,6 +40,22 @@ class LocalFileStorageTest {
         assertFalse(storage.exists(key));
     }
 
+    /** 超过 32 位的稀疏文件定位不应读取前缀，大小变动必须拒绝。 */
+    @Test
+    void seeksToLargeOffsetsAndRejectsSizeChanges() throws Exception {
+        var storage = new LocalFileStorage(temporaryDirectory);
+        long offset = 3L * 1024 * 1024 * 1024;
+        try (var data =
+                new java.io.RandomAccessFile(temporaryDirectory.resolve("movie").toFile(), "rw")) {
+            data.seek(offset);
+            data.write(new byte[] {1, 2, 3, 4});
+        }
+        assertArrayEquals(new byte[] {2, 3}, storage.readRange("movie", offset + 4, offset + 1, 2));
+        assertThrows(java.io.IOException.class, () -> storage.readRange("movie", offset + 5, offset + 1, 2));
+        assertThrows(IllegalArgumentException.class, () -> storage.readRange("movie", offset + 4, offset + 3, 2));
+        assertThrows(IllegalArgumentException.class, () -> storage.readRange("../movie", offset + 4, offset + 1, 2));
+    }
+
     /** 写入和清理都不能在卷消失后把原件重新落到父卷。 */
     @Test
     void missingRootMustBeRestoredBeforeWriting() throws Exception {

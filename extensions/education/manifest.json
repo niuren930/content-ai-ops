@@ -1,0 +1,109 @@
+{
+  "manifest_version": 1,
+  "key": "education-demo",
+  "name": "教材适用性",
+  "version": "0.1.2",
+  "sdk_api": 1,
+  "platform_min": "0.1.2",
+  "platform_max_exclusive": "0.2.0",
+  "config_schema_version": 1,
+  "migration_namespace": "education_demo",
+  "schema_read_write": {},
+  "protocols": {
+    "http": 1
+  },
+  "dependencies": [],
+  "requires": [
+    "coverage.read",
+    "asset.read",
+    "asset.write",
+    "review.perform",
+    "metric.read",
+    "report.generate",
+    "ai.use"
+  ],
+  "provides": {
+    "coverage_rules": [
+      "education-demo.curriculum_match"
+    ],
+    "asset_schemas": [
+      "education-demo.paper"
+    ],
+    "quality_rules": [
+      "education-demo.quality"
+    ],
+    "metrics": [
+      "education-demo.coverage",
+      "education-demo.readiness",
+      "education-demo.missing_items",
+      "education-demo.missing",
+      "education-demo.pending",
+      "education-demo.versions"
+    ],
+    "report_templates": [
+      "education-demo.preparation"
+    ],
+    "ai_tools": [
+      "education-demo.find_gaps"
+    ]
+  },
+  "behavior_versions": {
+    "education-demo.curriculum_match": [
+      1,
+      2
+    ],
+    "education-demo.paper": [
+      1,
+      2
+    ],
+    "education-demo.quality": [
+      1,
+      2
+    ],
+    "education-demo.coverage": [
+      1,
+      2
+    ],
+    "education-demo.readiness": [
+      1,
+      2
+    ],
+    "education-demo.missing_items": [
+      1,
+      2
+    ],
+    "education-demo.missing": [
+      1,
+      2
+    ],
+    "education-demo.pending": [
+      1,
+      2
+    ],
+    "education-demo.versions": [
+      1,
+      2
+    ],
+    "education-demo.preparation": [
+      1,
+      2
+    ],
+    "education-demo.find_gaps": [
+      1,
+      2
+    ]
+  },
+  "ui_slots": [],
+  "default_enabled": false,
+  "requirement_types": [
+    "education-demo.paper"
+  ],
+  "input_fields": [
+    "grade",
+    "edition",
+    "answers",
+    "proofread",
+    "review_code",
+    "source_note"
+  ]
+}

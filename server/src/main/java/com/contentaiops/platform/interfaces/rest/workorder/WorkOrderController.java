@@ -168,6 +168,7 @@ public class WorkOrderController {
                 body.sourceLicense(),
                 body.evidence(),
                 body.notes(),
+                body.businessFields(),
                 user.requireId(),
                 RequestMetadataFactory.current())));
     }

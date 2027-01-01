@@ -1,8 +1,11 @@
 package com.contentaiops.platform.domain.planning;
 
+import com.contentaiops.platform.domain.asset.BusinessFields;
+import com.contentaiops.platform.domain.asset.ContentTypeRule;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -14,13 +17,44 @@ public record RequirementRevision(
         int revisionNo,
         String title,
         String typeCode,
+        /** 全部条件都须与版本业务字段精确相等。 */
+        Map<String, String> matchFields,
+        /** 独占时同一批次其他需求不能再使用该资产或同内容副本。 */
+        boolean exclusive,
         int quantity,
         boolean required,
         OffsetDateTime deadlineAt,
         List<String> acceptanceItems,
         String changeReason,
         UUID createdBy,
-        OffsetDateTime createdAt) {
+        OffsetDateTime createdAt,
+        /** 需求派单和审核均沿用当时的类型定义。 */
+        ContentTypeRule typeRule) {
+
+    /** 登记时规范化业务字段并追加必检项，读取快照时不重新套用当前规则。 */
+    public RequirementRevision governedBy(ContentTypeRule rule) {
+        if (rule == null) return this;
+        if (!typeCode.equals(rule.code())) throw new IllegalArgumentException("需求与资料类型不匹配");
+        if (rule.industry() != null && !rule.industry().searchable().containsAll(matchFields.keySet()))
+            throw new IllegalArgumentException("行业需求只能使用允许筛选的字段");
+        return new RequirementRevision(
+                id,
+                workspaceId,
+                requirementId,
+                revisionNo,
+                title,
+                typeCode,
+                rule.normalize(matchFields),
+                exclusive,
+                quantity,
+                required,
+                deadlineAt,
+                rule.requiredChecks(acceptanceItems),
+                changeReason,
+                createdBy,
+                createdAt,
+                rule);
+    }
 
     /** 规范化并校验需求修订：校验修订号、标题、资料类型编码、正整数数量、截止时间、验收项及变更原因。 */
     public RequirementRevision {
@@ -29,6 +63,7 @@ public record RequirementRevision(
         Objects.requireNonNull(requirementId, "requirementId");
         if (revisionNo < 1) throw new IllegalArgumentException("需求修订号必须大于零");
         title = text(title, 512, "需求标题");
+        matchFields = BusinessFields.freeze(matchFields);
         if (typeCode == null || !typeCode.matches("[A-Za-z0-9._-]{1,64}")) {
             throw new IllegalArgumentException("资料类型必须是 1 至 64 位字母、数字或 ._- 编码");
         }
@@ -50,6 +85,8 @@ public record RequirementRevision(
             int revisionNo,
             String title,
             String typeCode,
+            Map<String, String> matchFields,
+            boolean exclusive,
             int quantity,
             boolean required,
             OffsetDateTime deadlineAt,
@@ -64,13 +101,16 @@ public record RequirementRevision(
                 revisionNo,
                 title,
                 typeCode,
+                matchFields,
+                exclusive,
                 quantity,
                 required,
                 deadlineAt,
                 acceptanceItems,
                 changeReason,
                 actorId,
-                now);
+                now,
+                null);
     }
 
     /** 返回该修订冻结的验收项编码列表（不可变）。 */

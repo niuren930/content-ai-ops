@@ -19,7 +19,7 @@ public interface PlanningCandidateMapper {
                    (a.current_version_id IS NOT NULL AND a.current_version_id = v.id) AS current_version,
                    v.status AS version_status,
                    v.license_status AS license_status,
-                   v.content::text AS content,
+                   v.content::text AS content, v.publication::text AS publication,
                    coalesce(f.logical_digest, '') AS logical_digest,
                    (v.id IS NOT NULL AND coalesce(f.file_count, 0) > 0 AND coalesce(f.unsafe_count, 0) = 0) AS files_safe,
                    v.created_at AS version_created_at
@@ -60,7 +60,7 @@ public interface PlanningCandidateMapper {
                    true AS current_version,
                    v.status AS version_status,
                    v.license_status AS license_status,
-                   v.content::text AS content,
+                   v.content::text AS content, v.publication::text AS publication,
                    coalesce(f.logical_digest, '') AS logical_digest,
                    (v.id IS NOT NULL AND coalesce(f.file_count, 0) > 0 AND coalesce(f.unsafe_count, 0) = 0) AS files_safe,
                    v.created_at AS version_created_at

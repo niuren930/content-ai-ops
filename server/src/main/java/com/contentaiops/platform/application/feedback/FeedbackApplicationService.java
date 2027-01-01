@@ -240,6 +240,8 @@ public class FeedbackApplicationService {
      * @param counts 含零值的状态计数
      * @param days 非空自然日计数
      * @param scenarios 按频次降序的前五个场景
+     * @param closedRate 本次可见登记反馈的当前关闭率，重开不计入分子
+     * @param personal 是否仅限本人提交
      */
     public record Report(
             LocalDate start,
@@ -248,7 +250,9 @@ public class FeedbackApplicationService {
             OffsetDateTime observedAt,
             Map<String, Long> counts,
             Map<String, Long> days,
-            Map<String, Long> scenarios) {}
+            Map<String, Long> scenarios,
+            com.contentaiops.platform.domain.insights.Metric closedRate,
+            boolean personal) {}
 
     /** 以服务端时钟划定最近若干日，全部时间按筛选后的实际首末日确定。 */
     @Transactional(readOnly = true)
@@ -282,7 +286,11 @@ public class FeedbackApplicationService {
         }
         LocalDate start = period == 0 ? (days.isEmpty() ? today : LocalDate.parse(days.firstKey())) : query.start();
         LocalDate end = period == 0 && !days.isEmpty() ? LocalDate.parse(days.lastKey()) : today;
-        return new Report(start, end, zone.getId(), now, counts, days, scenarios);
+        var rate = com.contentaiops.platform.domain.insights.Metric.percent(
+                "core.feedback_closed",
+                counts.get(FeedbackStatus.CLOSED.name()),
+                counts.values().stream().mapToLong(Long::longValue).sum());
+        return new Report(start, end, zone.getId(), now, counts, days, scenarios, rate, reporterId != null);
     }
 
     /** 查询单条反馈详情（含行动与时间线），并校验可见范围。 */
@@ -326,6 +334,7 @@ public class FeedbackApplicationService {
             UUID planId,
             String requirementTitle,
             String requirementType,
+            Map<String, String> matchFields,
             int quantity,
             OffsetDateTime deadlineAt,
             UUID actorId,
@@ -363,6 +372,9 @@ public class FeedbackApplicationService {
                     "feedback-" + feedbackId,
                     requirementTitle,
                     requirementType,
+                    matchFields,
+                    false,
+                    null,
                     quantity,
                     true,
                     deadlineAt,

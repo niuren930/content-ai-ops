@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
-import type { ClaimCount, ClaimView, ReleaseView } from '../types/api'
+import UsageOverview from './UsageOverview.vue'
+import { checkUsage } from './production'
+import type { UsageReport, ClaimCount, ClaimView, ReleaseView } from '../types/api'
 import { errorMessageOf } from '../api/feedback'
 import { distributionTime } from './distribution'
 import UiPager from './UiPager.vue'
+import ReleaseTargets from './ReleaseTargets.vue'
 import RequestFeedback from './RequestFeedback.vue'
 
 const props = defineProps<{
+  /** 当前成员有权读取整份清单的应领统计。 */
+  showTargets?: boolean
   /** 当前会话的接口。 */
   api: PlatformApi
   /** 由已授权的清单提供内容项名称和时区。 */
@@ -16,6 +21,24 @@ const props = defineProps<{
 /** 未领取按内容项计，其余按领取记录计，确认使用后仍可能失效。 */
 type Group = 'unclaimed' | 'claimed' | 'confirmed' | 'invalidated'
 const expanded = ref(false)
+/** 仅有全空间权限时按需展开使用统计，不加载额外人员明细。 */
+const usageOpen = ref(false)
+/** 本轮清单修订的使用指标。 */
+const usage = ref<UsageReport>()
+/** 独立展示统计异常，保留原有领取入口。 */
+const usageError = ref('')
+watch([expanded, () => props.showTargets, () => props.release.id, () => props.release.revision.id], () => { usageOpen.value = false })
+watch([usageOpen, expanded, () => props.showTargets, () => props.api, () => props.release], async (_, __, onCleanup) => {
+  const job = new AbortController()
+  onCleanup(() => job.abort())
+  usage.value = undefined
+  usageError.value = ''
+  if (!usageOpen.value || !props.showTargets || !expanded.value) return
+  try {
+    const result = await props.api.usageReport(props.release.workspaceId, props.release.id, job.signal)
+    if (!job.signal.aborted) usage.value = checkUsage(result, props.release)
+  } catch (cause) { if (!job.signal.aborted) usageError.value = errorMessageOf(cause) }
+})
 const selected = ref<Group>()
 const counts = ref<ClaimCount[]>([])
 const records = ref<ClaimView[]>([])
@@ -82,6 +105,15 @@ watch([expanded, selected, page, retry], async (_, __, onCleanup) => {
       </button>
     </div>
     <template v-if="expanded">
+      <ReleaseTargets v-if="showTargets" :api="api" :release="release" />
+      <template v-if="showTargets">
+        <button type="button" class="secondary" :aria-expanded="usageOpen" @click="usageOpen = !usageOpen">{{ usageOpen ? '收起使用统计' : '查看使用统计' }}</button>
+        <template v-if="usageOpen">
+          <p v-if="usageError" role="alert">{{ usageError }}</p>
+          <UsageOverview v-else-if="usage" :report="usage" :timezone="release.revision.timezone" />
+          <p v-else role="status">正在读取使用指标…</p>
+        </template>
+      </template>
       <p class="muted">仅统计你可见的记录。未领取表示该内容项没有可见领取记录。已领取包含失效记录，重复确认只计一次。</p>
       <RequestFeedback :error="error" :pending="loading" reload-label="重试查询" @reload="retry++" />
       <div v-if="selected || (!loading && !error)" class="row-actions">

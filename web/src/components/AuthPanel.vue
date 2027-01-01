@@ -48,8 +48,8 @@ function submit() {
       <section class="auth-story">
         <div>
           <p class="eyebrow">内容管理与团队协作</p>
-          <h2>整理你的文件，<br />与团队一起创作。</h2>
-          <p>从上传第一份文件开始，随时邀请成员一起制作、审核和分享。</p>
+          <h2>找到可用的版本，<br />跟进每一次换版。</h2>
+          <p>集中整理文件，与团队一起审核和发放。撤回旧版后，查看领取记录，跟进已下载的副本。</p>
         </div>
         <img src="../editions.svg" alt="" />
       </section>

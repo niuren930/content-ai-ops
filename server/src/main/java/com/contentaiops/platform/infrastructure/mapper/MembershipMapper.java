@@ -45,6 +45,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                  WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
                 (SELECT string_agg(d.permission, ',' ORDER BY d.permission) FROM membership_permission_deny d
                     WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
+                   (SELECT mu.unit_id FROM membership_unit mu WHERE mu.workspace_id=m.workspace_id AND mu.user_id=m.user_id) AS unit_id,
                    u.username, u.display_name
             FROM membership m JOIN user_account u ON u.id = m.user_id
             JOIN workspace w ON w.id = m.workspace_id
@@ -69,6 +70,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                     WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
                    (SELECT string_agg(d.permission, ',' ORDER BY d.permission) FROM membership_permission_deny d
                     WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
+                   (SELECT mu.unit_id FROM membership_unit mu WHERE mu.workspace_id=m.workspace_id AND mu.user_id=m.user_id) AS unit_id,
                    u.username, u.display_name
             FROM membership m
             JOIN workspace w ON w.id = m.workspace_id
@@ -77,9 +79,10 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
             """)
     List<MembershipEntity> selectForUser(@Param("workspaceId") UUID workspaceId, @Param("userId") UUID userId);
 
-    /** 按创建时间正序分页查询工作空间成员，并关联用户账户信息。 */
+    /** 普通成员页沿用完整范围，冻结名单时只查有效且匹配指定受众的成员。 */
     @Select(
             """
+            <script>
             SELECT m.id, m.workspace_id, m.user_id, m.subject, m.role_code, m.status, m.created_at, m.lock_version, w.enabled_features,
                    (SELECT string_agg(r.role_code, ',' ORDER BY r.role_code) FROM membership_role r
                     WHERE r.workspace_id = m.workspace_id AND r.user_id = m.user_id) AS role_codes,
@@ -87,16 +90,25 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                     WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
                    (SELECT string_agg(d.permission, ',' ORDER BY d.permission) FROM membership_permission_deny d
                     WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
+                   (SELECT mu.unit_id FROM membership_unit mu WHERE mu.workspace_id=m.workspace_id AND mu.user_id=m.user_id) AS unit_id,
                    u.username, u.display_name
             FROM membership m
             JOIN workspace w ON w.id = m.workspace_id
             JOIN user_account u ON u.id = m.user_id
             WHERE m.workspace_id = #{workspaceId}
+            <if test="audience != null">
+              AND m.status='ACTIVE' AND u.status='ACTIVE' AND EXISTS (
+                SELECT 1 FROM membership_audience a WHERE a.workspace_id=m.workspace_id AND a.user_id=m.user_id AND a.audience=#{audience})
+            </if>
             ORDER BY m.created_at ASC, m.id ASC
             LIMIT #{limit} OFFSET #{offset}
+            </script>
             """)
     List<MembershipEntity> selectMembers(
-            @Param("workspaceId") UUID workspaceId, @Param("offset") long offset, @Param("limit") int limit);
+            @Param("workspaceId") UUID workspaceId,
+            @Param("audience") String audience,
+            @Param("offset") long offset,
+            @Param("limit") int limit);
 
     /** 仅分页有效制作或审核候选角色，保证过滤发生在 LIMIT/OFFSET 之前。 */
     @Select(
@@ -108,6 +120,7 @@ public interface MembershipMapper extends BaseMapper<MembershipEntity> {
                     WHERE a.workspace_id = m.workspace_id AND a.user_id = m.user_id) AS audience_groups,
                    (SELECT string_agg(d.permission, ',' ORDER BY d.permission) FROM membership_permission_deny d
                     WHERE d.workspace_id = m.workspace_id AND d.user_id = m.user_id) AS denied_permissions,
+                   (SELECT mu.unit_id FROM membership_unit mu WHERE mu.workspace_id=m.workspace_id AND mu.user_id=m.user_id) AS unit_id,
                    u.username, u.display_name
             FROM membership m
             JOIN workspace w ON w.id = m.workspace_id

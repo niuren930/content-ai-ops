@@ -121,7 +121,7 @@ async function submit() {
         <label>版本 ID<input v-model="manual.versionId" required /></label>
         <label v-if="canRead" class="wide-label">清单 ID（可选）<input v-model="manual.releaseId" /></label>
       </div>
-      <label>使用场景<input v-model="scenario" required maxlength="512" placeholder="例如顾问在招生咨询中使用" /></label>
+      <label>使用场景<input v-model="scenario" required maxlength="512" placeholder="例如团队培训时使用" /></label>
       <label>反馈内容<textarea v-model="content" required maxlength="4000" rows="4" placeholder="描述遇到的问题、影响和期望的改进" /></label>
       <RequestFeedback :error="error" />
       <div class="fb-row">

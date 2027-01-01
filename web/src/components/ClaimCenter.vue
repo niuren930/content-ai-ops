@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { channelLabel, typeLabel } from '../constants/contentDictionary'
 import { workspaceTime } from '../api/time'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { saveBlob } from '../api/download'
 import { errorMessageOf } from '../api/feedback'
 import { collectPages, pageSize } from '../api/pagination'
 import type { PlatformApi } from '../api/platform'
-import type { CatalogView, ClaimView } from '../types/api'
+import type { CatalogView, ClaimView, NoticeTarget } from '../types/api'
 import { distributionTime, matchesText, requestKeyForSubmission } from './distribution'
 import { formatBytes } from './uploadFiles'
 import UiPager from './UiPager.vue'
@@ -24,6 +25,8 @@ const props = defineProps<{
   canUse: boolean
   /** 在目录和记录间切换时保留两组筛选。 */
   section: 'catalog' | 'claims'
+  /** 只传递服务端返回的本人消息标识，详情和目录仍重新查询。 */
+  initialNotice?: NoticeTarget
 }>()
 const emit = defineEmits<{ (event: 'records'): void }>()
 const busy = defineModel<boolean>('busy', { required: true })
@@ -36,6 +39,8 @@ const query = ref('')
 const channel = ref('')
 const scope = ref('')
 const available = ref(false)
+/** 从待领取提醒进入时，只展示匹配的清单及内容项，可显式返回全部。 */
+const requested = ref(props.initialNotice?.kind === 'CLAIM_COLLECT' ? props.initialNotice : undefined)
 const note = ref('')
 const loading = ref(false)
 const reading = ref(false)
@@ -51,9 +56,9 @@ const channels = computed(() => [...new Set(catalog.value.map(row => row.channel
 /** 已领取标志来自目录的本人映射，不依赖历史列表翻到了哪一页。 */
 const mine = computed(() => new Map(catalog.value.flatMap(row => Object.entries(row.myClaims))))
 const titles = computed(() => new Map(catalog.value.flatMap(row => row.items.map(item => [item.id, item.title] as const))))
-const matches = computed(() => catalog.value.filter(row => !channel.value || row.channel === channel.value)
+const matches = computed(() => catalog.value.filter(row => (!requested.value || row.releaseId === requested.value.targetId) && (!channel.value || row.channel === channel.value))
   .map(row => ({ ...row, items: row.items.filter(item =>
-    matchesText(keyword.value, item.title, row.title, row.audience) && (!available.value || !mine.value.has(item.id))) }))
+    (!requested.value || item.id === requested.value.detailId) && matchesText(keyword.value, item.title, row.title, row.audience) && (!available.value || !mine.value.has(item.id))) }))
   .filter(row => row.items.length))
 const page = ref(0)
 const size = 12
@@ -158,7 +163,11 @@ async function refresh() {
     if (current()) loading.value = false
   }
 }
-onMounted(refresh)
+onMounted(() => {
+  const row = props.initialNotice
+  if (props.section === 'claims' && row && ['CLAIM_WITHDRAWN','CLAIM_CONFIRM'].includes(row.kind)) void select(row.targetId)
+  else void refresh()
+})
 watch(() => props.section, section => {
   if (section === 'catalog') {
     void refresh()
@@ -257,21 +266,22 @@ async function use(action: 'view' | 'confirm' | 'download', fileId?: string) {
     <RequestFeedback :error="error || listError" :notice="notice" :pending="loading || busy || listing" reload-label="刷新领取中心" @reload="section === 'catalog' ? refresh() : retry++" />
     <p v-if="loading" role="status" class="muted">正在读取领取中心…</p>
     <template v-else-if="section === 'catalog'">
+      <p v-if="requested" class="muted">{{ matches.length ? '已定位到提醒中的资料。' : '该资料已不可见或不符合筛选条件。' }} <button type="button" class="quiet" @click="requested = undefined; keyword = channel = ''; available = false">查看全部目录</button></p>
       <div class="dist-filters">
         <input v-model="keyword" type="search" aria-label="搜索目录" placeholder="搜索清单、内容或受众" />
-        <select v-model="channel" aria-label="领取渠道"><option value="">全部渠道</option><option v-for="name in channels" :key="name">{{ name }}</option></select>
+        <select v-model="channel" aria-label="领取渠道"><option value="">全部渠道</option><option v-for="name in channels" :key="name" :value="name">{{ channelLabel(name) }}</option></select>
         <label v-if="canUse" class="unclaimed"><input v-model="available" type="checkbox" />仅看未领取</label>
         <button class="secondary" :disabled="busy" @click="refresh">刷新</button>
       </div>
       <div v-if="matches.length" class="distribution-grid">
         <article v-for="row in matches" :key="row.releaseId" class="panel release-card">
           <header>
-            <div><h2>{{ row.title }}</h2><p class="muted">{{ row.channel }} · {{ row.audience }}</p></div>
+            <div><h2>{{ row.title }}</h2><p class="muted">{{ channelLabel(row.channel) }} · {{ row.audience }}</p></div>
             <span class="status-tag info">{{ row.items.length }} 项</span>
           </header>
           <p class="muted">{{ workspaceTime(row.openFrom, row.timezone) }} 至 {{ workspaceTime(row.openUntil, row.timezone) }}（不含结束时刻） · {{ row.timezone }}</p>
           <div v-for="item in row.items" :key="item.id" class="catalog-item">
-            <div><strong>{{ item.title }}</strong><p class="muted">{{ item.typeCode }} · 版本 {{ item.assetVersionId.slice(0, 8) }}</p></div>
+            <div><strong>{{ item.title }}</strong><p class="muted">{{ typeLabel(item.typeCode) }} · 版本 {{ item.assetVersionId.slice(0, 8) }}</p></div>
             <button v-if="mine.has(item.id)" class="secondary" :disabled="busy" @click="select(mine.get(item.id)!)">已领取 · 查看</button>
             <button v-else-if="canUse" class="primary" :disabled="busy" @click="claim(row.releaseId, item.id)">领取</button>
           </div>
@@ -279,7 +289,7 @@ async function use(action: 'view' | 'confirm' | 'download', fileId?: string) {
       </div>
       <div v-else-if="!error" class="panel empty-state">
         <p>{{ catalog.length ? '没有符合筛选条件的内容' : '当前没有匹配你受众组的开放清单，或尚未到开放窗口。' }}</p>
-        <button v-if="catalog.length" class="quiet" @click="keyword = channel = ''; available = false">清空筛选</button>
+        <button v-if="catalog.length" class="quiet" @click="requested = undefined; keyword = channel = ''; available = false">清空筛选</button>
       </div>
     </template>
     <template v-else>

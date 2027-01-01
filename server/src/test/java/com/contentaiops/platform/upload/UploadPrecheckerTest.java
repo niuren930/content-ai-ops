@@ -94,6 +94,30 @@ class UploadPrecheckerTest {
         assertEquals("text/plain", result.canonicalMimeType());
     }
 
+    /** 长空白、名称和引用均可跨缓冲区，普通相似单词不能触发隔离。 */
+    @Test
+    void checksPdfReferencesAcrossBuffers() throws IOException {
+        String header = "%PDF-1.7\n";
+        String spaces = " ".repeat(16387);
+        for (int split = 0; split <= 8; split++) {
+            String prefix = header + " ".repeat(8192 - header.length() - split);
+            for (String suffix :
+                    new String[] {"<<", " 12" + spaces + "0\r\nR", spaces + "2 0 R/Next", "</Encrypt 2 0 R "}) {
+                Path pdf = write("locked.pdf", (prefix + "/Encrypt" + suffix).getBytes(StandardCharsets.US_ASCII));
+                assertEquals(
+                        "ENCRYPTED_FILE",
+                        prechecker.check("pdf", "application/pdf", pdf).failureCode());
+            }
+            Path plain = write(
+                    "plain.pdf",
+                    (prefix + "/Encrypt 2 0 Rx /Encrypt2 0 R /Encrypt 2 0R x/Encrypt<< /Encrypt<")
+                            .getBytes(StandardCharsets.US_ASCII));
+            assertEquals(
+                    UploadPrechecker.Outcome.PASSED,
+                    prechecker.check("pdf", "application/pdf", plain).outcome());
+        }
+    }
+
     @Test
     void treatsLiteralEncryptWordsInRegularPdfAsNotEncrypted() throws IOException {
         Path plain = write(

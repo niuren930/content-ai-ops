@@ -116,6 +116,8 @@ class WorkOrderTest {
                 WorkOrderPath.CREATE,
                 "期中案例",
                 "case",
+                Map.of(),
+                null,
                 "PDF",
                 quantity,
                 "EXTERNAL",

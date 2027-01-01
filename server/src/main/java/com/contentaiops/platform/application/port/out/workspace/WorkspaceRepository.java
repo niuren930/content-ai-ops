@@ -1,5 +1,6 @@
 package com.contentaiops.platform.application.port.out.workspace;
 
+import com.contentaiops.platform.domain.asset.ContentTypeRule;
 import com.contentaiops.platform.domain.workspace.CustomRole;
 import com.contentaiops.platform.domain.workspace.MembershipStatus;
 import com.contentaiops.platform.domain.workspace.Workspace;
@@ -7,6 +8,7 @@ import com.contentaiops.platform.domain.workspace.WorkspaceFeature;
 import com.contentaiops.platform.domain.workspace.WorkspaceMembership;
 import com.contentaiops.platform.domain.workspace.WorkspaceMode;
 import com.contentaiops.platform.domain.workspace.WorkspaceRole;
+import com.contentaiops.platform.domain.workspace.WorkspaceUnit;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +22,23 @@ import java.util.UUID;
  * <p>多租户约束：按 ID 定位成员关系时必须同时携带 workspaceId 与 userId。
  */
 public interface WorkspaceRepository {
+    /** 仅管理目录使用，含已停用单位。 */
+    List<WorkspaceUnit> units(UUID workspaceId, long offset, int limit);
+    /** 仅按空间内标识读取单位。 */
+    Optional<WorkspaceUnit> unit(UUID workspaceId, UUID id);
+    /** 包括已停用但仍有归属的成员。 */
+    boolean hasUnitMembers(UUID workspaceId, UUID id);
+    /** 保存新单位或检查并发版本后更新。 */
+    void saveUnit(WorkspaceUnit unit);
+    /** 单个成员归属与成员配置版本共同更新。 */
+    void changeUnit(UUID workspaceId, UUID unitId, UUID userId, long version, boolean assign);
+    /** 读取本空间各类型的最新修订，包含已停用类型。 */
+    List<ContentTypeRule> contentTypes(UUID workspaceId);
+    /** 在创建版本或需求时复核该类型的当前定义。 */
+    Optional<ContentTypeRule> contentType(UUID workspaceId, String code);
+    /** 保存新修订时始终追加，历史修订不得原地替换。 */
+    void appendContentType(UUID workspaceId, ContentTypeRule rule, UUID actor);
+
     /** 读取同空间定义供权限计算和角色管理。 */
     List<CustomRole> customRoles(UUID workspaceId);
     /** 预期版本为空时新建，否则按乐观锁修改。 */
@@ -63,6 +82,9 @@ public interface WorkspaceRepository {
 
     /** 按工作空间分页查询成员列表。 */
     List<WorkspaceMembership> findMembers(UUID workspaceId, long offset, int limit);
+
+    /** 按清单受众分页读取有效账号，最终领取权限由成员领域规则判定。 */
+    List<WorkspaceMembership> findAudienceMembers(UUID workspaceId, String audience, long offset, int limit);
 
     /** 按数据库分页查询有效且具备制作执行或审核能力的成员。 */
     List<WorkspaceMembership> findWorkOrderCandidates(UUID workspaceId, long offset, int limit);

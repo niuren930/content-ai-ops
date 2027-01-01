@@ -60,14 +60,6 @@ final class ImportErrorCsv {
 
     /** 防止电子表格跳过前置空白、控制字符、字节序标记后执行半角或全角公式。 */
     static String safe(String value) {
-        for (int i = 0; i < value.length(); i++) {
-            char ch = value.charAt(i);
-            if ("\t\r\n=+-@＝＋－＠".indexOf(ch) >= 0) return "'" + value;
-            if (!Character.isWhitespace(ch)
-                    && !Character.isSpaceChar(ch)
-                    && !Character.isISOControl(ch)
-                    && Character.getType(ch) != Character.FORMAT) break;
-        }
-        return value;
+        return com.contentaiops.platform.application.export.CsvCell.safe(value);
     }
 }

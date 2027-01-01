@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { channelLabel, purposes, typeLabel } from '../constants/contentDictionary'
 import { workspaceTime } from '../api/time'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { errorMessageOf } from '../api/feedback'
@@ -9,6 +10,8 @@ import RequestFeedback from './RequestFeedback.vue'
 import ReleaseClaims from './ReleaseClaims.vue'
 
 const props = defineProps<{
+  /** 当前成员有权读取整份清单的应领统计。 */
+  showTargets?: boolean
   /** 按空间鉴权的接口。 */
   api: PlatformApi
   /** 已校验空间和清单标识的详情。 */
@@ -163,14 +166,14 @@ function resolve(copy: ExternalCopyDisposition) {
       <div class="dist-heading">
         <div>
           <h2>{{ revision.title }}</h2>
-          <p class="muted">{{ revision.channel }} · {{ revision.audience }} · {{ revision.region }} · {{ { INTERNAL: '内部', EXTERNAL: '外部', RESTRICTED: '受限' }[revision.purpose] }}</p>
+          <p class="muted">{{ channelLabel(revision.channel) }} · {{ revision.audience }} · {{ revision.region }} · {{ purposes[revision.purpose] }}</p>
         </div>
         <span class="status-tag" :class="{ pending: release.status === 'DRAFT', danger: release.status === 'INVALIDATED', info: release.status === 'LOCKED' || release.status === 'CLOSED' }">{{ status }}</span>
       </div>
       <dl class="version-facts">
         <dt>开放窗口</dt><dd>{{ workspaceTime(revision.openFrom, revision.timezone) }} 至 {{ workspaceTime(revision.openUntil, revision.timezone) }}（不含结束时刻） · {{ revision.timezone }}</dd>
         <dt>使用窗口</dt><dd>{{ distributionTime(revision.useFrom, revision.timezone) }} 至 {{ distributionTime(revision.useUntil, revision.timezone) }}</dd>
-        <dt>清单修订</dt><dd>第 {{ release.currentRevisionNo }} 版 · 锁版本 {{ release.lockVersion }} {{ revision.note }}</dd>
+        <dt>清单修订</dt><dd>第 {{ release.currentRevisionNo }} 版 {{ revision.note }}</dd>
       </dl>
       <div v-if="release.status === 'LOCKED' || release.status === 'OPEN'" class="meter">
         <span>渠道核验</span><progress :value="verified" :max="rows.length || 1" aria-label="渠道核验进度" /><strong>{{ verified }} / {{ rows.length }}</strong>
@@ -186,12 +189,12 @@ function resolve(copy: ExternalCopyDisposition) {
       </div>
     </article>
 
-    <ReleaseClaims v-if="canClaim && ['OPEN', 'CLOSED', 'INVALIDATED'].includes(release.status)"
+    <ReleaseClaims :show-targets="showTargets" v-if="canClaim && ['OPEN', 'CLOSED', 'INVALIDATED'].includes(release.status)"
       :key="[release.workspaceId, release.id, release.lockVersion].join('/')" :api="api" :release="release" />
     <article v-if="release.dispositions.length" class="panel">
       <h2>外部副本处置 · 待处置 {{ pendingCopies.length }} / {{ release.dispositions.length }}</h2>
       <p class="muted">撤回会停止平台内的访问。外部副本仍需人工停用或收回，并登记核实证据。</p>
-      <label v-if="pendingCopies.length"><input v-model="onlyPending" type="checkbox" />仅看待处置</label>
+      <label v-if="pendingCopies.length" class="confirmation"><input v-model="onlyPending" type="checkbox" />仅看待处置</label>
       <section v-for="copy in onlyPending && pendingCopies.length ? pendingCopies : release.dispositions" :key="copy.id" class="dist-row">
         <div>
           <strong>{{ copy.targetIdentity }}</strong>
@@ -211,7 +214,7 @@ function resolve(copy: ExternalCopyDisposition) {
       <section v-for="row in rows" :id="'release-item-' + row.item.id" :key="row.item.id" class="dist-row">
         <div>
           <strong>{{ row.item.title }}</strong>
-          <p class="muted">{{ row.item.typeCode }} · {{ row.latest?.targetIdentity || '版本 ' + row.item.assetVersionId.slice(0, 8) }}</p>
+          <p class="muted">{{ typeLabel(row.item.typeCode) }} · {{ row.latest?.targetIdentity || '版本 ' + row.item.assetVersionId.slice(0, 8) }}</p>
         </div>
         <div v-if="release.status !== 'DRAFT'" class="row-actions">
           <span class="status-tag" :class="{ pending: !row.latest, danger: row.status === 'REJECTED' }">{{ receiptLabels[row.status] }}</span>

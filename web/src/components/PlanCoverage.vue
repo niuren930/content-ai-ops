@@ -1,10 +1,15 @@
 <script setup lang="ts">
+import type { ReportParameters } from '../types/reports'
+import IndustryInsights from './IndustryInsights.vue'
+import { reasonLabels } from '../constants/coverageReasons'
+import { typeLabel } from '../constants/contentDictionary'
 import { computed, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import { errorMessageOf } from '../api/feedback'
 import { localInWorkspace } from '../api/time'
 import type { CoverageView, CoverageRun, Gap, WorkOrderPrefill } from '../types/api'
 import UiIcon from './UiIcon.vue'
+import ReadinessOverview from './ReadinessOverview.vue'
 import UiPager from './UiPager.vue'
 
 const props = defineProps<{
@@ -18,22 +23,10 @@ const props = defineProps<{
   canCreate: boolean
 }>()
 const emit = defineEmits<{
+  (event: 'prepareReport', params: ReportParameters): void
   (event: 'openAsset', assetId: string): void
   (event: 'openWorkOrder', prefill: WorkOrderPrefill): void
 }>()
-
-const reasonLabels: Record<string, string> = {
-  TYPE_MISMATCH: '类型不符',
-  ASSET_WITHDRAWN: '资产已撤回',
-  VERSION_NOT_PUBLISHED: '版本未入库',
-  VERSION_NOT_CURRENT: '不是当前正式版',
-  LICENSE_NOT_VERIFIED: '许可未核验',
-  LICENSE_SCOPE_MISMATCH: '许可范围不符',
-  LICENSE_PERIOD_MISMATCH: '许可期限不覆盖',
-  FILE_NOT_READY: '文件未就绪',
-  DUPLICATE_CONTENT: '同内容去重',
-  CAPACITY_EXCEEDED: '超过目标数量',
-}
 
 /** 汇总沿用服务端的必需项口径，待上架与缺件互斥。 */
 const summary = computed(() => props.view.run?.summary)
@@ -43,6 +36,17 @@ const segments = computed(() => [
   { name: '缺件', count: summary.value?.missingQuantity ?? 0, kind: 'missing' },
 ])
 const lines = computed(() => new Map(props.view.lines.map(line => [line.requirementId, line])))
+/** 复用是允许的，但同类型不同商品或课程仍须核对，按完整版本标识统计。 */
+const sharedVersions = computed(() => {
+  const selected = new Map<string, Set<string>>()
+  for (const line of props.view.lines) {
+    for (const id of line.selectedVersionIds) {
+      if (!selected.has(id)) selected.set(id, new Set())
+      selected.get(id)!.add(line.requirementId)
+    }
+  }
+  return [...selected].filter(([, requirements]) => requirements.size > 1)
+})
 const scope = ref<'open' | 'available' | 'closed'>('open')
 const keyword = ref('')
 const showHistory = ref(false)
@@ -63,7 +67,7 @@ const visibleGaps = computed(() => props.view.gaps.filter(gap => {
 }).sort((left, right) => Number(right.availableQuantity > 0) - Number(left.availableQuantity > 0)))
 const visibleLines = computed(() => props.view.lines.filter(line => {
   const value = keyword.value.trim().toLowerCase()
-  return [line.title, line.typeCode, line.stableKey].some(text => text.toLowerCase().includes(value))
+  return [line.title, typeLabel(line.typeCode), line.stableKey].some(text => text.toLowerCase().includes(value))
 }))
 
 /** 统一使用计划时区展示批次时间与需求交付时间。 */
@@ -100,6 +104,13 @@ watch([showHistory, page, retry, () => props.view.run?.id], async (_, __, onClea
     if (active) loading.value = false
   }
 })
+/** 每个批次只读自身冻结的规则，不用空间当前版本回填。 */
+function industryLabels(run: CoverageRun) {
+  const rules = run.inputWatermark?.industryRules
+  if (!Array.isArray(rules)) return []
+  return [...new Set(rules.filter(item => typeof item?.rule === 'string' && Number.isInteger(item.behavior))
+    .map(item => item.rule + ' v' + item.behavior + ' · 配置第 ' + item.epoch + ' 版'))]
+}
 </script>
 
 <template>
@@ -119,6 +130,8 @@ watch([showHistory, page, retry, () => props.view.run?.id], async (_, __, onClea
           </button>
         </div>
         <div class="meta">第 {{ view.run.runNumber }} 批 · 计划第 {{ view.run.planRevisionNo }} 版 · {{ time(view.run.asOf) }} 计算</div>
+        <p class="meta" v-for="label in industryLabels(view.run)" :key="label">行业规则 · {{ label }}</p>
+        <ReadinessOverview v-if="view.metrics" :metrics="view.metrics" :stale="view.stale" />
         <div v-if="showHistory" class="history">
           <p>本批计算规则 {{ view.run.rulesVersion }}</p>
           <p v-if="loading" role="status">正在读取历史批次…</p>
@@ -128,6 +141,8 @@ watch([showHistory, page, retry, () => props.view.run?.id], async (_, __, onClea
               <b>第 {{ run.runNumber }} 批</b><span>{{ time(run.asOf) }} · 计划第 {{ run.planRevisionNo }} 版</span>
               <span v-if="run.status === 'COMPLETED'">合格 {{ run.summary.eligibleQuantity }} / {{ run.summary.requiredQuantity }} · 缺 {{ run.summary.missingQuantity }} 份</span>
               <span v-else>计算失败</span>
+              <small v-for="label in industryLabels(run)" :key="label">{{ label }}</small>
+              <IndustryInsights v-if="run.inputWatermark?.industrySnapshots" :api="api" :run="run" collapsed :busy="pending" @prepare-report="emit('prepareReport', $event)" />
             </div>
             <p v-if="!history.length">暂无历史记录</p>
             <UiPager v-if="page || more" v-model="page" :count="history.length" :size="pageSize" :has-more="more" />
@@ -147,6 +162,12 @@ watch([showHistory, page, retry, () => props.view.run?.id], async (_, __, onClea
         </template>
         <p v-else class="muted">本批没有有效必需项，可选项不计入缺口汇总。</p>
       </div>
+      <IndustryInsights v-if="view.run.inputWatermark?.industrySnapshots" :api="api" :run="view.run" :stale="view.stale" :busy="pending" @prepare-report="emit('prepareReport', $event)" />
+      <details v-if="sharedVersions.length" class="evidence reuse">
+        <summary>有 {{ sharedVersions.length }} 个版本用于多条需求，请核对适用对象</summary>
+        <p>每条需求分别计数。商品、课程等对象不同，即使类型相同也可能需要单独制作。</p>
+        <p v-for="[id, requirements] in sharedVersions" :key="id">版本 {{ id.slice(0, 8) }} · {{ view.lines.filter(line => requirements.has(line.requirementId)).map(line => line.title).join('、') }}</p>
+      </details>
       <div class="heading gap-heading">
         <h3>制作缺口 <small>{{ view.stale ? '上次计算结果' : '可派 ' + available + ' 份' }}</small></h3>
         <select v-model="scope" aria-label="缺口状态">
@@ -192,7 +213,7 @@ watch([showHistory, page, retry, () => props.view.run?.id], async (_, __, onClea
           <b v-else>已就绪</b>
         </summary>
         <div class="evidence">
-          <p>{{ line.stableKey }} · {{ line.typeCode }} · {{ time(line.deadlineAt) }} 截止</p>
+          <p>{{ line.stableKey }} · {{ typeLabel(line.typeCode) }} · {{ time(line.deadlineAt) }} 截止</p>
           <p>目标 {{ line.requiredQuantity }} 份 · 渠道就绪 {{ line.readyQuantity }} 份 · 待上架 {{ line.pendingListingQuantity }} 份</p>
           <div>排除原因
             <span v-for="item in line.exclusions" :key="item.reason" class="reason-chip">{{ reasonLabels[item.reason] ?? item.reason }} × {{ item.count }}</span>
@@ -215,6 +236,7 @@ watch([showHistory, page, retry, () => props.view.run?.id], async (_, __, onClea
 </template>
 
 <style scoped>
+.reuse { color: #8b470b; overflow-wrap: anywhere; }
 .heading, .progress-label, .history-row, .legend, .legend span { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .heading, .progress-label, .history-row { justify-content: space-between; }
 .coverage-metrics { padding: 12px 20px 18px; border: 1px solid var(--line); border-radius: 12px; }

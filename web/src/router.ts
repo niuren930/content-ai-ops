@@ -11,6 +11,7 @@ const pages: Record<PageKey, string> = {
   'work-orders': 'work-orders',
   distribution: 'distribution',
   feedback: 'feedback',
+  reports: 'reports',
   members: 'members',
   settings: 'settings',
   audit: 'audit',

@@ -99,8 +99,28 @@ class DistributionApplicationServiceTest {
     void setUp() {
         Clock clock = Clock.fixed(NOW.toInstant(), ZoneOffset.UTC);
         ReleaseLookup lookup = new ReleaseLookup(distribution);
-        ReleaseEligibility eligibility = new ReleaseEligibility(assets, versions, files);
-        queries = new ReleaseQueryService(distribution, lookup, eligibility, access, clock, planning, candidates);
+        ReleaseEligibility eligibility = new ReleaseEligibility(
+                assets,
+                versions,
+                files,
+                new com.contentaiops.platform.application.extension.CoverageExtensions(
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.extension.IndustryRules.class),
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.extension.ExtensionRepository.class)));
+        queries = new ReleaseQueryService(
+                distribution,
+                lookup,
+                eligibility,
+                access,
+                clock,
+                planning,
+                candidates,
+                new com.contentaiops.platform.application.extension.CoverageExtensions(
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.extension.IndustryRules.class),
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.extension.ExtensionRepository.class)));
         releases = new ReleaseApplicationService(
                 distribution, planning, workspaces, versions, lookup, eligibility, queries, access, audit, clock);
         invalidations = new ReleaseInvalidationService(distribution, workspaces, lookup, queries, access, audit, clock);
@@ -114,7 +134,8 @@ class DistributionApplicationServiceTest {
                 access,
                 audit,
                 clock,
-                org.springframework.transaction.support.TransactionOperations.withoutTransaction());
+                org.springframework.transaction.support.TransactionOperations.withoutTransaction(),
+                workspaces);
     }
 
     /** 同一资产缺失时，创建清单返回资源不存在，既有清单领取返回资格冲突。 */
@@ -452,6 +473,8 @@ class DistributionApplicationServiceTest {
                         1,
                         "指南",
                         "guide",
+                        java.util.Map.of(),
+                        false,
                         2,
                         true,
                         NOW.plusHours(1),

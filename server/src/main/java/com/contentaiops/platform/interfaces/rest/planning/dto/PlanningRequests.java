@@ -4,6 +4,7 @@ import com.contentaiops.platform.domain.planning.RequirementStatus;
 import jakarta.validation.constraints.*;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** 计划、需求与覆盖接口请求体，字段约束同时供 Spring 校验和 OpenAPI 对照。 */
@@ -46,6 +47,12 @@ public final class PlanningRequests {
             @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,100}") String stableKey,
             @NotBlank @Size(max = 512) String title,
             @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,64}") String typeCode,
+            /** 业务字段精确匹配条件，修订时省略沿用原有条件。 */
+            Map<String, String> matchFields,
+            /** 是否禁止跨需求复用，旧客户端修订时省略沿用原值。 */
+            Boolean exclusive,
+            /** 行业类型须确认当前规则代次，普通类型省略。 */
+            @PositiveOrZero Long bindingEpoch,
             @NotNull @Min(1) @Max(10000) Integer quantity,
             @NotNull Boolean required,
             @NotNull OffsetDateTime deadlineAt,
@@ -58,6 +65,12 @@ public final class PlanningRequests {
             @NotNull RequirementStatus status,
             @NotBlank @Size(max = 512) String title,
             @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,64}") String typeCode,
+            /** 业务字段精确匹配条件，修订时省略沿用原有条件。 */
+            Map<String, String> matchFields,
+            /** 是否禁止跨需求复用，旧客户端修订时省略沿用原值。 */
+            Boolean exclusive,
+            /** 行业类型须确认当前规则代次，普通类型省略。 */
+            @PositiveOrZero Long bindingEpoch,
             @NotNull @Min(1) @Max(10000) Integer quantity,
             @NotNull Boolean required,
             @NotNull OffsetDateTime deadlineAt,

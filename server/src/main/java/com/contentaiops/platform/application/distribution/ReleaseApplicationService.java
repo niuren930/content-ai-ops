@@ -36,6 +36,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class ReleaseApplicationService {
     /** 每份清单最多包含的资产版本数。 */
     private static final int MAX_RELEASE_ITEMS = 100;
+    /** 只在首次开放时按批读取成员，控制单次查询和写入规模。 */
+    private static final int TARGET_BATCH = 200;
 
     private final DistributionRepository distribution;
     private final PlanningRepository planning;
@@ -116,7 +118,7 @@ public class ReleaseApplicationService {
                     existing, planId, title, itemCommands, openFrom, openUntil, resolvedTimezone, note)) {
                 throw new ApplicationExceptions.Conflict("同一幂等键不能用于不同的发布清单");
             }
-            return queries.detail(existing);
+            return queries.detail(existing, actorId, request);
         }
         OffsetDateTime now = OffsetDateTime.now(clock);
         // 校验计划状态、开放时间窗口及全部内容项版本的可发布资格
@@ -128,7 +130,7 @@ public class ReleaseApplicationService {
         distribution.createRevision(revision);
         distribution.createItems(items(workspaceId, revision.id(), itemCommands, now));
         record(workspaceId, actorId, AuditAction.RELEASE_CREATE, release.id(), request);
-        return queries.detail(release);
+        return queries.detail(release, actorId, request);
     }
 
     /**
@@ -188,7 +190,7 @@ public class ReleaseApplicationService {
         distribution.createRevision(revision);
         distribution.createItems(items(workspaceId, revision.id(), itemCommands, now));
         record(workspaceId, actorId, AuditAction.RELEASE_UPDATE, revised.id(), request);
-        return queries.detail(revised);
+        return queries.detail(revised, actorId, request);
     }
 
     /**
@@ -217,7 +219,24 @@ public class ReleaseApplicationService {
         Release locked = current.lock(actorId, now);
         distribution.updateRelease(locked);
         record(workspaceId, actorId, AuditAction.RELEASE_LOCK, locked.id(), request);
-        return queries.detail(locked);
+        return queries.detail(locked, actorId, request);
+    }
+
+    /** 资格锁下与开放状态同时提交，名单只供统计，不参与领取授权。 */
+    private void captureTargets(ReleaseRevision revision, OffsetDateTime now) {
+        UUID workspace = revision.workspaceId();
+        distribution.startTargets(workspace, revision.id(), now);
+        for (long offset = 0; ; offset += TARGET_BATCH) {
+            var members = workspaces.findAudienceMembers(workspace, revision.audience(), offset, TARGET_BATCH);
+            var ids = members.stream()
+                    .filter(member ->
+                            workspace.equals(member.workspaceId()) && member.expectedRecipient(revision.audience()))
+                    .map(member -> member.userId())
+                    .toList();
+            if (!ids.isEmpty()) distribution.addTargets(workspace, revision.id(), ids);
+            if (members.size() < TARGET_BATCH) break;
+        }
+        distribution.captureUnits(workspace, revision.id());
     }
 
     /**
@@ -309,20 +328,22 @@ public class ReleaseApplicationService {
             UUID workspaceId, UUID releaseId, long expectedVersion, UUID actorId, RequestMetadata request) {
         access.require(workspaceId, actorId, WorkspacePermission.RELEASE_CONTROL, request);
         workspaces.lockQualification(workspaceId);
+        access.require(workspaceId, actorId, WorkspacePermission.RELEASE_CONTROL, request);
         Release preliminary = lookup.requireRelease(workspaceId, releaseId);
         planning.lockPlan(workspaceId, preliminary.planId());
         distribution.lockRelease(workspaceId, releaseId);
         Release current = lookup.requireExpectedRelease(workspaceId, releaseId, expectedVersion);
         OffsetDateTime now = OffsetDateTime.now(clock);
-        List<String> blockers = queries.openBlockers(current, now);
+        List<String> blockers = queries.openBlockers(current, now, actorId, request, true);
         // 任一内容项缺少最新已核验回执或版本资格失效时拒绝开放，并汇总全部阻断原因
         if (!blockers.isEmpty()) {
             throw new ApplicationExceptions.Conflict("发布清单暂不能开放：" + String.join("；", blockers));
         }
         Release opened = current.open(actorId, now);
+        captureTargets(lookup.currentRevision(current), now);
         distribution.updateRelease(opened);
         record(workspaceId, actorId, AuditAction.RELEASE_OPEN, opened.id(), request);
-        return queries.detail(opened);
+        return queries.detail(opened, actorId, request);
     }
 
     /**
@@ -346,7 +367,7 @@ public class ReleaseApplicationService {
         Release closed = current.close(actorId, OffsetDateTime.now(clock));
         distribution.updateRelease(closed);
         record(workspaceId, actorId, AuditAction.RELEASE_CLOSE, closed.id(), request);
-        return queries.detail(closed);
+        return queries.detail(closed, actorId, request);
     }
 
     /**

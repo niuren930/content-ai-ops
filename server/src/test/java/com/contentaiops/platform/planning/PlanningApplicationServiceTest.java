@@ -59,7 +59,12 @@ class PlanningApplicationServiceTest {
                 access,
                 audit,
                 distribution,
-                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC));
+                Clock.fixed(NOW.toInstant(), ZoneOffset.UTC),
+                new com.contentaiops.platform.application.extension.CoverageExtensions(
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.extension.IndustryRules.class),
+                        org.mockito.Mockito.mock(
+                                com.contentaiops.platform.application.port.out.extension.ExtensionRepository.class)));
     }
 
     private WorkspaceContext coverageContext() {
@@ -104,7 +109,7 @@ class PlanningApplicationServiceTest {
         verify(planning).createRun(run.capture(), lines.capture());
         assertEquals(2, run.getValue().runNumber());
         assertEquals(plan.revisionNo(), run.getValue().planRevisionNo());
-        assertEquals("CORE-COVERAGE-3", run.getValue().rulesVersion());
+        assertEquals("CORE-COVERAGE-4", run.getValue().rulesVersion());
         assertEquals("READY", run.getValue().channelReadinessStatus());
         assertEquals(1, run.getValue().summary().missingQuantity());
         assertEquals(1, lines.getValue().get(0).missingQuantity());
@@ -222,6 +227,9 @@ class PlanningApplicationServiceTest {
                 RequirementStatus.ACTIVE,
                 "修订后的指南",
                 "guide",
+                Map.of("年级", "六年级"),
+                true,
+                null,
                 3,
                 true,
                 NOW.plusDays(5),
@@ -233,6 +241,8 @@ class PlanningApplicationServiceTest {
         assertEquals(2, result.requirement().currentRevisionNo());
         assertEquals(2, result.revision().revisionNo());
         assertEquals(3, result.revision().quantity());
+        assertEquals(Map.of("年级", "六年级"), result.revision().matchFields());
+        assertTrue(result.revision().exclusive());
         ArgumentCaptor<PlanRequirement> requirementCaptor = ArgumentCaptor.forClass(PlanRequirement.class);
         ArgumentCaptor<RequirementRevision> revisionCaptor = ArgumentCaptor.forClass(RequirementRevision.class);
         verify(planning).reviseRequirement(requirementCaptor.capture(), revisionCaptor.capture());
@@ -281,6 +291,8 @@ class PlanningApplicationServiceTest {
                 1,
                 "期中复习指南",
                 "guide",
+                Map.of(),
+                false,
                 1,
                 required,
                 NOW.plusDays(5),

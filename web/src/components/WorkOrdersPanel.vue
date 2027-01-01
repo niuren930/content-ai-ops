@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { planningItems, withPlanGaps } from '../api/planning'
 import RequestFeedback from './RequestFeedback.vue'
 import RevisionAssetPicker from './RevisionAssetPicker.vue'
+import ProductionPanel from './ProductionPanel.vue'
 import WorkOrderBoard from './WorkOrderBoard.vue'
 import WorkOrderDetailPanel from './WorkOrderDetailPanel.vue'
 import UiIcon from './UiIcon.vue'
@@ -49,6 +50,8 @@ const error = ref('')
 /** 创建请求的错误单独展示，避免看板刷新清除表单反馈。 */
 const createError = ref('')
 const showCreate = ref(false)
+/** 仅显式展开时查询当前授权范围的统计。 */
+const showReport = ref(false)
 let createRequestKey = ''
 let lastCreateBody = ''
 const createForm = reactive({
@@ -285,11 +288,13 @@ watch([() => createForm.path, showCreate], () => { createForm.targetAssetId = ''
       </div>
       <div class="inline-form">
         <button v-if="can('WORK_ORDER_CREATE')" class="primary" type="button" @click="openCreate()"><UiIcon name="plus" />从缺口创建制作单</button>
+        <button v-if="can('WORK_ORDER_READ')" type="button" class="secondary" :aria-expanded="showReport" @click="showReport = !showReport">{{ showReport ? '收起制作统计' : '制作统计' }}</button>
         <button class="secondary" type="button" :disabled="loading" @click="loadOrders"><UiIcon name="refresh" />刷新看板</button>
       </div>
     </div>
     <RequestFeedback :error="error" :pending="createPending || loading" reload-label="重新读取当前状态" @reload="loadOrders()" />
 
+    <ProductionPanel v-if="showReport && !orderId && can('WORK_ORDER_READ')" :key="[workspaceId, userId, ...permissions].join('/')" :api="api" :workspace-id="workspaceId" @open="emit('openOrder', $event)" />
     <div v-if="showCreate && can('WORK_ORDER_CREATE')" class="panel planning-form">
       <div class="panel-heading">
         <div><h2>从缺口创建制作单</h2><p class="muted">创建后会预留对应数量，重复提交不会多占份额。</p></div>

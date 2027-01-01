@@ -6,7 +6,9 @@ import com.contentaiops.platform.domain.asset.*;
 import com.contentaiops.platform.domain.planning.*;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -19,6 +21,28 @@ class CoverageCalculatorTest {
     private static final OffsetDateTime USE_UNTIL = NOW.plusDays(20);
 
     /** 相等边界可覆盖完整时段，范围和时段同时不符时优先报告范围错误。 */
+    /** 未经核心资格核验的候选不得进入行业判断，匹配也不能突破去重和数量上限。 */
+    @Test
+    void respectsIndustryBoundary() {
+        var called = new ArrayList<UUID>();
+        var valid = candidate("合格", "guide", "one", NOW, true, LicenseStatus.VERIFIED);
+        var other = candidate("副本", "guide", "one", NOW.minusSeconds(1), true, LicenseStatus.VERIFIED);
+        var denied = withLicense(valid, license("other", USE_FROM, USE_UNTIL));
+        var result = CoverageCalculator.calculate(
+                plan(),
+                List.of(requirement("guide", "guide", 2, true)),
+                List.of(denied, valid, other),
+                Set.of(),
+                (r, c) -> {
+                    assertNotSame(denied, c);
+                    called.add(c.versionId());
+                    return null;
+                });
+        assertEquals(List.of(valid.versionId(), other.versionId()), called);
+        assertEquals(1, result.summary().eligibleQuantity());
+        assertTrue(hasReason(line(result, "guide"), CoverageReason.DUPLICATE_CONTENT));
+    }
+
     @Test
     void keepsLicenseBoundaryAndExclusionPriority() {
         var plan = plan();
@@ -126,6 +150,92 @@ class CoverageCalculatorTest {
                 Set.copyOf(result.lines().getFirst().selectedVersionIds()));
     }
 
+    /** 两款商品各需一张主图，缺少 SKU、大小写不同及字段不全均不能补齐 B 款。 */
+    @Test
+    void matchesAllBusinessFieldsWithoutGuessingFromTitleOrStableKey() {
+        var first = requirement("SKU-A", "main_image", 1, true, Map.of("SKU", "A", "颜色", "红"), false);
+        var second = requirement("SKU-B", "main_image", 1, true, Map.of("SKU", "B"), false);
+        var photo = withFields("a", "a", Map.of("SKU", "A", "颜色", "红", "平台", "店铺"));
+        var candidates = List.of(
+                photo,
+                withFields("SKU-B", "b", Map.of()),
+                withFields("小写", "c", Map.of("SKU", "b")),
+                withFields("缺颜色", "d", Map.of("SKU", "A")));
+        var result =
+                CoverageCalculator.calculate(plan(), List.of(first, second), candidates, Set.of(photo.versionId()));
+        assertEquals(1, result.summary().readyQuantity());
+        assertEquals(1, result.summary().missingQuantity());
+        assertEquals(List.of(photo.versionId()), line(result, "SKU-A").selectedVersionIds());
+        assertEquals(
+                List.of(new CoverageExclusion(CoverageReason.FIELD_MISMATCH, 4)),
+                line(result, "SKU-B").exclusions());
+        assertFalse(result.summary().fullyCovered());
+    }
+
+    /** 默认允许跨行共享。独占同时排除同文副本，先满足受约束的必需项。 */
+    @Test
+    void reservesMatchingAssetsAndDigestsOnlyWhenExclusive() {
+        var first = requirement("a", "main_image", 1, true);
+        var second = requirement("b", "main_image", 1, true);
+        var photo = withFields("a", "a", Map.of("SKU", "A"));
+        var duplicate = withFields("copy", "a", Map.of("SKU", "A"));
+        var shared = CoverageCalculator.calculate(plan(), List.of(first, second), List.of(photo));
+        assertTrue(shared.summary().fullyCovered());
+        var specific = requirement("z", "main_image", 1, true, Map.of("SKU", "A"), true);
+        var optional = requirement("optional", "main_image", 1, false, Map.of("SKU", "A"), true);
+        var allocated =
+                CoverageCalculator.calculate(plan(), List.of(optional, first, specific), List.of(photo, duplicate));
+        assertEquals(1, line(allocated, "z").eligibleQuantity());
+        assertEquals(1, allocated.summary().missingQuantity());
+        assertTrue(hasReason(line(allocated, "a"), CoverageReason.ALREADY_ALLOCATED));
+        assertEquals(0, line(allocated, "optional").eligibleQuantity());
+        var other = withFields("other", "different", Map.of("SKU", "B"));
+        var complete = CoverageCalculator.calculate(plan(), List.of(first, specific), List.of(other, duplicate, photo));
+        assertEquals(List.of(other.versionId()), line(complete, "a").selectedVersionIds());
+        assertTrue(complete.summary().fullyCovered());
+    }
+
+    /** 若新需求增加必检项，未核对过该项的旧内容不能自动计入或开放。 */
+    @Test
+    void blocksEarlierReviewWithoutRequiredCheck() {
+        var rule = new ContentTypeRule(
+                "main_image", "主图", 2, true, List.of(), List.of(new ContentTypeRule.Check("PRICE", "核对价格")));
+        var item = requirement("photo", "main_image", 1, true);
+        var stricter =
+                new RequirementSnapshot(item.requirement(), item.revision().governedBy(rule));
+        var old = withFields("旧图", "old", Map.of());
+        var result = CoverageCalculator.calculate(plan(), List.of(stricter), List.of(old), Set.of(old.versionId()));
+        assertEquals(1, result.summary().missingQuantity());
+        assertTrue(hasReason(line(result, "photo"), CoverageReason.REVIEW_RULE_MISMATCH));
+        assertFalse(result.summary().fullyCovered());
+    }
+
+    /** 保留原有许可与文件约束，仅替换版本业务字段。 */
+    private static CoverageCandidate withFields(String title, String digest, Map<String, String> fields) {
+        var original = candidate(title, "main_image", digest, NOW, true, LicenseStatus.VERIFIED);
+        var old = original.content();
+        var content = new VersionContent(
+                old.title(),
+                old.typeCode(),
+                old.tags(),
+                old.fileIds(),
+                old.sourceLicense(),
+                old.acceptanceItems(),
+                fields);
+        return new CoverageCandidate(
+                original.assetId(),
+                original.assetTitle(),
+                original.assetStatus(),
+                original.versionId(),
+                true,
+                original.versionStatus(),
+                original.licenseStatus(),
+                content,
+                digest,
+                true,
+                NOW);
+    }
+
     private static boolean hasReason(CoverageLine line, CoverageReason reason) {
         return line.exclusions().stream().anyMatch(item -> item.reason() == reason);
     }
@@ -156,6 +266,12 @@ class CoverageCalculatorTest {
     }
 
     private static RequirementSnapshot requirement(String key, String type, int quantity, boolean required) {
+        return requirement(key, type, quantity, required, Map.of(), false);
+    }
+
+    /** 构造携带匹配条件和跨需求复用策略的首版需求。 */
+    private static RequirementSnapshot requirement(
+            String key, String type, int quantity, boolean required, Map<String, String> fields, boolean exclusive) {
         PlanRequirement requirement = PlanRequirement.create(WORKSPACE, UUID.randomUUID(), key, ACTOR, NOW);
         RequirementRevision revision = RequirementRevision.create(
                 WORKSPACE,
@@ -163,6 +279,8 @@ class CoverageCalculatorTest {
                 1,
                 key + " 标题",
                 type,
+                fields,
+                exclusive,
                 quantity,
                 required,
                 USE_FROM.minusDays(1),

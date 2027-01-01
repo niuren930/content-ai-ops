@@ -21,6 +21,8 @@ const emit = defineEmits<{
   /** 控制剩余文件。 */
   (event: 'toggle'): void
   (event: 'openAsset', id: string): void
+  /** 保留已收分片并暂停队列。 */
+  (event: 'pause', row: LocalUpload): void
   /** 只取消选中行。 */
   (event: 'cancel', row: LocalUpload): void
   /** 查询并恢复传输异常的单项。 */
@@ -49,11 +51,13 @@ function percent(row: LocalUpload) {
 function label(row: LocalUpload) {
   const job = byId.value.get(row.jobId)
   if (row.registering) return '正在新建草稿'
-  if (row.state === 'QUEUED') return '排队中'
+  if (row.state === 'QUEUED') return row.partStage === 'SENDING' ? '已暂停' : '排队中'
   if (row.state === 'CANCELLED' || job?.status === 'CANCELLED') return '已取消'
   if (job?.status === 'QUARANTINED') return '已隔离'
   if (row.state === 'FAILED') return row.interrupted ? '传输异常' : '预检失败'
   if (row.state === 'COMPLETED') return job?.status === 'IMPORTED' ? (job.resultAssetId ? '已保存到内容库' : '已确认登记') : '预检通过'
+  if (row.partStage === 'HASHING') return '正在核对原文件'
+  if (row.partStage === 'MERGING') return '正在合并与预检'
   if (job?.status === 'CHECKING' || job?.status === 'UPLOADED' || percent(row) === 100) return '等待预检结果'
   return row.jobId || row.loaded ? '传输中' : '准备中'
 }
@@ -64,10 +68,11 @@ function label(row: LocalUpload) {
     <header>
       <h2>本次传输进度</h2>
       <span role="status">已处理 {{ settled }} / {{ rows.length }}</span>
-      <button v-if="waiting" type="button" class="quiet" @click="emit('toggle')">{{ paused ? '继续队列' : '暂停队列' }}</button>
+      <button v-if="waiting" type="button" class="quiet" :disabled="paused && busy && !active" @click="emit('toggle')">{{ paused ? '继续队列' : '暂停队列' }}</button>
       <button v-else-if="!active" type="button" class="quiet" :disabled="busy" @click="emit('dismiss')">清除本次明细</button>
     </header>
-    <p v-if="active || waiting" class="muted">{{ paused ? '队列已暂停，当前文件结束后不再开始下一项。' : '文件依次传输，达到 100% 后仍需等待服务端预检。' }}</p>
+    <p v-if="rows.some(row => row.partStage === 'SENDING' && row.state !== 'CANCELLED')" class="muted">暂停后可继续队列。刷新后，请在上传记录中重选原文件。连续 30 分钟未收到新分片，任务将超时。</p>
+    <p v-else-if="active || waiting" class="muted">{{ paused ? '队列已暂停，当前文件结束后不再开始下一项。' : '文件依次传输，达到 100% 后仍需等待服务端预检。' }}</p>
     <table>
       <tbody>
         <tr v-for="(row, index) in rows" :key="row.prepareKey">
@@ -83,9 +88,11 @@ function label(row: LocalUpload) {
             </div>
             <progress v-if="row.state === 'UPLOADING' || row.state === 'COMPLETED'"
               :value="percent(row)" max="100" :aria-label="row.file.name + ' 上传进度'" />
+            <small v-if="row.partStage === 'SENDING' && row.state !== 'CANCELLED'">已保存 {{ formatBytes(row.received ?? 0) }}</small>
             <small v-if="row.error" class="failed">{{ row.error }}</small>
           </td>
           <td>
+            <button v-if="row.state === 'UPLOADING' && row.partStage === 'SENDING'" type="button" class="secondary" @click="emit('pause', row)">暂停上传</button>
             <button v-if="row.state === 'QUEUED' || row.state === 'UPLOADING'" type="button" class="quiet" :aria-label="'取消该文件，第 ' + (index + 1) + ' 项 ' + row.file.name" @click="emit('cancel', row)">取消该文件</button>
             <button v-if="row.state === 'FAILED' && row.interrupted" type="button" class="secondary" :disabled="busy || waiting" :aria-label="'核对并重试，第 ' + (index + 1) + ' 项 ' + row.file.name" @click="emit('retry', row)">核对并重试</button>
             <template v-if="workspaceId && resultId(row)">

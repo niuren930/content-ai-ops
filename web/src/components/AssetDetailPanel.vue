@@ -32,6 +32,8 @@ const props = defineProps<{
   fileBusy: boolean
   /** 没有文件权限的成员只可浏览版本。 */
   canReadFiles: boolean
+  /** 通过版本提醒进入时直接核对稿件。 */
+  startVersions?: boolean
   /** 文件写入必须同时满足权限与资产状态要求。 */
   canUpload?: boolean
 }>()
@@ -45,7 +47,7 @@ const emit = defineEmits<{
 }>()
 
 /** 切换区域时保留已选文件和未提交的版本表单。 */
-const versions = ref(!props.canReadFiles)
+const versions = ref(!props.canReadFiles || !!props.startVersions)
 /** 首次打开才创建版本面板，返回文件区后保留未提交的表单。 */
 const versionsOpened = ref(versions.value)
 

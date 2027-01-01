@@ -748,6 +748,37 @@ describe('UploadsPanel', () => {
     wrapper.unmount()
   })
 
+  it('分片暂停只打断本次请求，同页继续沿用原批次与准备键，下一项只传一次', async () => {
+    const sending = { ...readyJob, status: 'UPLOADING' as const, receivedPartBytes: 4194304, declaredSizeBytes: 8388608 }
+    const uploadJob = vi.fn().mockImplementationOnce((_workspace, _file, _batch, options) => new Promise((_, reject) => {
+      options.onPrepared(sending)
+      options.onPartStage('SENDING', 4194304)
+      options.onProgress(5200000, 8388608)
+      options.signal.addEventListener('abort', () => reject(new DOMException('暂停', 'AbortError')))
+    })).mockResolvedValueOnce({ ...readyJob, lockVersion: 1 }).mockResolvedValueOnce({ ...readyJob, id: 'other' })
+    const client = api({ uploadJob })
+    const wrapper = mountPanel(client, ['FILE_WRITE'])
+    await flushPromises()
+    const input = wrapper.get('input.file-picker')
+    const files = [new File([new Uint8Array(8388608)], 'guide.txt'), new File(['end'], 'other.txt')]
+    Object.defineProperty(input.element, 'files', { value: files, configurable: true })
+    await input.trigger('change')
+    await wrapper.findAll('button').find(button => button.text() === '开始上传并预检')!.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '暂停上传')!.trigger('click')
+    await flushPromises()
+    expect(uploadJob).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.transfer').text()).toContain('已暂停50%')
+    await wrapper.findAll('button').find(button => button.text() === '继续队列')!.trigger('click')
+    await flushPromises()
+    expect(client.cancelUploadJob).not.toHaveBeenCalled()
+    expect(client.createUploadBatch).toHaveBeenCalledTimes(1)
+    expect(uploadJob).toHaveBeenCalledTimes(3)
+    expect(uploadJob.mock.calls[1][3].prepareKey).toBe(uploadJob.mock.calls[0][3].prepareKey)
+    expect(uploadJob).toHaveBeenLastCalledWith('workspace-1', files[1], 'batch-1', expect.any(Object))
+    wrapper.unmount()
+  })
+
   it('pauses after the current file and skips a cancelled queued item on resume', async () => {
     let resolveFirst: (value: UploadJob) => void = () => {}
     const uploadJob = vi.fn()

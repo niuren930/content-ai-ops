@@ -21,10 +21,70 @@ public record DeliverableVersion(
         DeliverableStatus status,
         UUID submittedBy,
         OffsetDateTime submittedAt,
-        long lockVersion) {
+        long lockVersion,
+        /** 行业稿件随本次提交冻结的完整业务字段，普通稿件为空。 */
+        Map<String, String> businessFields) {
+    /** 兼容已有未携带行业字段的稿件。 */
+    public DeliverableVersion(
+            UUID id,
+            UUID workspaceId,
+            UUID workOrderId,
+            int submissionNumber,
+            UUID requestKey,
+            String title,
+            List<UUID> fileIds,
+            Map<UUID, String> fileDigests,
+            SourceLicense sourceLicense,
+            Map<String, String> evidence,
+            String notes,
+            DeliverableStatus status,
+            UUID submittedBy,
+            OffsetDateTime submittedAt,
+            long lockVersion) {
+        this(
+                id,
+                workspaceId,
+                workOrderId,
+                submissionNumber,
+                requestKey,
+                title,
+                fileIds,
+                fileDigests,
+                sourceLicense,
+                evidence,
+                notes,
+                status,
+                submittedBy,
+                submittedAt,
+                lockVersion,
+                Map.of());
+    }
+    /** 只在首次提交时登记字段，审核不可修改。 */
+    public DeliverableVersion withFields(Map<String, String> fields) {
+        if (status != DeliverableStatus.SUBMITTED || lockVersion != 0 || !businessFields.isEmpty())
+            throw new WorkOrderStateException("稿件字段已经冻结");
+        return new DeliverableVersion(
+                id,
+                workspaceId,
+                workOrderId,
+                submissionNumber,
+                requestKey,
+                title,
+                fileIds,
+                fileDigests,
+                sourceLicense,
+                evidence,
+                notes,
+                status,
+                submittedBy,
+                submittedAt,
+                lockVersion,
+                fields);
+    }
 
     /** 规范化并校验稿件版本：冻结文件列表与 SHA-256 摘要、来源许可和验收证据，校验序号、状态及锁版本。 */
     public DeliverableVersion {
+        businessFields = com.contentaiops.platform.domain.asset.BusinessFields.freeze(businessFields);
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(workOrderId, "workOrderId");
         if (submissionNumber < 1) throw new IllegalArgumentException("稿件提交序号必须大于零");
@@ -120,7 +180,8 @@ public record DeliverableVersion(
                 approved ? DeliverableStatus.APPROVED : DeliverableStatus.CHANGES_REQUESTED,
                 submittedBy,
                 submittedAt,
-                lockVersion + 1);
+                lockVersion + 1,
+                businessFields);
     }
 
     /** 去除首尾空白并校验必填文本非空且长度不超过上限，返回规范化结果。 */

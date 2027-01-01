@@ -1,6 +1,7 @@
 package com.contentaiops.platform.application.importing;
 
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.domain.asset.BusinessFields;
 import com.contentaiops.platform.domain.file.ContentFile;
 import com.contentaiops.platform.domain.file.InvalidFileException;
 import com.contentaiops.platform.domain.file.SecurityStatus;
@@ -37,6 +38,19 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class ImportRowPlanner {
+    /** 只处理显式标记的扩展列，禁止将任意备注列自动带入正式版本。 */
+    private static final String FIELD_PREFIX = "field.";
+
+    /** 从冻结的原始行还原业务字段，空单元格按缺省处理，预览与确认共用同一规则。 */
+    public static Map<String, String> businessFields(Map<String, String> row) {
+        Map<String, String> result = new LinkedHashMap<>();
+        row.forEach((header, value) -> {
+            if (header.startsWith(FIELD_PREFIX) && !value.isBlank())
+                result.put(header.substring(FIELD_PREFIX.length()), value);
+        });
+        return BusinessFields.freeze(result);
+    }
+
     /** 规范目标字段顺序，同时也是字段映射与响应的稳定顺序。 */
     public static final List<String> TARGET_FIELDS = List.of(
             "external_key",
@@ -94,6 +108,9 @@ public class ImportRowPlanner {
 
         /** 按文件对象 ID 查询文件对象；不存在时返回 null。 */
         ContentFile findFile(UUID fileId);
+
+        /** 预览与确认共用领域规则，未配置规则的调用方沿用原行为。 */
+        default void validateFields(String typeCode, Map<String, String> values) {}
     }
 
     /**
@@ -154,6 +171,9 @@ public class ImportRowPlanner {
         }
         if (!missing.isEmpty()) {
             throw new ApplicationExceptions.BadRequest("CSV 缺少必填列：" + String.join("、", missing));
+        }
+        if (usedHeaders.stream().anyMatch(header -> header.startsWith(FIELD_PREFIX))) {
+            throw new ApplicationExceptions.BadRequest("field. 开头的业务字段列不能同时映射为基础字段");
         }
         Map<String, String> ordered = new LinkedHashMap<>();
         for (String target : TARGET_FIELDS) {
@@ -300,6 +320,12 @@ public class ImportRowPlanner {
                 labels.add(field + "（" + FIELD_LABELS.get(field) + "）");
             }
             errors.add("缺少必填字段：" + String.join("、", labels));
+        }
+        try {
+            lookup.validateFields(typeCode, businessFields(rawData));
+        } catch (IllegalArgumentException invalid) {
+            firstCode = firstError(firstCode, "INVALID_FIELD");
+            errors.add(invalid.getMessage());
         }
         List<String> tags = List.of();
         if (!tagsRaw.isEmpty()) {

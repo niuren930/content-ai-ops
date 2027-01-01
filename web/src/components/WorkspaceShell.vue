@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import type { ReportParameters } from '../types/reports'
+import WorkspaceQuestions from './WorkspaceQuestions.vue'
+import WorkspaceInbox from './WorkspaceInbox.vue'
+import type { NoticeTarget } from '../types/api'
+import { provideContentTypes } from '../composables/useContentTypes'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { workspaceMenu } from '../constants/workspaceMenu'
 import BrandMark from './BrandMark.vue'
@@ -14,10 +19,16 @@ import OverviewPanel from './OverviewPanel.vue'
 import type { PlatformApi } from '../api/platform'
 /** 版本详情仅在进入资产后使用。 */
 const AssetVersionsPanel = defineAsyncComponent(() => import('./AssetVersionsPanel.vue'))
-import PlanningPanel from './PlanningPanel.vue'
-import WorkOrdersPanel from './WorkOrdersPanel.vue'
-import DistributionPanel from './DistributionPanel.vue'
-import FeedbackPanel from './FeedbackPanel.vue'
+/** 进入计划页再加载需求编辑和覆盖检查。 */
+const PlanningPanel = defineAsyncComponent(() => import('./PlanningPanel.vue'))
+/** 仅制作与审核人员进入看板时加载制作单。 */
+const WorkOrdersPanel = defineAsyncComponent(() => import('./WorkOrdersPanel.vue'))
+/** 进入发放页后再加载领取和发布流程。 */
+const DistributionPanel = defineAsyncComponent(() => import('./DistributionPanel.vue'))
+/** 报告页仅在当前身份进入时加载。 */
+const ReportCenter = defineAsyncComponent(() => import('./ReportCenter.vue'))
+/** 进入反馈与统计时再加载导出和跟进表单。 */
+const FeedbackPanel = defineAsyncComponent(() => import('./FeedbackPanel.vue'))
 import QuickUpload from './QuickUpload.vue'
 import UploadsPanel from './UploadsPanel.vue'
 /** 文件保留策略与清理操作仅在内容库授权后使用。 */
@@ -109,6 +120,78 @@ function forwardUpdateMemberAudiences(userId: string, update: MemberAudienceUpda
   emit('updateMemberAudiences', userId, update)
 }
 
+/** 会话、空间和成员身份都确定后再读取资料类型。 */
+const activeUser = computed(() => {
+  const member = props.currentMembership
+  return member?.status === 'ACTIVE' && member.workspaceId === props.selectedWorkspaceId && member.userId === props.user?.id
+    ? member.userId : undefined
+})
+
+/** 资料类型目录和提醒共享经核对的身份。 */
+const directory = provideContentTypes(() => props.api, () => props.selectedWorkspaceId, () => activeUser.value)
+/** 跨页只携带目标标识，不缓存消息正文。 */
+const destination = ref<NoticeTarget>()
+/** 问答仅带入条件，预览和确认均需用户明确操作。 */
+const reportTarget = ref<ReportParameters>()
+/** 不跨账号和页面保留报告条件。 */
+function prepareReport(parameters: ReportParameters) {
+  if (!activeUser.value || props.workspaceLoading || props.busy || props.fileBusy || props.memberBusy || !menu.value.some(row => row.key === 'reports')) return
+  reportTarget.value = parameters
+  visitNumber.value++
+  emit('setPage', 'reports')
+}
+watch([activeUser, () => props.selectedWorkspaceId, () => props.workspaceLoading, () => props.permissions.join('/')], () => { reportTarget.value = undefined })
+watch(() => props.page, page => { if (page !== 'reports') reportTarget.value = undefined })
+/** 问答只传业务标识，各原页面独立复核读取权限。 */
+const answerTarget = ref<{ page: 'assets' | 'planning' | 'distribution' | 'feedback', id: string, versionId?: string, period?: number }>()
+/** 关闭问答后定位版本、清单或计划，切换账号后不复用旧目标。 */
+function visitAnswer(target: NonNullable<typeof answerTarget.value>) {
+  if (!activeUser.value || props.workspaceLoading || props.busy || props.fileBusy || props.memberBusy) return
+  const permission = target.page === 'assets' ? 'ASSET_READ' : target.page === 'planning' ? 'PLAN_READ' : target.page === 'feedback' ? 'FEEDBACK_READ' : 'RELEASE_READ'
+  if (!can(permission)) return
+  destination.value = undefined
+  answerTarget.value = target
+  visitNumber.value++
+  if (target.page === 'assets') emit('selectAsset', target.id)
+  else emit('setPage', target.page)
+}
+/** 仅将授权的目标单号交给既有路由，详情继续独立鉴权。 */
+function openReportOrder(id: string) {
+  if (activeUser.value && can('WORK_ORDER_READ') && !props.workspaceLoading && !props.busy && !props.fileBusy && !props.memberBusy) emit('openOrder', id)
+}
+/** 同一业务页再次打开相同目标时也要重查当前状态。 */
+const visitNumber = ref(0)
+/** 版本跳转只对指定资产生效。 */
+const requestedVersion = computed(() => answerTarget.value?.page === 'assets' && answerTarget.value.id === props.selectedAssetId ? answerTarget.value.versionId ?? '' : destination.value?.kind.startsWith('VERSION_') && destination.value.targetId === props.selectedAssetId ? destination.value.detailId ?? '' : '')
+/** 清理离开业务页的旧目标，避免其他页面复用详情。 */
+watch([() => props.page, () => props.selectedAssetId], ([page, asset]) => {
+  const target = answerTarget.value
+  if (target && (target.page !== page || (target.page === 'assets' && asset !== target.id))) answerTarget.value = undefined
+  const row = destination.value
+  if (!row) return
+  const matches = row.kind.startsWith('VERSION_') ? page === 'assets' && asset === row.targetId
+    : row.kind.startsWith('FEEDBACK_') ? page === 'feedback' : page === 'distribution'
+  if (!matches) destination.value = undefined
+})
+watch([activeUser, () => props.selectedWorkspaceId, () => props.workspaceLoading], () => { destination.value = undefined; answerTarget.value = undefined })
+/** 每个目标仍走原有页面、空间和接口授权。 */
+function visitNotice(row: NoticeTarget) {
+  if (!activeUser.value || props.workspaceLoading || props.busy || props.fileBusy || props.memberBusy) return
+  if (row.kind.startsWith('ORDER_')) {
+    if (can('WORK_ORDER_READ')) emit('openOrder', row.targetId)
+    return
+  }
+  const asset = row.kind.startsWith('VERSION_')
+  const feedback = row.kind.startsWith('FEEDBACK_')
+  const permission = asset ? 'ASSET_READ' : feedback ? 'FEEDBACK_READ' : row.kind.startsWith('CLAIM_') ? 'CLAIM_READ' : 'RELEASE_READ'
+  if (!can(permission)) return
+  answerTarget.value = undefined
+  destination.value = row
+  visitNumber.value++
+  if (asset) emit('selectAsset', row.targetId)
+  else emit('setPage', feedback ? 'feedback' : 'distribution')
+}
+
 /** 仅展示当前空间实际授权的功能。 */
 function can(permission: WorkspacePermission) {
   return props.permissions.includes(permission)
@@ -124,7 +207,7 @@ function modeLabel(workspace: Workspace) {
 /** 页面切换后让键盘和读屏用户直接进入正文；跳过导航链接复用同一焦点。 */
 const content = ref<HTMLElement | null>(null)
 /** 日常功能和设置分开，只展示获授权的分区。 */
-const menu = computed(() => workspaceMenu(props.permissions))
+const menu = computed(() => workspaceMenu(props.permissions, props.currentMembership?.canReadTargetProgress))
 const primary = computed(() => menu.value.filter(item => item.group === 'main'))
 const team = computed(() => menu.value.filter(item => item.group === 'team'))
 const settings = computed(() => menu.value.filter(item => item.group === 'settings'))
@@ -250,11 +333,18 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
         </div>
         <form v-if="can('ASSET_READ') && page !== 'assets' && !workspaceLoading" class="library-search" role="search" @submit.prevent="searchLibrary">
           <UiIcon name="search" />
-          <input v-model="phrase" type="search" aria-label="搜索内容库"  :placeholder="can('FILE_READ') ? '搜索标题、标签或文件名' : '搜索标题或标签'" maxlength="512" />
+          <input v-model="phrase" type="search" aria-label="搜索内容库"  :placeholder="can('FILE_READ') ? '搜索标题、标签、业务字段或文件名' : '搜索标题、标签或业务字段'" maxlength="512" />
           <button class="quiet" type="submit" :disabled="!phrase.trim()" aria-label="搜索"><UiIcon name="arrow" /></button>
         </form>
+        <WorkspaceQuestions v-if="activeUser && api && !workspaceLoading && !workspaceLoadFailed" :key="['ask', activeUser, selectedWorkspaceId, ...permissions].join('/')"
+          :api="api" :workspace-id="selectedWorkspaceId" :timezone="selectedWorkspace?.timezone ?? 'UTC'" :name="selectedWorkspace?.name ?? ''"
+          :permissions="permissions" :show-targets="!!currentMembership?.canReadTargetProgress" :busy="busy || memberBusy || fileBusy" @prepare-report="prepareReport" @visit="visitAnswer" @open-order="openReportOrder" />
+        <WorkspaceInbox v-if="activeUser && api && !workspaceLoading && !workspaceLoadFailed" :key="[activeUser, selectedWorkspaceId, ...permissions].join('/')"
+          :api="api" :workspace-id="selectedWorkspaceId" :name="selectedWorkspace?.name ?? ''" :timezone="selectedWorkspace?.timezone ?? 'UTC'"
+          :busy="busy || memberBusy || fileBusy" @visit="visitNotice" />
         <button class="quiet" type="button" :disabled="props.workspaceLoading" aria-label="刷新工作空间" title="刷新工作空间" @click="emit('refreshWorkspace')"><UiIcon name="refresh" />刷新</button>
       </header>
+      <p v-if="directory.error.value" role="alert">{{ directory.error.value }} <button type="button" class="quiet" @click="directory.reload">重新读取资料类型</button></p>
       <RequestFeedback :error="props.errorMessage" :pending="props.workspaceLoading || props.busy" reload-label="重新读取工作空间" @reload="emit('refreshWorkspace')" />
 
       <nav v-if="inSettings && !workspaceLoading && !workspaceLoadFailed" class="settings-sections" aria-label="空间设置">
@@ -272,6 +362,7 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
           :api="props.api"
           :workspace-id="props.selectedWorkspaceId"
           :template-code="props.selectedWorkspace?.templateCode"
+          :features="props.selectedWorkspace?.enabledFeatures"
           :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
           :permissions="props.permissions"
           :assets="props.assets"
@@ -301,7 +392,7 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
         :api="props.api"
         :workspace-id="props.selectedWorkspaceId"
         :selected-asset-id="props.selectedAssetId"
-        :initial-query="initialQuery"
+        :initial-query="initialQuery" :version-entry="requestedVersion ? visitNumber : 0"
         :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
         :member="props.currentMembership ?? undefined"
         :members="props.members"
@@ -332,7 +423,7 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
         <template #default="{ asset }">
           <AssetVersionsPanel
             v-if="props.api"
-            :key="`${props.selectedWorkspaceId}/${props.selectedAssetId}`"
+            :key="[props.selectedWorkspaceId, props.selectedAssetId, requestedVersion, visitNumber].join('/')" :initial-version-id="requestedVersion"
             :api="props.api"
             :workspace-id="props.selectedWorkspaceId"
             :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
@@ -359,8 +450,9 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
         @open-asset="openAsset"
       />
       <PlanningPanel
+        @prepare-report="prepareReport"
         v-else-if="props.page === 'planning' && can('PLAN_READ') && props.api"
-        :key="`planning/${props.selectedWorkspaceId}`"
+        :key="['planning', selectedWorkspaceId, visitNumber].join('/')" :initial-plan-id="answerTarget?.page === 'planning' ? answerTarget.id : undefined"
         :api="props.api"
         :workspace-id="props.selectedWorkspaceId"
         :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
@@ -384,15 +476,20 @@ const SettingsPanel = defineAsyncComponent(() => import('./SettingsPanel.vue'))
       <DistributionPanel
         :user-id="props.user?.id"
         v-else-if="props.page === 'distribution' && (can('RELEASE_READ') || can('CLAIM_READ')) && props.api"
-        :key="`distribution/${props.selectedWorkspaceId}`"
+        :key="['distribution', props.selectedWorkspaceId, visitNumber].join('/')" :initial-notice="destination" :initial-release-id="answerTarget?.page === 'distribution' ? answerTarget.id : undefined"
+        :show-targets="props.currentMembership?.workspaceId === props.selectedWorkspaceId && props.currentMembership?.canReadTargetProgress"
         :api="props.api"
         :workspace-id="props.selectedWorkspaceId"
         :timezone="props.selectedWorkspace?.timezone ?? 'UTC'"
         :permissions="props.permissions"
       />
+      <ReportCenter v-else-if="page === 'reports' && activeUser && api && menu.some(row => row.key === 'reports')"
+        :key="['reports', activeUser, selectedWorkspaceId, visitNumber, currentMembership?.lockVersion, currentMembership?.canReadTargetProgress, ...permissions].join('/')"
+        :api="api" :workspace-id="selectedWorkspaceId" :timezone="selectedWorkspace?.timezone ?? 'UTC'"
+        :initial="reportTarget" :can-export="can('EXPORT_DATA')" @open-order="openReportOrder" @visit="visitAnswer" />
       <FeedbackPanel
         v-else-if="props.page === 'feedback' && (can('FEEDBACK_READ') || can('EXPORT_DATA')) && props.api"
-        :key="`feedback/${props.selectedWorkspaceId}`"
+        :key="['feedback', props.selectedWorkspaceId, visitNumber].join('/')" :initial-feedback-id="destination?.targetId" :initial-report-period="answerTarget?.page === 'feedback' ? answerTarget.period : undefined"
         :user-id="props.user?.id"
         :api="props.api"
         :workspace-id="props.selectedWorkspaceId"

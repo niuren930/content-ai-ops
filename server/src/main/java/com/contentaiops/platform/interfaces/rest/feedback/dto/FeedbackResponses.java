@@ -32,6 +32,8 @@ public final class FeedbackResponses {
      * @param counts 各状态条数
      * @param days 各登记日条数，省略零值
      * @param scenarios 高频场景排名
+     * @param closedRate 按登记窗口及当前状态计算的关闭率
+     * @param personal 是否只统计本人反馈
      */
     public record Report(
             LocalDate start,
@@ -40,7 +42,9 @@ public final class FeedbackResponses {
             OffsetDateTime observedAt,
             Map<String, Long> counts,
             Map<String, Long> days,
-            List<Scenario> scenarios) {
+            List<Scenario> scenarios,
+            com.contentaiops.platform.domain.insights.Metric closedRate,
+            boolean personal) {
         /** 在接口边界固定排名顺序。 */
         public static Report from(FeedbackApplicationService.Report report) {
             return new Report(
@@ -52,7 +56,9 @@ public final class FeedbackResponses {
                     report.days(),
                     report.scenarios().entrySet().stream()
                             .map(entry -> new Scenario(entry.getKey(), entry.getValue()))
-                            .toList());
+                            .toList(),
+                    report.closedRate(),
+                    report.personal());
         }
     }
 

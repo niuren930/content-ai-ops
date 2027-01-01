@@ -4,6 +4,9 @@ import com.contentaiops.platform.application.audit.AuditContext;
 import com.contentaiops.platform.application.audit.AuditService;
 import com.contentaiops.platform.application.context.RequestMetadata;
 import com.contentaiops.platform.application.error.ApplicationExceptions;
+import com.contentaiops.platform.application.extension.CoverageExtensions;
+import com.contentaiops.platform.application.extension.IndustryQuality;
+import com.contentaiops.platform.application.extension.IndustryQuality.Stage;
 import com.contentaiops.platform.application.file.DownloadedFile;
 import com.contentaiops.platform.application.file.FileDownloadPolicy;
 import com.contentaiops.platform.application.pagination.*;
@@ -34,6 +37,11 @@ import org.springframework.transaction.annotation.Transactional;
 /** 编排制作单分派、不可变稿件提交、独立审核、取消和正式发布。 */
 @Service
 public class WorkOrderApplicationService {
+    /** 已启用的行业规则与历史绑定。 */
+    private final CoverageExtensions industry;
+    /** 复用资产版本的行业检查。 */
+    private final IndustryQuality quality;
+
     private final WorkOrderRepository orders;
     private final PlanningRepository planning;
     private final AssetRepository assets;
@@ -58,7 +66,11 @@ public class WorkOrderApplicationService {
             WorkspaceRepository workspaces,
             WorkspaceAccessService access,
             AuditService audit,
-            Clock clock) {
+            Clock clock,
+            CoverageExtensions industry,
+            IndustryQuality quality) {
+        this.quality = quality;
+        this.industry = industry;
         this.orders = orders;
         this.planning = planning;
         this.assets = assets;
@@ -114,7 +126,10 @@ public class WorkOrderApplicationService {
                 view(order),
                 orders.listDeliverables(workspaceId, workOrderId),
                 orders.listReviews(workspaceId, workOrderId),
-                orders.listEvents(workspaceId, workOrderId));
+                orders.listEvents(workspaceId, workOrderId),
+                order.typeRule() != null && order.typeRule().industry() != null
+                        ? quality.deliveries(workspaceId, workOrderId)
+                        : Map.of());
     }
 
     /** 分页查询可分派成员，仅保留激活且具备制作执行或审核权限的成员。 */
@@ -226,6 +241,7 @@ public class WorkOrderApplicationService {
                 || !requirement.revision().id().equals(requirementRevisionId)) {
             throw new ApplicationExceptions.Conflict("缺口所依据的需求已失效，请重新计算覆盖");
         }
+        industry.checkOrder(workspaceId, requirementRevisionId);
         // 校验目标资产与制作人、审核人成员资格
         validateTargetAsset(workspaceId, path, targetAssetId);
         validateMembers(workspaceId, assigneeId, reviewerId);
@@ -251,6 +267,8 @@ public class WorkOrderApplicationService {
                 path,
                 title,
                 requirement.revision().typeCode(),
+                requirement.revision().matchFields(),
+                requirement.revision().typeRule(),
                 formatSpec,
                 quantity,
                 plan.purpose(),
@@ -290,7 +308,9 @@ public class WorkOrderApplicationService {
             RequestMetadata request) {
         // 校验制作单管理权限，加锁并校验乐观锁版本
         access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_MANAGE, request);
+        workspaces.lockQualification(workspaceId);
         WorkOrder current = locked(workspaceId, workOrderId, expectedVersion);
+        industry.checkOrder(workspaceId, current.requirementRevisionId());
         // 校验成员资格及新的截止时间约束
         validateMembers(workspaceId, assigneeId, reviewerId);
         OffsetDateTime normalizedDue = dueAt == null ? null : dueAt.withOffsetSameInstant(ZoneOffset.UTC);
@@ -324,8 +344,10 @@ public class WorkOrderApplicationService {
             UUID workspaceId, UUID workOrderId, long expectedVersion, UUID actorId, RequestMetadata request) {
         // 校验制作执行权限并锁定制作单校验版本
         access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_EXECUTE, request);
+        workspaces.lockQualification(workspaceId);
         WorkOrder current = locked(workspaceId, workOrderId, expectedVersion);
         OffsetDateTime now = OffsetDateTime.now(clock);
+        industry.checkOrder(workspaceId, current.requirementRevisionId());
         WorkOrder updated = current.accept(actorId, now);
         orders.update(updated);
         // 接单人成为暂存资产的创建人
@@ -346,6 +368,7 @@ public class WorkOrderApplicationService {
             RequestMetadata request) {
         // 校验制作执行权限并锁定制作单校验版本
         access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_EXECUTE, request);
+        workspaces.lockQualification(workspaceId);
         WorkOrder current = locked(workspaceId, workOrderId, expectedVersion);
         OffsetDateTime now = OffsetDateTime.now(clock);
         WorkOrder updated = current.reject(actorId, reason, now);
@@ -368,6 +391,7 @@ public class WorkOrderApplicationService {
             RequestMetadata request) {
         // 校验制作单管理权限，加锁并校验乐观锁版本
         access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_MANAGE, request);
+        workspaces.lockQualification(workspaceId);
         WorkOrder current = locked(workspaceId, workOrderId, expectedVersion);
         OffsetDateTime now = OffsetDateTime.now(clock);
         WorkOrder updated = current.cancel(reason, actorId, now);
@@ -394,21 +418,30 @@ public class WorkOrderApplicationService {
             SourceLicense sourceLicense,
             Map<String, String> evidence,
             String notes,
+            Map<String, String> businessFields,
             UUID actorId,
             RequestMetadata request) {
         // 空间锁串行化稿件引用与文件归档，随后检查制作执行权限和制作单版本。
         access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_EXECUTE, request);
         workspaces.lockQualification(workspaceId);
         WorkOrder current = locked(workspaceId, workOrderId, expectedVersion);
+        var type = current.typeRule();
+        if ((type == null || type.industry() == null) && businessFields != null && !businessFields.isEmpty())
+            throw new IllegalArgumentException("普通制作单只能沿用原有匹配条件");
+        var submittedFields = type != null && type.industry() != null
+                ? type.deliveryFields(current.businessFields(), businessFields)
+                : Map.<String, String>of();
         // 幂等校验：同一制作单内相同提交人幂等键重复提交时，内容一致则返回已有稿件
         DeliverableVersion existing = orders.findDeliverableByRequest(workspaceId, workOrderId, actorId, requestKey)
                 .orElse(null);
         if (existing != null) {
-            if (!sameDeliverableRequest(existing, title, fileIds, sourceLicense, evidence, notes)) {
+            if (!existing.businessFields().equals(submittedFields)
+                    || !sameDeliverableRequest(existing, title, fileIds, sourceLicense, evidence, notes)) {
                 throw new ApplicationExceptions.Conflict("同一幂等键不能用于不同的稿件内容");
             }
             return existing;
         }
+        industry.checkOrder(workspaceId, current.requirementRevisionId());
         // 校验必填的幂等键与文件列表
         if (requestKey == null || fileIds == null || fileIds.isEmpty()) {
             throw new ApplicationExceptions.BadRequest("稿件必须包含幂等键和至少一个文件");
@@ -446,8 +479,10 @@ public class WorkOrderApplicationService {
                 current.acceptanceItems(),
                 actorId,
                 now);
+        if (type != null && type.industry() != null) deliverable = deliverable.withFields(submittedFields);
         WorkOrder updated = current.submitted(deliverable.id(), actorId, now);
         orders.createDeliverable(deliverable);
+        quality.delivery(current, deliverable, Stage.SUBMIT, actorId, request);
         orders.update(updated);
         appendEvent(
                 updated,
@@ -473,11 +508,13 @@ public class WorkOrderApplicationService {
             RequestMetadata request) {
         // 校验审核权限，加锁并校验乐观锁版本
         access.require(workspaceId, actorId, WorkspacePermission.WORK_ORDER_REVIEW, request);
+        workspaces.lockQualification(workspaceId);
         WorkOrder current = locked(workspaceId, workOrderId, expectedVersion);
         // 审核人必须是受派审核人且不能同时是制作人
         if (!actorId.equals(current.reviewerId()) || actorId.equals(current.assigneeId())) {
             denyReview(workspaceId, workOrderId, actorId, request);
         }
+        if (approved) industry.checkOrder(workspaceId, current.requirementRevisionId());
         // 只能审核制作单当前引用的稿件版本
         if (!Objects.equals(current.currentDeliverableId(), deliverableId)) {
             throw new ApplicationExceptions.Conflict("只能审核制作单当前提交的稿件");
@@ -490,6 +527,7 @@ public class WorkOrderApplicationService {
         // 记录审核决定，同步更新制作单、稿件状态并追加时间线
         DeliverableReview review =
                 DeliverableReview.create(workspaceId, workOrderId, deliverable, actorId, approved, reason, checks, now);
+        if (approved) quality.delivery(current, deliverable, Stage.APPROVE, actorId, request);
         WorkOrder updated = current.reviewed(approved, actorId, now);
         DeliverableVersion reviewed = deliverable.reviewed(approved);
         orders.update(updated);
@@ -515,6 +553,7 @@ public class WorkOrderApplicationService {
         access.require(workspaceId, actorId, WorkspacePermission.ASSET_PUBLISH, request);
         workspaces.lockQualification(workspaceId);
         WorkOrder current = locked(workspaceId, workOrderId, expectedVersion);
+        industry.checkOrder(workspaceId, current.requirementRevisionId());
         // 仅已审核通过且当前稿件即通过稿件的制作单允许发布
         if (current.status() != WorkOrderStatus.APPROVED
                 || current.approvedDeliverableId() == null
@@ -556,7 +595,12 @@ public class WorkOrderApplicationService {
                 Set.of("work_order_" + current.id()),
                 deliverable.fileIds(),
                 license,
-                current.acceptanceItems());
+                current.acceptanceItems(),
+                current.typeRule() != null && current.typeRule().industry() != null
+                        ? deliverable.businessFields()
+                        : current.businessFields(),
+                current.typeRule());
+        quality.verifyType(workspaceId, target.id(), current.typeCode());
         // 构造正式资产版本，记录来源制作单、审核人与许可范围
         AssetVersion version = AssetVersion.publishedFromWorkOrder(
                 workspaceId,
@@ -573,6 +617,8 @@ public class WorkOrderApplicationService {
         WorkOrder updated = current.published(version.id(), actorId, now);
         // 保存正式版本，将稿件文件标记为已导入并挂到目标资产，同时切换当前版本
         versions.create(version);
+        quality.bind(version);
+        quality.version(version, Stage.PUBLISH, actorId, request);
         for (ContentFile file : validatedFiles.values()) {
             files.markImported(workspaceId, file.id());
             attachments.createOrGet(AssetFile.create(workspaceId, target.id(), file, deliverable.submittedBy(), now));

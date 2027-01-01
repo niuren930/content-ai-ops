@@ -1,0 +1,115 @@
+{
+  "manifest_version": 1,
+  "key": "sales-demo",
+  "name": "销售资料适用性",
+  "version": "0.1.2",
+  "sdk_api": 1,
+  "platform_min": "0.1.2",
+  "platform_max_exclusive": "0.2.0",
+  "config_schema_version": 1,
+  "migration_namespace": "sales_demo",
+  "schema_read_write": {},
+  "protocols": {
+    "http": 1
+  },
+  "dependencies": [],
+  "requires": [
+    "coverage.read",
+    "asset.read",
+    "asset.write",
+    "review.perform",
+    "metric.read",
+    "report.generate",
+    "ai.use"
+  ],
+  "provides": {
+    "coverage_rules": [
+      "sales-demo.market_match"
+    ],
+    "asset_schemas": [
+      "sales-demo.brochure",
+      "sales-demo.case"
+    ],
+    "quality_rules": [
+      "sales-demo.quality"
+    ],
+    "metrics": [
+      "sales-demo.coverage",
+      "sales-demo.readiness",
+      "sales-demo.missing_items",
+      "sales-demo.missing",
+      "sales-demo.pending",
+      "sales-demo.versions"
+    ],
+    "report_templates": [
+      "sales-demo.preparation"
+    ],
+    "ai_tools": [
+      "sales-demo.find_gaps"
+    ]
+  },
+  "behavior_versions": {
+    "sales-demo.market_match": [
+      1,
+      2
+    ],
+    "sales-demo.brochure": [
+      1,
+      2
+    ],
+    "sales-demo.case": [
+      1,
+      2
+    ],
+    "sales-demo.quality": [
+      1,
+      2
+    ],
+    "sales-demo.coverage": [
+      1,
+      2
+    ],
+    "sales-demo.readiness": [
+      1,
+      2
+    ],
+    "sales-demo.missing_items": [
+      1,
+      2
+    ],
+    "sales-demo.missing": [
+      1,
+      2
+    ],
+    "sales-demo.pending": [
+      1,
+      2
+    ],
+    "sales-demo.versions": [
+      1,
+      2
+    ],
+    "sales-demo.preparation": [
+      1,
+      2
+    ],
+    "sales-demo.find_gaps": [
+      1,
+      2
+    ]
+  },
+  "ui_slots": [],
+  "default_enabled": false,
+  "requirement_types": [
+    "sales-demo.brochure",
+    "sales-demo.case"
+  ],
+  "input_fields": [
+    "product",
+    "region",
+    "approved",
+    "verified",
+    "review_code",
+    "source_note"
+  ]
+}

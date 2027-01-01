@@ -32,6 +32,9 @@ services:
     build:
       # 使用 server 目录下的 Dockerfile 构建。
       context: ./server
+      args:
+        # 默认 false，构建时以 CONTENT_AI_OPS_OCR_ENABLED=true 选择安装简体中文与英文识别包，变更后须重新构建 API 镜像。
+        INSTALL_OCR: "${CONTENT_AI_OPS_OCR_ENABLED:-false}"
     environment:
       # Spring 配置环境，默认 local。
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local}
@@ -47,7 +50,7 @@ services:
       CONTENT_AI_OPS_MAX_FILE_SIZE: ${CONTENT_AI_OPS_MAX_FILE_SIZE:-25MB}
       # 整个 multipart 请求限制，默认 26MB，须容纳文件及表单开销。
       CONTENT_AI_OPS_MAX_REQUEST_SIZE: ${CONTENT_AI_OPS_MAX_REQUEST_SIZE:-26MB}
-      # HTTP multipart 单文件解析上限，默认 26MB，须不小于 CONTENT_AI_OPS_MAX_FILE_SIZE。
+      # CONTENT_AI_OPS_MULTIPART_MAX_FILE_SIZE 覆盖表单文件上限，默认 26MB，直传须容纳完整原件，分片须容纳 4 MiB。
       CONTENT_AI_OPS_MULTIPART_MAX_FILE_SIZE: ${CONTENT_AI_OPS_MULTIPART_MAX_FILE_SIZE:-26MB}
       # 上传扩展名白名单，逗号分隔且不含点号，默认常见文档、表格、文本、图片和音视频。
       CONTENT_AI_OPS_UPLOAD_ALLOWED_EXTENSIONS: ${CONTENT_AI_OPS_UPLOAD_ALLOWED_EXTENSIONS:-pdf,docx,xlsx,pptx,txt,md,csv,png,jpg,jpeg,mp4,mp3}
@@ -59,6 +62,36 @@ services:
       CONTENT_AI_OPS_LAST_RESTORE_DRILL: ${CONTENT_AI_OPS_LAST_RESTORE_DRILL:-}
       # 默认启用 Outbox 中继和文件处理；false 会保留待处理任务。
       CONTENT_AI_OPS_PROCESSING_ENABLED: ${CONTENT_AI_OPS_PROCESSING_ENABLED:-true}
+      # 正文索引每批结束后等待的毫秒数，默认 5000，须大于 0，通过同名环境变量覆盖，关闭调度时不生效。
+      CONTENT_AI_OPS_TEXT_INDEX_INTERVAL_MS: ${CONTENT_AI_OPS_TEXT_INDEX_INTERVAL_MS:-5000}
+      # 是否启用本机语义索引与问答混合检索，默认 false。启用后仅为已核验 AI_EMBEDDING 用途的在用正式版自动建索引。通过同名环境变量覆盖。
+      CONTENT_AI_OPS_EMBEDDING_ENABLED: ${CONTENT_AI_OPS_EMBEDDING_ENABLED:-false}
+      # 本机 HTTP 向量端点，默认空，启用后必填，固定 /v1/embeddings 路径，禁止密钥及代理跳转。通过同名环境变量覆盖。
+      CONTENT_AI_OPS_EMBEDDING_ENDPOINT: ${CONTENT_AI_OPS_EMBEDDING_ENDPOINT:-}
+      # 模型标识，默认空，启用后必填，最长 128 个字符。更换权重时须改名以重建索引。通过同名环境变量覆盖。
+      CONTENT_AI_OPS_EMBEDDING_MODEL: ${CONTENT_AI_OPS_EMBEDDING_MODEL:-}
+      # 固定向量维度，默认 1024，范围 1 至 4096，变更时自动重建。通过同名环境变量覆盖。
+      CONTENT_AI_OPS_EMBEDDING_DIMENSIONS: ${CONTENT_AI_OPS_EMBEDDING_DIMENSIONS:-1024}
+      # 余弦相似度下限，默认 0.55，大于 0 且不超过 1，需按实际语料校准。通过同名环境变量覆盖。
+      CONTENT_AI_OPS_EMBEDDING_THRESHOLD: ${CONTENT_AI_OPS_EMBEDDING_THRESHOLD:-0.55}
+      # 每次推理总时限，默认 30 秒，允许 1 至 120 秒。通过同名环境变量覆盖。
+      CONTENT_AI_OPS_EMBEDDING_TIMEOUT_SECONDS: ${CONTENT_AI_OPS_EMBEDDING_TIMEOUT_SECONDS:-30}
+      # 每空间滚动一小时内的向量请求额度，后台与查询各自默认 300 次，允许 1 至 10000，含失败调用。通过同名环境变量覆盖。
+      CONTENT_AI_OPS_EMBEDDING_HOURLY_LIMIT: ${CONTENT_AI_OPS_EMBEDDING_HOURLY_LIMIT:-300}
+      # 通过同名环境变量选择辅助整理，默认 OFF，RULES 仅用本地规则，MODEL 需配置本机服务和模型名，同时允许按次选择问答引文。
+      CONTENT_AI_OPS_METADATA_MODE: ${CONTENT_AI_OPS_METADATA_MODE:-OFF}
+      # 通过同名环境变量指定本机聊天补全端点，默认空，仅 MODEL 使用，不能含凭据或查询参数。
+      CONTENT_AI_OPS_METADATA_ENDPOINT: ${CONTENT_AI_OPS_METADATA_ENDPOINT:-}
+      # 通过同名环境变量指定模型标识，默认空，MODEL 必填且最多 128 个字符。
+      CONTENT_AI_OPS_METADATA_MODEL: ${CONTENT_AI_OPS_METADATA_MODEL:-}
+      # 通过同名环境变量覆盖推理时限，默认 30 秒，允许 1 至 120 秒。
+      CONTENT_AI_OPS_METADATA_TIMEOUT_SECONDS: ${CONTENT_AI_OPS_METADATA_TIMEOUT_SECONDS:-30}
+      # 通过同名环境变量覆盖每空间滚动一小时调用上限，整理和问答选段分别默认 30 次，允许 1 至 1000 次。
+      CONTENT_AI_OPS_METADATA_HOURLY_LIMIT: ${CONTENT_AI_OPS_METADATA_HOURLY_LIMIT:-30}
+      # 本机图像识别默认关闭，CONTENT_AI_OPS_OCR_ENABLED=true 启用，要求镜像已安装 Tesseract，关闭后台调度时不处理新文件。
+      CONTENT_AI_OPS_OCR_ENABLED: ${CONTENT_AI_OPS_OCR_ENABLED:-false}
+      # 通过同名环境变量覆盖识别语言，默认简体中文与英文，使用加号分隔 1 至 5 个已安装的语言包。
+      CONTENT_AI_OPS_OCR_LANGUAGES: ${CONTENT_AI_OPS_OCR_LANGUAGES:-chi_sim+eng}
       # signature 为内置签名检查；clamav 为外部 ClamAV 引擎。
       CONTENT_AI_OPS_MALWARE_SCANNER: ${CONTENT_AI_OPS_MALWARE_SCANNER:-signature}
       # 选择 clamav 时填写 API 容器可访问的服务地址；本 Compose 未内置 ClamAV 服务。

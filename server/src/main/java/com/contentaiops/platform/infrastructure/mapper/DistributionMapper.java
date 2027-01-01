@@ -58,20 +58,29 @@ public interface DistributionMapper {
             @Param("offset") long offset,
             @Param("limit") int limit);
 
+    /** 已停用的清单绑定不出现在领取目录或待领消息中，取用仍须应用层验证实际实现。 */
+    String ENABLED_RELEASE =
+            """
+        AND NOT EXISTS (SELECT FROM release_binding rb WHERE rb.workspace_id=v.workspace_id AND rb.revision_id=v.id
+          AND NOT (SELECT b.enabled FROM industry_binding b WHERE b.workspace_id=rb.workspace_id AND b.module=rb.module ORDER BY b.epoch DESC LIMIT 1))
+        """;
     /** 分页查询受众在当前时间窗口可用的 OPEN 发布清单，依据当前修订的开闭时间过滤。 */
     @Select(
             """
             SELECT release.* FROM content_release release
-            JOIN release_revision revision
-              ON revision.workspace_id = release.workspace_id
-             AND revision.release_id = release.id
-             AND revision.revision_no = release.current_revision_no
+            JOIN release_revision v
+              ON v.workspace_id = release.workspace_id
+             AND v.release_id = release.id
+             AND v.revision_no = release.current_revision_no
             WHERE release.workspace_id = #{workspaceId}
               AND release.status = 'OPEN'
-              AND revision.audience = #{audience}
-              AND revision.open_from <= #{now}
-              AND #{now} < revision.open_until
-            ORDER BY revision.open_from, release.id
+              AND v.audience = #{audience}
+              AND v.open_from <= #{now}
+              AND #{now} < v.open_until
+            """
+                    + ENABLED_RELEASE
+                    + """
+            ORDER BY v.open_from, release.id
             LIMIT #{limit} OFFSET #{offset}
             """)
     List<DistributionRows.ReleaseRow> listAvailableReleases(
@@ -299,6 +308,152 @@ public interface DistributionMapper {
             @Param("filter") DistributionRepository.ClaimFilter filter,
             @Param("offset") long offset,
             @Param("limit") int limit);
+
+    /** 按修订记录名单冻结时刻，历史报表不反推当时的成员。 */
+    @Insert(
+            "INSERT INTO release_target_snapshot(workspace_id,revision_id,captured_at) VALUES(#{workspaceId},#{revisionId},#{capturedAt})")
+    void startTargets(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("revisionId") UUID revisionId,
+            @Param("capturedAt") OffsetDateTime capturedAt);
+
+    /** 批量写入快照成员；复合外键阻断跨空间引用。 */
+    @Insert(
+            """
+      <script>INSERT INTO release_target_member(workspace_id,revision_id,user_id) VALUES
+      <foreach collection="users" item="id" separator=",">(#{workspaceId},#{revisionId},#{id})</foreach></script>
+      """)
+    void addTargets(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("revisionId") UUID revisionId,
+            @Param("users") List<UUID> users);
+
+    /** 空名单也记录已核对，不能把老清单误判为无人应领。 */
+    @Insert("INSERT INTO release_unit_capture(workspace_id,revision_id) VALUES(#{workspaceId},#{revisionId})")
+    void beginUnitCapture(@Param("workspaceId") UUID workspaceId, @Param("revisionId") UUID revisionId);
+    /** 只从已判定有权的目标成员中取出归属，冻结名称，绝不扩大领取范围。 */
+    @Insert(
+            """
+        INSERT INTO release_unit_member(workspace_id,revision_id,user_id,unit_id,unit_name)
+        SELECT t.workspace_id,t.revision_id,t.user_id,u.id,u.name FROM release_target_member t
+          JOIN membership_unit m ON m.workspace_id=t.workspace_id AND m.user_id=t.user_id
+          JOIN workspace_unit u ON u.workspace_id=m.workspace_id AND u.id=m.unit_id AND u.enabled
+        WHERE t.workspace_id=#{workspaceId} AND t.revision_id=#{revisionId}
+        """)
+    void captureUnitMembers(@Param("workspaceId") UUID workspaceId, @Param("revisionId") UUID revisionId);
+
+    /** 总量和名单复用同一口径，不能用一次领取或重复确认抵消其他待领项。 */
+    String TARGET_PROGRESS =
+            """
+        WITH package AS (
+          SELECT count(*) AS total FROM release_item WHERE workspace_id=#{workspaceId} AND release_revision_id=#{revisionId}
+        ), progress AS (
+          SELECT t.user_id, count(DISTINCT c.release_item_id) AS claimed,
+                 count(DISTINCT c.release_item_id) FILTER (WHERE
+        """
+                    + CONFIRMED
+                    + """
+                 ) AS confirmed
+          FROM release_target_member t LEFT JOIN content_claim c
+            ON c.workspace_id=t.workspace_id AND c.release_revision_id=t.revision_id AND c.consumer_id=t.user_id
+          WHERE t.workspace_id=#{workspaceId} AND t.revision_id=#{revisionId}
+          GROUP BY t.user_id
+        )
+        """;
+
+    /** 无快照返回空，有快照时即使名单为空也返回捕获时刻。 */
+    @Select(
+            TARGET_PROGRESS
+                    + """
+        SELECT s.captured_at, count(p.user_id) AS expected,
+               count(p.user_id) FILTER (WHERE p.claimed=package.total) AS complete,
+               count(p.user_id) FILTER (WHERE p.confirmed=package.total) AS confirmed
+        FROM release_target_snapshot s CROSS JOIN package LEFT JOIN progress p ON true
+        WHERE s.workspace_id=#{workspaceId} AND s.revision_id=#{revisionId} GROUP BY s.captured_at
+        """)
+    DistributionRepository.TargetCounts targetCounts(
+            @Param("workspaceId") UUID workspaceId, @Param("revisionId") UUID revisionId);
+
+    /** 分页结果按待领数量和账号标识稳定排序，不暴露登录名。 */
+    @Select(
+            TARGET_PROGRESS
+                    + """
+        SELECT p.user_id, u.display_name, package.total - p.claimed AS missing
+        FROM progress p JOIN user_account u ON u.id=p.user_id CROSS JOIN package
+        WHERE p.claimed < package.total ORDER BY missing DESC,p.user_id LIMIT #{limit} OFFSET #{offset}
+        """)
+    List<DistributionRepository.MissingRecipient> missingRecipients(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("revisionId") UUID revisionId,
+            @Param("offset") long offset,
+            @Param("limit") int limit);
+
+    /** 先计算每个人的整包进度再归并到开放时所在单位，不允许拼接多人分别领取的内容项。 */
+    String UNIT_PROGRESS = TARGET_PROGRESS
+            + """
+        , unit_progress AS (
+            SELECT m.unit_id, m.unit_name AS name, count(*) AS expected,
+                count(*) FILTER (WHERE p.claimed=package.total) AS complete,
+                count(*) FILTER (WHERE p.confirmed=package.total) AS confirmed
+            FROM progress p CROSS JOIN package
+              LEFT JOIN release_unit_member m ON m.workspace_id=#{workspaceId} AND m.revision_id=#{revisionId} AND m.user_id=p.user_id
+            GROUP BY m.unit_id,m.unit_name
+        )
+        """;
+    /** 归属为空的成员单列人数，只统计非空单位。无捕获记录则不返回任何行。 */
+    @Select(
+            UNIT_PROGRESS
+                    + """
+        SELECT s.captured_at, count(u.unit_id) AS expected,
+            count(u.unit_id) FILTER (WHERE u.complete>0) AS complete,
+            count(u.unit_id) FILTER (WHERE u.confirmed>0) AS confirmed,
+            count(u.unit_id) FILTER (WHERE u.complete=u.expected) AS all_complete,
+            count(u.unit_id) FILTER (WHERE u.confirmed=u.expected) AS all_confirmed,
+            coalesce(max(u.expected) FILTER (WHERE u.unit_id IS NULL),0) AS unassigned
+        FROM release_unit_capture f JOIN release_target_snapshot s USING(workspace_id,revision_id)
+          LEFT JOIN unit_progress u ON true
+        WHERE f.workspace_id=#{workspaceId} AND f.revision_id=#{revisionId} GROUP BY s.captured_at
+        """)
+    DistributionRepository.UnitCounts unitCounts(
+            @Param("workspaceId") UUID workspaceId, @Param("revisionId") UUID revisionId);
+    /** 先显示无人领齐和无人确认的单位，再列其余单位，名称相同时按标识排序。 */
+    @Select(
+            UNIT_PROGRESS
+                    + """
+        SELECT unit_id,name,expected,complete,confirmed FROM unit_progress WHERE unit_id IS NOT NULL
+          AND (#{filter}='ALL' OR (#{filter}='NO_RECIPIENT' AND complete=0) OR (#{filter}='INCOMPLETE' AND complete<expected)
+               OR (#{filter}='NO_CONFIRMATION' AND confirmed=0) OR (#{filter}='NOT_ALL_CONFIRMED' AND confirmed<expected))
+        ORDER BY (complete>0),(confirmed>0),(confirmed=expected),name,unit_id LIMIT #{limit} OFFSET #{offset}
+        """)
+    List<DistributionRepository.UnitLine> unitLines(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("revisionId") UUID revisionId,
+            @Param("offset") long offset,
+            @Param("limit") int limit,
+            @Param("filter") DistributionRepository.UnitFilter filter);
+
+    /** 只在开放时的应领名单内统计历史事件，下载和确认分别按人去重，未领取项仍保留。 */
+    @Select(
+            """
+        WITH records AS (
+          SELECT c.release_item_id,c.consumer_id,EXISTS(SELECT 1 FROM claim_access_event e
+            WHERE e.workspace_id=c.workspace_id AND e.claim_id=c.id AND e.event_type='DOWNLOADED') AS downloaded,
+        """
+                    + CONFIRMED
+                    + """
+            AS confirmed FROM content_claim c JOIN release_target_member t ON t.workspace_id=c.workspace_id
+               AND t.revision_id=c.release_revision_id AND t.user_id=c.consumer_id
+          WHERE c.workspace_id=#{workspaceId} AND c.release_revision_id=#{revisionId}
+        )
+        SELECT i.id AS item_id,i.title,count(DISTINCT c.consumer_id) AS claimed,
+               count(DISTINCT c.consumer_id) FILTER(WHERE c.downloaded) AS downloaded,
+               count(DISTINCT c.consumer_id) FILTER(WHERE c.confirmed) AS confirmed
+        FROM release_item i LEFT JOIN records c ON c.release_item_id=i.id
+        WHERE i.workspace_id=#{workspaceId} AND i.release_revision_id=#{revisionId}
+        GROUP BY GROUPING SETS ((),(i.id,i.title)) ORDER BY i.id NULLS FIRST
+        """)
+    List<DistributionRepository.Usage> usage(
+            @Param("workspaceId") UUID workspaceId, @Param("revisionId") UUID revisionId);
 
     /** 每条领取只参与一次计数，已确认与已失效可以重叠。 */
     @Select(

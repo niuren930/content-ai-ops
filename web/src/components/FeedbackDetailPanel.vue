@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import BusinessFieldsEditor from './BusinessFieldsEditor.vue'
+import { fieldRows, fieldSnapshot } from './businessFields'
+import { useContentType } from '../composables/useContentTypes'
+import ContentCodeInput from './ContentCodeInput.vue'
+import { defaultType } from '../constants/contentDictionary'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type { PlatformApi } from '../api/platform'
 import type { FeedbackActionType, FeedbackDetail, Plan, WorkspacePermission } from '../types/api'
@@ -71,11 +76,14 @@ const actionForm = reactive({
   targetAssetId: row.value.assetId,
   planId: '',
   requirementTitle: '',
-  requirementType: 'guide',
+  requirementType: defaultType,
   quantity: 1,
   deadlineAt: '',
 })
 
+/** 转需求时单独录入字段，不从无权读取的反馈版本自动复制。 */
+const fields = ref(fieldRows())
+const rule = useContentType(() => actionForm.requirementType)
 const nextRound = computed(() => mode.value === 'actions' && actionForm.actionType === 'NEXT_ROUND')
 const ready = computed(() => {
   if (!notes[mode.value].trim()) return false
@@ -118,6 +126,7 @@ function body() {
   const common = { lockVersion, actionType, summary: value }
   if (actionType === 'NEXT_ROUND') return {
     ...common, planId: planId.trim(), requirementTitle: requirementTitle.trim(), requirementType: requirementType.trim(),
+    ...(fields.value.length || rule.value ? { matchFields: fieldSnapshot(fields.value, rule.value) } : {}),
     quantity, deadlineAt: utcFromWorkspace(deadlineAt, props.timezone || 'UTC'),
   }
   return actionType === 'REVISION' ? { ...common, targetAssetId: targetAssetId.trim() } : common
@@ -180,9 +189,10 @@ async function submit() {
               <label v-else>草稿计划 ID<input v-model="actionForm.planId" required /></label>
               <label>需求标题<input v-model="actionForm.requirementTitle" required maxlength="512" /></label>
               <div class="config-grid">
-                <label>资料类型<input v-model="actionForm.requirementType" required maxlength="64" /></label>
+                <ContentCodeInput v-model="actionForm.requirementType" kind="type" label="资料类型" />
                 <label>数量<input v-model.number="actionForm.quantity" required type="number" min="1" max="100" /></label>
               </div>
+              <BusinessFieldsEditor v-model="fields" :code="actionForm.requirementType" :disabled="busy" matching />
               <label>需求截止时间<input v-model="actionForm.deadlineAt" type="datetime-local" required /></label>
               <span class="muted">按 {{ timezone }} 录入，登记行动后仍需确认关闭。</span>
             </template>

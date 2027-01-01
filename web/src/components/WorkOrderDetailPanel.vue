@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import QualityHistory from './QualityHistory.vue'
+import BusinessFieldsEditor from './BusinessFieldsEditor.vue'
+import { fieldRows, fieldSnapshot, fieldSummary, type FieldRow } from './businessFields'
+import { channelLabel, dictionaryLabel, itemLabel, purposes, typeLabel } from '../constants/contentDictionary'
 import { workOrderLabels as statusLabels } from '../constants/workOrderLabels'
 import RequestFeedback from './RequestFeedback.vue'
 import { errorMessageOf as messageOf } from '../api/feedback'
@@ -53,6 +57,8 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const assignForm = reactive({ assigneeId: '', reviewerId: '', dueAt: '' })
 /** 稿件的展示标题与本次修订说明。 */
 const deliverableForm = reactive({ title: '', notes: '' })
+/** 按制作单的冻结定义录入补充事实。 */
+const industryFields = ref<FieldRow[]>([])
 const licenseForm = reactive({
   /** 随稿声明的来源分类。 */
   sourceType: '自制',
@@ -139,6 +145,7 @@ function initializeForms(order: WorkOrder) {
   rejectReason.value = ''
   cancelReason.value = ''
   reviewReason.value = ''
+  industryFields.value = fieldRows(order.businessFields)
   deliverableForm.title = order.title
   deliverableForm.notes = ''
   licenseForm.sourceType = '自制'
@@ -340,6 +347,7 @@ async function submitDeliverable() {
     }
     const payload: DeliverablePayload = {
       lockVersion: order.lockVersion,
+      ...(order.typeRule?.industry ? { businessFields: fieldSnapshot(industryFields.value, order.typeRule) } : {}),
       title: deliverableForm.title.trim(),
       fileIds: selectedFiles.value,
       sourceLicense: buildLicense(),
@@ -433,7 +441,7 @@ onBeforeUnmount(() => {
             <div class="task-title"><h2>{{ selectedOrder.title }}</h2>
               <span class="status-tag" :class="{ danger: selectedOrder.status === 'CHANGES_REQUESTED', info: ['IN_REVIEW', 'IN_PROGRESS'].includes(selectedOrder.status), pending: ['ASSIGNED','UNASSIGNED'].includes(selectedOrder.status), neutral: selectedOrder.status === 'CANCELLED' }">{{ statusLabels[selectedOrder.status] }}</span>
             </div>
-            <p class="muted">{{ pathLabels[selectedOrder.path] }} · {{ selectedOrder.typeCode }} · {{ selectedOrder.quantity }} 份</p>
+            <p class="muted">{{ pathLabels[selectedOrder.path] }} · {{ typeLabel(selectedOrder.typeCode, selectedOrder.typeRule) }} · {{ selectedOrder.quantity }} 份</p>
           </div>
           <div class="version-actions">
             <button v-if="can('WORK_ORDER_EXECUTE') && selectedOrder.status === 'ASSIGNED' && isAssignee" class="primary" type="button" :disabled="busy" @click="acceptOrder">接单</button>
@@ -449,10 +457,11 @@ onBeforeUnmount(() => {
         </dl>
         <details class="requirements"><summary>格式、验收项与使用范围</summary>
           <dl class="version-facts">
-          <dt>冻结用途范围</dt><dd>{{ selectedOrder.purpose }} · {{ selectedOrder.audience }} · {{ selectedOrder.channel }} · {{ selectedOrder.region }}</dd>
+          <dt>冻结用途范围</dt><dd>{{ dictionaryLabel(purposes, selectedOrder.purpose) }} · {{ selectedOrder.audience }} · {{ channelLabel(selectedOrder.channel) }} · {{ selectedOrder.region }}</dd>
           <dt>使用窗口</dt><dd>{{ local(selectedOrder.useFrom).replace('T', ' ') }} 至 {{ local(selectedOrder.useUntil).replace('T', ' ') }}</dd>
           <dt>格式要求</dt><dd>{{ selectedOrder.formatSpec }}</dd>
-          <dt>验收项</dt><dd>{{ selectedOrder.acceptanceItems.join('、') }}</dd>
+          <template v-if="fieldSummary(selectedOrder.businessFields)"><dt>业务字段</dt><dd>{{ fieldSummary(selectedOrder.businessFields, selectedOrder.typeRule) }}</dd></template>
+          <dt>验收项</dt><dd>{{ selectedOrder.acceptanceItems.map(code => itemLabel(code, selectedOrder?.typeRule)).join('、') }}</dd>
           </dl>
         </details>
       </article>
@@ -495,7 +504,7 @@ onBeforeUnmount(() => {
         <aside v-if="priorFeedback && reviewOf(priorFeedback.id)" class="return-note">
           <strong>第 {{ priorFeedback.submissionNumber }} 版退回意见</strong>
           <p>{{ reviewOf(priorFeedback.id)!.reason }}</p>
-          <span v-for="(value, key) in reviewOf(priorFeedback.id)!.checks" :key="key" class="reason-chip">{{ key }} · {{ checkLabels[value] }}</span>
+          <span v-for="(value, key) in reviewOf(priorFeedback.id)!.checks" :key="key" class="reason-chip">{{ itemLabel(String(key), selectedOrder.typeRule) }} · {{ checkLabels[value] }}</span>
         </aside>
         <div class="panel-heading">
           <div><h2>上传并提交稿件</h2><p class="muted">上传先进入本单暂存资产并经过安全扫描，每次提交会冻结为新稿件版本。</p></div>
@@ -516,8 +525,10 @@ onBeforeUnmount(() => {
         <div class="config-grid">
           <label>稿件标题<input v-model="deliverableForm.title" /></label>
           <label>提交说明<input v-model="deliverableForm.notes" /></label>
-          <label v-for="item in selectedOrder.acceptanceItems" :key="item">{{ item }} 验收证据<input v-model="evidence[item]" placeholder="说明满足该项的具体事实" /></label>
+          <label v-for="item in selectedOrder.acceptanceItems" :key="item">{{ itemLabel(item, selectedOrder.typeRule) }} 验收证据<input v-model="evidence[item]" placeholder="说明满足该项的具体事实" /></label>
         </div>
+        <BusinessFieldsEditor v-if="selectedOrder.typeRule?.industry" v-model="industryFields" :code="selectedOrder.typeCode"
+          :locked="Object.keys(selectedOrder.businessFields ?? {})" :frozen-rule="selectedOrder.typeRule" :disabled="busy" />
         <fieldset>
           <legend>随稿来源许可声明（发布负责人发布时会再次核验）</legend>
           <div class="config-grid">
@@ -545,6 +556,8 @@ onBeforeUnmount(() => {
         </div>
         <div class="submission">
           <strong>{{ currentDeliverable.title }}</strong>
+          <p v-if="fieldSummary(currentDeliverable.businessFields)">稿件字段 · {{ fieldSummary(currentDeliverable.businessFields, selectedOrder.typeRule) }}</p>
+          <QualityHistory :labels="selectedOrder.typeRule?.industry?.labels" :checks="detail?.qualityChecks?.[currentDeliverable.id]" :timezone="timezone" />
           <p v-if="currentDeliverable.notes">{{ currentDeliverable.notes }}</p>
           <div v-for="(fileId, index) in currentDeliverable.fileIds" :key="fileId" class="attachment">
             <UiIcon name="file" />附件 {{ index + 1 }}
@@ -554,8 +567,8 @@ onBeforeUnmount(() => {
         </div>
         <div class="checklist">
           <div v-for="item in selectedOrder.acceptanceItems" :key="item" class="check-row">
-            <div><strong>{{ item }}</strong><p class="muted">{{ currentDeliverable.evidence[item] || '未提供验收证据' }}</p></div>
-            <select v-model="checks[item]" :aria-label="item" :disabled="busy">
+            <div><strong>{{ itemLabel(item, selectedOrder.typeRule) }}</strong><p class="muted">{{ currentDeliverable.evidence[item] || '未提供验收证据' }}</p></div>
+            <select v-model="checks[item]" :aria-label="itemLabel(item, selectedOrder.typeRule)" :disabled="busy">
               <option disabled :value="undefined">请选择结论</option>
               <option v-for="(label, value) in checkLabels" :key="value" :value="value">{{ label }}</option>
             </select>
@@ -577,9 +590,11 @@ onBeforeUnmount(() => {
               <small>{{ local(item.submittedAt).replace('T', ' ') }}</small>
             </header>
             <p v-if="item.notes">{{ item.notes }}</p>
+            <p v-if="fieldSummary(item.businessFields)">稿件字段 · {{ fieldSummary(item.businessFields, selectedOrder.typeRule) }}</p>
+            <QualityHistory :labels="selectedOrder.typeRule?.industry?.labels" :checks="detail?.qualityChecks?.[item.id]" :timezone="timezone" />
             <p class="muted">提交人&emsp;{{ item.submittedBy === selectedOrder.assigneeId ? selectedOrder.assigneeDisplayName || item.submittedBy : item.submittedBy }}</p>
             <ul class="plain-list">
-              <li v-for="(value, key) in item.evidence" :key="key"><strong>{{ key }}</strong>：{{ value }}</li>
+              <li v-for="(value, key) in item.evidence" :key="key"><strong>{{ itemLabel(String(key), selectedOrder.typeRule) }}</strong>：{{ value }}</li>
             </ul>
             <details class="license">
               <summary>来源与使用许可</summary>
@@ -596,7 +611,7 @@ onBeforeUnmount(() => {
             <div v-if="reviewOf(item.id)" class="review-result" :class="{ returned: !reviewOf(item.id)!.approved }">
               <strong>{{ reviewOf(item.id)!.approved ? '审核通过' : '审核退回' }}</strong>
               <p>{{ reviewOf(item.id)!.reason || '无附加说明' }}</p>
-              <span v-for="(value, key) in reviewOf(item.id)!.checks" :key="key" class="reason-chip">{{ key }}：{{ checkLabels[value] }}</span>
+              <span v-for="(value, key) in reviewOf(item.id)!.checks" :key="key" class="reason-chip">{{ itemLabel(String(key), selectedOrder.typeRule) }}：{{ checkLabels[value] }}</span>
             </div>
           </section>
           <p v-if="(detail?.deliverables.length ?? 0) === 0" class="empty">尚未提交稿件</p>

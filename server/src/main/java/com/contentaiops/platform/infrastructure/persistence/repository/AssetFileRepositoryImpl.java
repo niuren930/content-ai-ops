@@ -21,6 +21,50 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class AssetFileRepositoryImpl implements AssetFileRepository {
     private final AssetFileMapper mapper;
+    /** 搜索和进度与后台索引共用本地识别开关。 */
+    private final boolean ocr;
+
+    /** 将 PostgreSQL 通配符和转义符视为普通字符，禁止用户扩张匹配范围。 */
+    @Override
+    public List<TextHit> searchText(
+            UUID ws,
+            UUID actor,
+            boolean restrictedAssets,
+            boolean restrictedFiles,
+            String query,
+            boolean currentOnly,
+            long offset,
+            int limit) {
+        String pattern = "%" + query.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+        return mapper
+                .searchText(
+                        ws, actor, restrictedAssets, restrictedFiles, query, pattern, currentOnly, offset, limit, ocr)
+                .stream()
+                .map(row -> new TextHit(
+                        toDomain(row),
+                        row.assetTitle,
+                        row.beforeText,
+                        row.matched,
+                        row.afterText,
+                        row.partial,
+                        row.currentVersion,
+                        row.ocrPage,
+                        row.ocrConfidence))
+                .toList();
+    }
+    /** 只对后台支持的格式统计覆盖情况。 */
+    @Override
+    public TextCoverage textCoverage(
+            UUID ws, UUID actor, boolean restrictedAssets, boolean restrictedFiles, boolean currentOnly) {
+        return mapper.textCoverage(
+                ws,
+                actor,
+                restrictedAssets,
+                restrictedFiles,
+                com.contentaiops.platform.domain.file.DocumentText.formats(ocr),
+                currentOnly,
+                ocr);
+    }
 
     /** 将已按资产和附件分别校验的当前候选还原为领域对象。 */
     @Override
@@ -54,7 +98,9 @@ public class AssetFileRepositoryImpl implements AssetFileRepository {
     }
 
     /** 创建资产文件持久化适配器并注入 Mapper。 */
-    public AssetFileRepositoryImpl(AssetFileMapper mapper) {
+    public AssetFileRepositoryImpl(
+            AssetFileMapper mapper, com.contentaiops.platform.application.file.TextIndexPolicy policy) {
+        this.ocr = policy.ocr();
         this.mapper = mapper;
     }
 

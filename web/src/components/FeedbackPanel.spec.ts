@@ -311,7 +311,7 @@ describe('登记、处置与权限', () => {
     expect(listClaims).toHaveBeenLastCalledWith('workspace-1', '', 1, 20, { keyword: '', mine: true })
     await wrapper.get('form select').setValue('mine')
     expect(wrapper.get('.binding').text()).toContain('本人的资料')
-    await wrapper.get('input[placeholder="例如顾问在招生咨询中使用"]').setValue(' 咨询 ')
+    await wrapper.get('input[placeholder="例如团队培训时使用"]').setValue(' 咨询 ')
     await wrapper.get('textarea').setValue('版本问题')
     await wrapper.get('form').trigger('submit')
     await flushPromises()

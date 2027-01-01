@@ -78,6 +78,9 @@ class PlatformFlowIT {
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("content-ai-ops.storage.root", () -> STORAGE_ROOT.toString());
         registry.add("content-ai-ops.processing.scheduling-enabled", () -> "false");
+        // 集成测试使用真实本地规则，不连接外部模型。每个空间允许两次，便于验证超限。
+        registry.add("content-ai-ops.metadata.mode", () -> "RULES");
+        registry.add("content-ai-ops.metadata.hourly-limit", () -> "2");
         // 锁竞争超过十秒必须使测试失败，防止独立审计等待外层事务时无限挂起。
         registry.add("spring.datasource.hikari.connection-init-sql", () -> "SET lock_timeout = '10s'");
     }
@@ -648,6 +651,310 @@ class PlatformFlowIT {
         System.out.printf("http-route-coverage mapped=%d missing=%d%n", paths.size(), missing.size());
         assertThat(paths).isNotEmpty();
         assertThat(missing).isEmpty();
+    }
+
+    /** 原件缺少文字层时仅启用 OCR 的部署补建一次，关闭时不能再通过搜索获取旧的识别内容。 */
+    @Test
+    void recognizesEmptyPdfsOnceAndLimitsResultsByAttachment(
+            @Autowired com.contentaiops.platform.application.port.out.file.TextIndexRepository index,
+            @Autowired com.contentaiops.platform.infrastructure.mapper.AssetFileMapper mapper)
+            throws Exception {
+        var owner = registerAndLogin("ocr-owner");
+        var member = registerAndLogin("ocr-maker");
+        var ws = createWorkspace(owner, "图像文字");
+        addMember(owner, ws, member, List.of("PRODUCER"));
+        var asset = createAsset(member, ws, "设备卡");
+        var file = dataValue(
+                uploadFile(
+                                owner,
+                                ws,
+                                asset,
+                                "card.pdf",
+                                "application/pdf",
+                                "%PDF-1.7".getBytes(StandardCharsets.US_ASCII))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        processing.runBatch(100);
+        var formats = com.contentaiops.platform.domain.file.DocumentText.formats(true);
+        UUID space = UUID.fromString(ws), fileId = UUID.fromString(file);
+        var reader = UUID.fromString(currentMembership(owner, ws).path("userId").asText());
+        var author =
+                UUID.fromString(currentMembership(member, ws).path("userId").asText());
+        var source = index.pending(formats, 1000).stream()
+                .filter(item -> item.fileId().equals(fileId))
+                .findFirst()
+                .orElseThrow();
+        assertThat(index.save(source, com.contentaiops.platform.domain.file.DocumentText.extracted("", false)))
+                .isOne();
+        assertThat(index.pending(com.contentaiops.platform.domain.file.DocumentText.FORMATS, 1000))
+                .doesNotContain(source);
+        assertThat(index.pending(formats, 1000)).contains(source);
+        var active = new com.contentaiops.platform.infrastructure.persistence.repository.AssetFileRepositoryImpl(
+                mapper, new com.contentaiops.platform.application.file.TextIndexPolicy(true));
+        assertThat(active.textCoverage(space, reader, false, false, false).pending())
+                .isOne();
+        var recognized = new com.contentaiops.platform.domain.file.DocumentText(
+                com.contentaiops.platform.domain.file.DocumentText.Status.READY,
+                "目录 更换滤网",
+                true,
+                List.of(
+                        new com.contentaiops.platform.domain.file.DocumentText.Page(1, 1, 98),
+                        new com.contentaiops.platform.domain.file.DocumentText.Page(3, 4, 65)));
+        assertThat(index.save(source, recognized)).isOne();
+        assertThat(index.save(source, recognized)).isZero();
+        assertThat(index.pending(formats, 1000)).doesNotContain(source);
+        var hits = active.searchText(space, reader, false, false, "滤网", false, 0, 10);
+        assertThat(hits).singleElement().satisfies(hit -> {
+            assertThat(hit.ocrPage()).isEqualTo(3);
+            assertThat(hit.ocrConfidence()).isEqualTo(65);
+        });
+        assertThat(active.searchText(space, reader, false, false, "目录", false, 0, 10)
+                        .getFirst()
+                        .ocrPage())
+                .isOne();
+        assertThat(active.searchText(space, author, true, true, "滤网", false, 0, 10))
+                .isEmpty();
+        assertThat(active.searchText(space, reader, false, false, "滤网", true, 0, 10))
+                .isEmpty();
+        bodySearch(owner, ws, "滤网", 0)
+                .andExpect(jsonPath("$.data.ocrEnabled").value(false))
+                .andExpect(jsonPath("$.data.hits.items").isEmpty())
+                .andExpect(jsonPath("$.data.coverage.empty").value(1));
+        jdbcTemplate.update(
+                "UPDATE file_object SET security_status='SCANNING',lock_version=lock_version+1 WHERE workspace_id=? AND id=?",
+                space,
+                fileId);
+        assertThat(active.searchText(space, reader, false, false, "滤网", false, 0, 10))
+                .isEmpty();
+        assertThat(index.save(source, recognized)).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_text_index WHERE workspace_id=? AND file_id=?",
+                        Integer.class,
+                        space,
+                        fileId))
+                .isZero();
+    }
+
+    /** 正文查询始终按附件重新鉴权，不能根据资产归属借用另一成员的权限。 */
+    @Test
+    void bodySearchRequiresExactVisibleAttachmentAndDropsStaleText(
+            @Autowired com.contentaiops.platform.application.processing.DocumentIndexService worker,
+            @Autowired com.contentaiops.platform.application.port.out.file.TextIndexRepository index)
+            throws Exception {
+        String owner = registerAndLogin("search-owner");
+        String maker = registerAndLogin("search-maker");
+        String admin = registerAndLogin("search-admin");
+        String ws = createWorkspace(owner, "正文检索");
+        String other = createWorkspace(owner, "其他检索空间");
+        addMember(owner, ws, maker, List.of("PRODUCER"));
+        addMember(owner, ws, admin, List.of("ADMIN"));
+        String first = createAsset(maker, ws, "物料一");
+        String second = createAsset(maker, ws, "物料二");
+        byte[] content = "标题以外的内容\n  型号 A!%_09  供培训使用".getBytes(StandardCharsets.UTF_8);
+        String file = dataValue(
+                uploadFile(owner, ws, first, "first.txt", "text/plain", content)
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        String phrase = "内容 型号 a!%_09";
+        bodySearch(owner, ws, phrase, 0)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hits.items").isEmpty());
+        bodySearch(admin, ws, phrase, 0).andExpect(status().isForbidden());
+        bodySearch(maker, other, phrase, 0).andExpect(status().isForbidden());
+        bodySearch(owner, ws, "  ", 0).andExpect(status().isBadRequest());
+        bodySearch(owner, ws, "字".repeat(129), 0).andExpect(status().isBadRequest());
+        processing.runBatch(100);
+        bodySearch(owner, ws, phrase, 0)
+                .andExpect(jsonPath("$.data.coverage.pending").value(1));
+        var source = index.pending(com.contentaiops.platform.domain.file.DocumentText.FORMATS, 1000).stream()
+                .filter(row -> row.fileId().toString().equals(file))
+                .findFirst()
+                .orElseThrow();
+        worker.runBatch(1000);
+        bodySearch(owner, ws, phrase, 0)
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.hits.items[0].matched").value("内容 型号 A!%_09"))
+                .andExpect(jsonPath("$.data.hits.items[0].after").value(" 供培训使用"))
+                .andExpect(jsonPath("$.data.hits.items[0].file.fileId").value(file))
+                .andExpect(jsonPath("$.data.hits.items[0].file.objectKey").doesNotExist())
+                .andExpect(jsonPath("$.data.coverage.searchable").value(1));
+        bodySearch(owner, other, phrase, 0)
+                .andExpect(jsonPath("$.data.coverage.searchable").value(0));
+        bodySearch(maker, ws, phrase, 0)
+                .andExpect(jsonPath("$.data.hits.items").isEmpty())
+                .andExpect(jsonPath("$.data.coverage.searchable").value(0));
+        bodySearch(owner, ws, "A%09", 0).andExpect(jsonPath("$.data.hits.items").isEmpty());
+        bodySearch(owner, ws, "A!%_09", 0)
+                .andExpect(jsonPath("$.data.hits.items[0].matched").value("A!%_09"));
+        String linked = dataValue(
+                uploadFile(maker, ws, second, "second.txt", "text/plain", content)
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        assertThat(linked).isEqualTo(file);
+        bodySearch(maker, ws, phrase, 0)
+                .andExpect(jsonPath("$.data.hits.items[0].file.assetId").value(second))
+                .andExpect(jsonPath("$.data.hits.hasMore").value(false));
+        bodySearch(owner, ws, phrase, 0)
+                .andExpect(jsonPath("$.data.hits.hasMore").value(true));
+        bodySearch(owner, ws, phrase, 1)
+                .andExpect(jsonPath("$.data.hits.items[0].file.assetId").value(first))
+                .andExpect(jsonPath("$.data.hits.hasMore").value(false));
+        UUID uuid = UUID.fromString(ws), fid = UUID.fromString(file);
+        jdbcTemplate.update(
+                "UPDATE asset SET status='WITHDRAWN' WHERE workspace_id=? AND id=?", uuid, UUID.fromString(second));
+        bodySearch(maker, ws, phrase, 0).andExpect(jsonPath("$.data.hits.items").isEmpty());
+        bodySearch(owner, ws, phrase, 0)
+                .andExpect(jsonPath("$.data.hits.items[0].file.assetId").value(first));
+        jdbcTemplate.update(
+                "UPDATE file_object SET security_status='SCANNING',lock_version=lock_version+1 WHERE workspace_id=? AND id=?",
+                uuid,
+                fid);
+        bodySearch(owner, ws, phrase, 0).andExpect(jsonPath("$.data.hits.items").isEmpty());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_text_index WHERE workspace_id=? AND file_id=?",
+                        Integer.class,
+                        uuid,
+                        fid))
+                .isZero();
+        jdbcTemplate.update(
+                "UPDATE file_object SET security_status='CLEAN',lock_version=lock_version+1 WHERE workspace_id=? AND id=?",
+                uuid,
+                fid);
+        assertThat(index.save(source, com.contentaiops.platform.domain.file.DocumentText.extracted("迟到正文", false)))
+                .isZero();
+        worker.runBatch(1000);
+        bodySearch(owner, ws, phrase, 0)
+                .andExpect(jsonPath("$.data.coverage.searchable").value(1));
+        jdbcTemplate.update(
+                "UPDATE file_object SET lifecycle_status='ARCHIVED',archived_at=now(),lifecycle_reason='归档',lock_version=lock_version+1 WHERE workspace_id=? AND id=?",
+                uuid,
+                fid);
+        bodySearch(owner, ws, phrase, 0).andExpect(jsonPath("$.data.hits.items").isEmpty());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_text_index WHERE workspace_id=? AND file_id=?",
+                        Integer.class,
+                        uuid,
+                        fid))
+                .isZero();
+    }
+    /** 单页只取一个命中，便于核验权限先于分页。 */
+    private org.springframework.test.web.servlet.ResultActions bodySearch(
+            String actor, String ws, String keyword, int page) throws Exception {
+        return mockMvc.perform(post("/api/v1/workspaces/" + ws + "/library/text-search")
+                .param("size", "1")
+                .param("page", String.valueOf(page))
+                .header("satoken", actor)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsBytes(Map.of("keyword", keyword))));
+    }
+
+    /** 播放范围只接受原账号的原件修订，每段受限且二次核验后才可交付。 */
+    @Test
+    void playbackRechecksExactAttachmentAndBoundedRanges() throws Exception {
+        String owner = registerAndLogin("media-owner");
+        String producer = registerAndLogin("media-other");
+        String ws = createWorkspace(owner, "媒体播放");
+        addMember(owner, ws, producer, List.of("PRODUCER"));
+        String actor = currentMembership(owner, ws).path("userId").asText();
+        String other = currentMembership(producer, ws).path("userId").asText();
+        String asset = createAsset(owner, ws, "培训原件");
+        int block = 1024 * 1024;
+        byte[] bytes = new byte[block + 17];
+        System.arraycopy("ID3".getBytes(StandardCharsets.US_ASCII), 0, bytes, 0, 3);
+        bytes[block] = 42;
+        bytes[bytes.length - 1] = 87;
+        var file = dataValue(
+                uploadFile(owner, ws, asset, "lesson.mp3", "audio/mpeg", bytes)
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        String root = "/api/v1/workspaces/" + ws + "/assets/" + asset + "/files/" + file + "/playback";
+        String path = root + "?viewer=" + actor + "&revision=1";
+        mockMvc.perform(get(path).header("Range", "bytes=0-").header("satoken", owner))
+                .andExpect(status().isNotFound());
+        processing.runBatch(100);
+        mockMvc.perform(get(path).header("Range", "bytes=0-")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get(path).header("Range", "bytes=0-").cookie(new jakarta.servlet.http.Cookie("satoken", owner)))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().string("Accept-Ranges", "bytes"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Cross-Origin-Resource-Policy", "same-origin"))
+                .andExpect(header().string("Content-Range", "bytes 0-1048575/" + bytes.length))
+                .andExpect(header().longValue("Content-Length", block))
+                .andExpect(content().contentType("audio/mpeg"))
+                .andExpect(content().bytes(java.util.Arrays.copyOf(bytes, block)));
+        mockMvc.perform(get(path)
+                        .header("Range", "bytes=" + block + "-99999999")
+                        .header("satoken", owner))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().string("Content-Range", "bytes 1048576-1048592/1048593"))
+                .andExpect(content().bytes(java.util.Arrays.copyOfRange(bytes, block, bytes.length)));
+        mockMvc.perform(get(path).header("Range", "bytes=-1").header("satoken", owner))
+                .andExpect(status().isPartialContent())
+                .andExpect(content().bytes(new byte[] {87}));
+        mockMvc.perform(get(path).header("Range", "bytes=0-0").header("satoken", owner))
+                .andExpect(status().isPartialContent())
+                .andExpect(content().bytes(new byte[] {73}));
+        for (String range : List.of("bytes=-0", "bytes=21-20", "bytes=" + bytes.length + "-"))
+            mockMvc.perform(get(path).header("Range", range).header("satoken", owner))
+                    .andExpect(status().isRequestedRangeNotSatisfiable())
+                    .andExpect(header().string("Content-Range", "bytes */" + bytes.length));
+        for (String range : List.of("items=0-12", "bytes=2-5,8-10", "bytes=9223372036854775808-", "bytes=-"))
+            mockMvc.perform(get(path).header("Range", range).header("satoken", owner))
+                    .andExpect(status().isBadRequest());
+        mockMvc.perform(get(path).header("satoken", owner)).andExpect(status().isBadRequest());
+        mockMvc.perform(get(root).header("satoken", owner).header("Range", "bytes=1-"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get(path.replace("revision=1", "revision=2"))
+                        .header("satoken", owner)
+                        .header("Range", "bytes=1-"))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(path).header("satoken", producer).header("Range", "bytes=1-"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(path.replace(actor, other))
+                        .header("satoken", producer)
+                        .header("Range", "bytes=9999999-"))
+                .andExpect(status().isNotFound())
+                .andExpect(header().doesNotExist("Content-Range"));
+        mockMvc.perform(get(path.replace(ws, createWorkspace(owner, "其他空间")))
+                        .header("satoken", owner)
+                        .header("Range", "bytes=0-"))
+                .andExpect(status().isNotFound());
+        String text = dataValue(
+                uploadFile(owner, ws, asset, "note.txt", "text/plain", new byte[] {65})
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        processing.runBatch(100);
+        mockMvc.perform(get(path.replace(file, text)).header("satoken", owner).header("Range", "bytes=0-"))
+                .andExpect(status().isBadRequest());
+        String key = lifecycleFiles
+                .findById(UUID.fromString(ws), UUID.fromString(file))
+                .orElseThrow()
+                .objectKey();
+        org.mockito.Mockito.doAnswer(call -> {
+                    var result = call.callRealMethod();
+                    assertThat(org.springframework.transaction.support.TransactionSynchronizationManager
+                                    .isActualTransactionActive())
+                            .isFalse();
+                    jdbcTemplate.update(
+                            "UPDATE file_object SET security_status='SCANNING' WHERE workspace_id=? AND id=?",
+                            UUID.fromString(ws),
+                            UUID.fromString(file));
+                    return result;
+                })
+                .when(lifecycleStorage)
+                .readRange(key, (long) bytes.length, 2L, 3);
+        mockMvc.perform(get(path).header("satoken", owner).header("Range", "bytes=2-4"))
+                .andExpect(status().isNotFound())
+                .andExpect(header().doesNotExist("Content-Range"));
+        mockMvc.perform(get(path).header("satoken", owner).header("Range", "bytes=0-"))
+                .andExpect(status().isNotFound());
     }
 
     /** 缩略图和在线预览必须同时满足内容读取、附件读取和实时扫描要求。 */
@@ -1773,6 +2080,9 @@ class PlatformFlowIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.stale").value(false))
                 .andReturn());
+        assertThat(initial.at("/metrics/all/onTime/reason").asText()).isEqualTo("NOT_DUE");
+        assertThat(initial.at("/metrics/gapItems/value").asInt()).isOne();
+        assertThat(initial.at("/metrics/gapUnits/value").asInt()).isOne();
         String run = initial.path("run").path("id").asText();
         // 固定测试时序，使既有批次成为截止前证据；生产不会修改历史批次。
         jdbcTemplate.update(
@@ -1787,6 +2097,8 @@ class PlatformFlowIT {
                 UUID.fromString(plan));
         JsonNode frozen = dataNode(mockMvc.perform(get(planRoot + "/coverage").header("satoken", owner))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.metrics.all.onTime.value").value(0.0))
+                .andExpect(jsonPath("$.data.metrics.all.onTime.denominator").value(1))
                 .andExpect(jsonPath("$.data.deadlines[0].status").value("VERIFIED"))
                 .andExpect(jsonPath("$.data.deadlines[0].readyQuantity").value(0))
                 .andReturn());
@@ -1834,6 +2146,8 @@ class PlatformFlowIT {
                 UUID.fromString(plan));
         mockMvc.perform(get(planRoot + "/coverage").header("satoken", owner))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.metrics.all.onTime.denominator").value(1))
+                .andExpect(jsonPath("$.data.metrics.all.added").value(1))
                 .andExpect(jsonPath("$.data.deadlines[1].status").value("UNVERIFIED"))
                 .andExpect(jsonPath("$.data.deadlines[1].readyQuantity").doesNotExist());
     }
@@ -2199,6 +2513,197 @@ class PlatformFlowIT {
                 .isEqualTo(1);
     }
 
+    /** 完整清单绑定本人任务，验证乱序续传、重复提交、同名异文、隔离和唯一入库。 */
+    @Test
+    void chunkedUploadResumesOnlyTheOriginalFileAndReusesIntake() throws Exception {
+        String token = registerAndLogin("parts-owner");
+        String peer = registerAndLogin("parts-other");
+        String ws = createWorkspace(token, "受控分片");
+        addMember(token, ws, peer, List.of("OPERATOR"));
+        String other = createWorkspace(token, "其他上传空间");
+        String root = "/api/v1/workspaces/" + ws;
+        String batch = createUploadBatchForTest(token, root);
+        byte[] head = "a".repeat(4 * 1024 * 1024).getBytes(StandardCharsets.UTF_8);
+        byte[] tail = "结束".getBytes(StandardCharsets.UTF_8);
+        String job = prepareUploadForTest(
+                        token, root, batch, "guide.txt", head.length + tail.length, null, UUID.randomUUID())
+                .path("id")
+                .asText();
+        String jobRoot = root + "/upload-jobs/" + job;
+        String path = jobRoot + "/parts";
+        mockMvc.perform(post(jobRoot + "/start").header("satoken", token)).andExpect(status().isOk());
+        manifest(path, token, List.of(partHash(head))).andExpect(status().isBadRequest());
+        manifest(path, token, List.of(partHash(head), partHash(tail)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.receivedBytes").value(0));
+        mockMvc.perform(get(path).header("satoken", peer)).andExpect(status().isNotFound());
+        mockMvc.perform(get(path.replace(ws, other)).header("satoken", token)).andExpect(status().isNotFound());
+        mockMvc.perform(get(jobRoot).header("satoken", peer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.receivedPartBytes").doesNotExist());
+        mockMvc.perform(multipart(jobRoot + "/content")
+                        .file(new MockMultipartFile("file", "guide.txt", "text/plain", tail))
+                        .header("satoken", token))
+                .andExpect(status().isConflict());
+        part(path, 1, peer, tail).andExpect(status().isNotFound());
+        part(path, 1, token, new byte[] {1}).andExpect(status().isBadRequest());
+        part(path, 2, token, tail).andExpect(status().isBadRequest());
+        part(path, 1, token, tail).andExpect(status().isOk());
+        part(path, 1, token, tail).andExpect(status().isOk());
+        part(path, 1, token, new byte[tail.length]).andExpect(status().isConflict());
+        mockMvc.perform(post(path + "/complete").header("satoken", token)).andExpect(status().isConflict());
+        manifest(path, token, List.of(partHash(new byte[head.length]), partHash(tail)))
+                .andExpect(status().isConflict());
+        manifest(path, token, List.of(partHash(head), partHash(tail)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.received[0]").value(1));
+        mockMvc.perform(get(jobRoot).header("satoken", token))
+                .andExpect(jsonPath("$.data.receivedPartBytes").value(tail.length))
+                .andExpect(jsonPath("$.data.declaredSizeBytes").value(head.length + tail.length));
+        mockMvc.perform(get(path).header("satoken", token))
+                .andExpect(jsonPath("$.data.receivedBytes").value(tail.length));
+        part(path, 0, token, head).andExpect(status().isOk());
+        var digest = java.security.MessageDigest.getInstance("SHA-256");
+        digest.update(head);
+        var expected = java.util.HexFormat.of().formatHex(digest.digest(tail));
+        var complete = mockMvc.perform(post(path + "/complete").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("READY_FOR_CONFIRM"))
+                .andExpect(jsonPath("$.data.sha256").value(expected))
+                .andExpect(jsonPath("$.data.sizeBytes").value(head.length + tail.length))
+                .andReturn();
+        String id = dataValue(complete, "fileId");
+        mockMvc.perform(post(path + "/complete").header("satoken", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.fileId").value(id));
+        mockMvc.perform(get(path).header("satoken", token)).andExpect(status().isNotFound());
+        part(path, 1, token, tail).andExpect(status().isConflict());
+        processing.runBatch(100);
+        mockMvc.perform(get(jobRoot).header("satoken", token))
+                .andExpect(jsonPath("$.data.fileSecurityStatus").value("CLEAN"));
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM upload_job_part WHERE workspace_id=?",
+                        Integer.class,
+                        UUID.fromString(ws)))
+                .isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_object WHERE workspace_id=?", Integer.class, UUID.fromString(ws)))
+                .isEqualTo(1);
+    }
+    /** 暂存按声明全额占用，取消后释放，空间收紧策略不能用旧清单继续写入。 */
+    @Test
+    void partReservationsAndUpdatedLimitsApplyBeforeStorage() throws Exception {
+        String token = registerAndLogin("parts-budget");
+        String root = "/api/v1/workspaces/" + createWorkspace(token, "暂存预算");
+        String batch = createUploadBatchForTest(token, root);
+        byte[] data = "12345678".getBytes(StandardCharsets.UTF_8);
+        var hashes = List.of(partHash(data));
+        var limits = new java.util.HashMap<String, Object>();
+        limits.put("allowedExtensions", List.of("txt"));
+        limits.put("workspaceQuotaBytes", 10);
+        limits.put("maxFileSizeBytes", 8);
+        limits.put("lockVersion", 0);
+        mockMvc.perform(put(root + "/upload-policy")
+                        .header("satoken", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(limits)))
+                .andExpect(status().isOk());
+        var jobs = new java.util.ArrayList<String>();
+        for (int i = 0; i < 2; i++) {
+            String id = prepareUploadForTest(
+                            token, root, batch, "sample" + i + ".txt", data.length, null, UUID.randomUUID())
+                    .path("id")
+                    .asText();
+            String path = root + "/upload-jobs/" + id;
+            mockMvc.perform(post(path + "/start").header("satoken", token)).andExpect(status().isOk());
+            jobs.add(path);
+        }
+        manifest(jobs.getFirst() + "/parts", token, hashes).andExpect(status().isOk());
+        String path = jobs.getLast() + "/parts";
+        manifest(path, token, hashes).andExpect(status().isConflict());
+        mockMvc.perform(post(jobs.getFirst() + "/cancel").header("satoken", token))
+                .andExpect(status().isOk());
+        manifest(path, token, hashes).andExpect(status().isOk());
+        limits.put("maxFileSizeBytes", 7);
+        limits.put("lockVersion", 1);
+        mockMvc.perform(put(root + "/upload-policy")
+                        .header("satoken", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(limits)))
+                .andExpect(status().isOk());
+        part(path, 0, token, data).andExpect(status().isConflict());
+        manifest(path, token, hashes).andExpect(status().isConflict());
+        mockMvc.perform(get(jobs.getLast()).header("satoken", token))
+                .andExpect(jsonPath("$.data.receivedPartBytes").value(0));
+    }
+    /** 取消、超时和预检失败各自清除未扫描分片，禁止恢复已结束的尝试。 */
+    @Test
+    void partsArePurgedOnCancelTimeoutAndQuarantine() throws Exception {
+        String token = registerAndLogin("parts-cleanup");
+        String ws = createWorkspace(token, "临时分片清理");
+        String root = "/api/v1/workspaces/" + ws;
+        byte[] content = "%PDF-1.4".getBytes(StandardCharsets.UTF_8);
+        for (String reason : List.of("cancel", "batch", "timeout", "precheck")) {
+            String batch = createUploadBatchForTest(token, root);
+            String id = prepareUploadForTest(
+                            token, root, batch, "mismatch.txt", content.length, null, UUID.randomUUID())
+                    .path("id")
+                    .asText();
+            String job = root + "/upload-jobs/" + id;
+            mockMvc.perform(post(job + "/start").header("satoken", token)).andExpect(status().isOk());
+            manifest(job + "/parts", token, List.of(partHash(content))).andExpect(status().isOk());
+            part(job + "/parts", 0, token, content).andExpect(status().isOk());
+            switch (reason) {
+                case "cancel" -> mockMvc.perform(post(job + "/cancel").header("satoken", token))
+                        .andExpect(status().isOk());
+                case "batch" -> mockMvc.perform(post(root + "/upload-batches/" + batch + "/cancel")
+                                .header("satoken", token))
+                        .andExpect(status().isOk());
+                case "timeout" -> {
+                    jdbcTemplate.update(
+                            "UPDATE upload_job SET updated_at=now()-interval '31 minutes' WHERE workspace_id=? AND id=?",
+                            UUID.fromString(ws),
+                            UUID.fromString(id));
+                    uploadRecovery().recover();
+                    mockMvc.perform(get(job).header("satoken", token))
+                            .andExpect(jsonPath("$.data.failureCode").value("UPLOAD_TIMEOUT"));
+                }
+                case "precheck" -> mockMvc.perform(post(job + "/parts/complete").header("satoken", token))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.status").value("QUARANTINED"));
+            }
+            mockMvc.perform(get(job + "/parts").header("satoken", token)).andExpect(status().isNotFound());
+            assertThat(jdbcTemplate.queryForObject(
+                            "SELECT count(*) FROM upload_job_part WHERE workspace_id=?",
+                            Integer.class,
+                            UUID.fromString(ws)))
+                    .isZero();
+        }
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM file_object WHERE workspace_id=?", Integer.class, UUID.fromString(ws)))
+                .isZero();
+    }
+    /** 计算测试分片摘要，使用真正的字节序列。 */
+    private String partHash(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of()
+                .formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+    /** 按序号提交单片。 */
+    private org.springframework.test.web.servlet.ResultActions part(String path, int number, String token, byte[] bytes)
+            throws Exception {
+        return mockMvc.perform(multipart(path + "/" + number)
+                .file(new MockMultipartFile("file", "part.bin", "application/octet-stream", bytes))
+                .header("satoken", token));
+    }
+    /** 通过真实 JSON 接口提交完整摘要清单。 */
+    private org.springframework.test.web.servlet.ResultActions manifest(String path, String token, List<String> hashes)
+            throws Exception {
+        return mockMvc.perform(post(path)
+                .header("satoken", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsBytes(Map.of("hashes", hashes))));
+    }
+
     /** 接收者真正开始读取时续期，后台不能用旧阶段时间误判新传输超时。 */
     @Test
     void claimingContentRefreshesTheRecoveryDeadline() throws Exception {
@@ -2244,8 +2749,26 @@ class PlatformFlowIT {
                 .andExpect(status().isCreated())
                 .andReturn());
         String job = ready.path("id").asText();
+        byte[] bytes = "shared".getBytes(StandardCharsets.UTF_8);
+        String pending = root + "/upload-jobs/"
+                + prepareUploadForTest(operator, root, batch, "pending.txt", bytes.length, null, UUID.randomUUID())
+                        .path("id")
+                        .asText();
+        mockMvc.perform(post(pending + "/start").header("satoken", operator)).andExpect(status().isOk());
+        manifest(pending + "/parts", operator, List.of(partHash(bytes))).andExpect(status().isOk());
+        part(pending + "/parts", 0, operator, bytes).andExpect(status().isOk());
         mockMvc.perform(post(root + "/upload-batches/" + batch + "/cancel").header("satoken", producer))
                 .andExpect(status().isOk());
+        mockMvc.perform(get(pending).header("satoken", operator))
+                .andExpect(jsonPath("$.data.status").value("UPLOADING"))
+                .andExpect(jsonPath("$.data.receivedPartBytes").doesNotExist());
+        mockMvc.perform(post(pending + "/parts/complete").header("satoken", operator))
+                .andExpect(status().isConflict());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM upload_job_part WHERE workspace_id=?",
+                        Integer.class,
+                        UUID.fromString(workspace)))
+                .isZero();
         mockMvc.perform(post(root + "/upload-jobs/" + job + "/confirm")
                         .header("satoken", operator)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -3010,6 +3533,142 @@ class PlatformFlowIT {
                 .isEqualTo("ACTIVE");
     }
 
+    /** 未勾选明细仍保存制作范围，排队期间转派即拒绝交付，恢复资格后原版可重试。 */
+    @Test
+    void reportRechecksAssignmentsAndRecoversExpiredLeases(
+            @Autowired com.contentaiops.platform.application.report.ReportWorker worker,
+            @Autowired com.contentaiops.platform.application.port.out.report.ReportRepository jobs)
+            throws Exception {
+        String owner = registerAndLogin("report-owner");
+        String producer = registerAndLogin("report-worker");
+        String next = registerAndLogin("report-next");
+        String reviewer = registerAndLogin("report-review");
+        String ws = createWorkspace(owner, "报告隔离");
+        String root = "/api/v1/workspaces/" + ws;
+        String first = addMember(owner, ws, producer, List.of("PRODUCER"))
+                .path("userId")
+                .asText();
+        String second =
+                addMember(owner, ws, next, List.of("PRODUCER")).path("userId").asText();
+        String audit = addMember(owner, ws, reviewer, List.of("REVIEWER"))
+                .path("userId")
+                .asText();
+        var order = createLifecycleOrderForTest(owner, root, first, audit);
+        createLifecycleOrderForTest(owner, root, second, audit);
+        var unit = createUnit(root + "/units", owner, "制作一组");
+        changeUnit(root + "/units", unit, owner, 0, true, List.of(Map.of("userId", first, "lockVersion", 0)))
+                .andExpect(status().isOk());
+        String params =
+                """
+            {"parameters":{"template":"core.production","period":"ALL","details":false,"feedback":false}}
+            """;
+        String limited = params.replace("false,", "false,\"unitId\":\"" + unit + "\",");
+        mockMvc.perform(post(root + "/reports/preview")
+                        .header("satoken", producer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(limited))
+                .andExpect(status().isForbidden());
+        var expired = dataValue(
+                mockMvc.perform(post(root + "/reports/preview")
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(limited))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.document.metrics[0].metric.denominator")
+                                .value(1))
+                        .andReturn(),
+                "versionId");
+        jdbcTemplate.update(
+                "UPDATE report_snapshot SET expires_at=now()-interval '1 minute' WHERE workspace_id=? AND id=?",
+                UUID.fromString(ws),
+                UUID.fromString(expired));
+        mockMvc.perform(post(root + "/reports")
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(Map.of("token", expired))))
+                .andExpect(status().isConflict());
+        worker.clean();
+        assertThat(jobs.snapshot(UUID.fromString(ws), UUID.fromString(expired))).isEmpty();
+        var preview = dataNode(mockMvc.perform(post(root + "/reports/preview")
+                        .header("satoken", producer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(params))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.document.rows").isEmpty())
+                .andExpect(jsonPath("$.data.document.metrics[0].metric.denominator")
+                        .value(1))
+                .andReturn());
+        String token = preview.path("versionId").asText();
+        String job = dataValue(
+                mockMvc.perform(post(root + "/reports")
+                                .header("satoken", producer)
+                                .header("Idempotency-Key", UUID.randomUUID())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsBytes(Map.of("token", token))))
+                        .andExpect(status().isOk())
+                        .andReturn(),
+                "id");
+        var path = root + "/report-versions/" + token;
+        mockMvc.perform(get(path).header("satoken", producer)).andExpect(status().isConflict());
+        // 排队后转派，只保留制作权限但不再可看原单。
+        var assign = root + "/work-orders/" + order.path("id").asText() + "/assign";
+        var changed = dataNode(mockMvc.perform(post(assign)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(Map.of(
+                                "lockVersion",
+                                order.path("lockVersion").asLong(),
+                                "assigneeId",
+                                second,
+                                "reviewerId",
+                                audit,
+                                "dueAt",
+                                OffsetDateTime.now(clock).plusDays(2)))))
+                .andExpect(status().isOk())
+                .andReturn());
+        assertThat(worker.runOne()).isTrue();
+        var state = root + "/jobs/" + job;
+        mockMvc.perform(get(state).header("satoken", producer))
+                .andExpect(jsonPath("$.data.status").value("FAILED"));
+        mockMvc.perform(post(state + "/retry").header("satoken", producer)).andExpect(status().isForbidden());
+        mockMvc.perform(post(assign)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(Map.of(
+                                "lockVersion",
+                                changed.path("lockVersion").asLong(),
+                                "assigneeId",
+                                first,
+                                "reviewerId",
+                                audit,
+                                "dueAt",
+                                OffsetDateTime.now(clock).plusDays(2)))))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(state + "/retry").header("satoken", producer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("QUEUED"));
+        var now = OffsetDateTime.now(clock);
+        var abandoned = jobs.take(now.minusMinutes(2), now.minusMinutes(1)).orElseThrow();
+        assertThat(abandoned.id().toString()).isEqualTo(job);
+        assertThat(worker.runOne()).isTrue();
+        assertThat(jobs.finish(
+                        abandoned.workspaceId(),
+                        abandoned.id(),
+                        abandoned.attempt(),
+                        com.contentaiops.platform.domain.insights.ReportJob.Status.FAILED,
+                        now,
+                        null))
+                .isZero();
+        mockMvc.perform(get(state).header("satoken", producer))
+                .andExpect(jsonPath("$.data.status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.data.attempt").value(3));
+        var replay = dataNode(mockMvc.perform(get(path).header("satoken", producer))
+                .andExpect(status().isOk())
+                .andReturn());
+        assertThat(replay.path("document")).isEqualTo(preview.path("document"));
+    }
+
     /** 看板列表真实执行分页 SQL，并保持状态、角色对象范围和空间隔离。 */
     @Test
     void workOrderBoardPaginationPreservesRoleScopeAndWorkspaceBoundary() throws Exception {
@@ -3061,7 +3720,48 @@ class PlatformFlowIT {
         mockMvc.perform(get(root + "/work-orders").header("satoken", owner).param("status", "IN_PROGRESS"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items").isEmpty());
+        String report = root + "/work-orders/report";
+        jdbcTemplate.update(
+                "UPDATE work_order SET due_at=now()-interval '1 hour' WHERE workspace_id=? AND id=?",
+                UUID.fromString(workspace),
+                UUID.fromString(first));
+        mockMvc.perform(get(report + "?period=ALL&focus=OVERDUE&size=1").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.delivery.denominator").value(2))
+                .andExpect(jsonPath("$.data.upcoming").value(1))
+                .andExpect(jsonPath("$.data.overdue").value(1))
+                .andExpect(jsonPath("$.data.evidence.items[0].id").value(first))
+                .andExpect(jsonPath("$.data.firstPass.reason").value("NO_SAMPLE"))
+                .andExpect(jsonPath("$.data.firstPass.value").doesNotExist());
+        mockMvc.perform(get(report + "?period=ALL&size=1&page=1").header("satoken", reviewer))
+                .andExpect(jsonPath("$.data.delivery.denominator").value(2))
+                .andExpect(jsonPath("$.data.evidence.items[0].id").value(second));
+        mockMvc.perform(get(report + "?period=ALL").header("satoken", producer))
+                .andExpect(jsonPath("$.data.restricted").value(true))
+                .andExpect(jsonPath("$.data.delivery.denominator").value(1))
+                .andExpect(jsonPath("$.data.evidence.items[0].id").value(first))
+                .andExpect(
+                        jsonPath("$.data.assignees['" + otherProducerId + "']").doesNotExist());
+        mockMvc.perform(get(report + "?period=ALL").header("satoken", publisher))
+                .andExpect(jsonPath("$.data.delivery.reason").value("NO_SAMPLE"));
+        mockMvc.perform(get(report + "?period=ALL&typeCode=unknown").header("satoken", owner))
+                .andExpect(jsonPath("$.data.byType").isEmpty());
+        mockMvc.perform(get(report + "?typeCode=bad%25").header("satoken", owner))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get(report + "?period=tomorrow").header("satoken", owner))
+                .andExpect(status().isBadRequest());
+        jdbcTemplate.update(
+                "UPDATE work_order SET status='CANCELLED' WHERE workspace_id=? AND id=?",
+                UUID.fromString(workspace),
+                UUID.fromString(first));
+        mockMvc.perform(get(report + "?period=ALL").header("satoken", owner))
+                .andExpect(jsonPath("$.data.delivery.denominator").value(1))
+                .andExpect(jsonPath("$.data.overdue").value(0));
         String otherWorkspace = createWorkspace(owner, "空看板空间");
+        mockMvc.perform(get("/api/v1/workspaces/" + otherWorkspace + "/work-orders/report")
+                        .header("satoken", producer))
+                .andExpect(status().isForbidden());
         mockMvc.perform(get("/api/v1/workspaces/" + otherWorkspace + "/work-orders")
                         .header("satoken", owner))
                 .andExpect(status().isOk())
@@ -3974,6 +4674,23 @@ class PlatformFlowIT {
                         UUID.fromString(id)))
                 .containsEntry("request_id", "new-request")
                 .containsEntry("trace_id", "new-trace");
+        // 同一测试类共用真实队列。让这个合成故障样本耗尽重试，避免后续协议测试误领到它。
+        for (int attempt = 1; attempt < 3; attempt++) {
+            assertThat(jdbcTemplate.update(
+                            "UPDATE file_processing_task SET available_at=created_at WHERE workspace_id=? AND file_object_id=? AND status='PENDING' AND attempts=? AND trace_id='new-trace'",
+                            UUID.fromString(ws),
+                            UUID.fromString(id),
+                            attempt))
+                    .isOne();
+            processing.runBatch(100);
+        }
+        assertThat(jdbcTemplate.queryForMap(
+                        "SELECT status,attempts,trace_id FROM file_processing_task WHERE workspace_id=? AND file_object_id=?",
+                        UUID.fromString(ws),
+                        UUID.fromString(id)))
+                .containsEntry("status", "FAILED")
+                .containsEntry("attempts", 3)
+                .containsEntry("trace_id", "new-trace");
     }
 
     /** 统一通过真实 HTTP 提交带键资产创建，供重放和并发测试复用。 */
@@ -4330,8 +5047,456 @@ class PlatformFlowIT {
                 .andExpect(status().isForbidden());
     }
 
+    /** 仅拦截测试需要暂停的单次调用，其余场景仍使用真实本地规则。 */
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private com.contentaiops.platform.infrastructure.ai.LocalMetadataGenerator adviceGenerator;
+
+    /** 模型在事务外执行，出错及等待期间许可撤销都不得返回或保存建议正文。 */
     @Test
-    void versionReviewPublicationAndWithdrawalPreserveOldSnapshotAndCurrentPointer() throws Exception {
+    void adviceFailureAndRevocationNeverDeliverStaleText(
+            @Autowired com.contentaiops.platform.application.processing.DocumentIndexService worker) throws Exception {
+        String owner = registerAndLogin("advice-race"),
+                ws = createWorkspace(owner, "整理中撤权"),
+                asset = createAsset(owner, ws, "检修");
+        String file = dataValue(
+                uploadFile(owner, ws, asset, "work.txt", "text/plain", "待保护的登记文字".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        processing.runBatch(100);
+        var now = OffsetDateTime.now(clock);
+        var source = new com.contentaiops.platform.domain.asset.SourceLicense(
+                "自制",
+                "资料",
+                "团队",
+                "自制",
+                now,
+                "内部",
+                "证据",
+                Set.of("AI_METADATA"),
+                Set.of("团队"),
+                Set.of("LOCAL"),
+                Set.of("CN"),
+                now.minusDays(1),
+                now.plusDays(1));
+        var root = "/api/v1/workspaces/" + ws + "/assets/" + asset + "/versions";
+        var body = Map.of(
+                "content",
+                Map.of("title", "检修", "typeCode", "document", "fileIds", List.of(file), "sourceLicense", source));
+        String version = dataValue(
+                mockMvc.perform(post(root)
+                                .header("satoken", owner)
+                                .header("Idempotency-Key", UUID.randomUUID())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsBytes(body)))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+        var license = root + "/" + version + "/license";
+        var url = root + "/" + version + "/files/" + file + "/metadata-suggestions";
+        mockMvc.perform(post(license)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(
+                                Map.of("lockVersion", 0, "decision", "VERIFIED", "reason", "已核验"))))
+                .andExpect(status().isOk());
+        worker.runBatch(1000);
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        org.mockito.Mockito.doThrow(new IllegalStateException("私有模型错误"))
+                .doAnswer(call -> {
+                    assertThat(org.springframework.transaction.support.TransactionSynchronizationManager
+                                    .isActualTransactionActive())
+                            .isFalse();
+                    started.countDown();
+                    if (!release.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("等待撤权超时");
+                    return call.callRealMethod();
+                })
+                .when(adviceGenerator)
+                .generate(org.mockito.ArgumentMatchers.any());
+        mockMvc.perform(post(url).header("satoken", owner))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("私有模型错误"))));
+        try (var pool = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var response = pool.submit(
+                    () -> mockMvc.perform(post(url).header("satoken", owner)).andReturn());
+            try {
+                assertThat(started.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                mockMvc.perform(post(license)
+                                .header("satoken", owner)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsBytes(
+                                        Map.of("lockVersion", 1, "decision", "REVOKED", "reason", "撤销许可"))))
+                        .andExpect(status().isOk());
+            } finally {
+                release.countDown();
+            }
+            var result = response.get(12, java.util.concurrent.TimeUnit.SECONDS).getResponse();
+            assertThat(result.getStatus()).isEqualTo(409);
+            assertThat(result.getContentAsString(StandardCharsets.UTF_8)).doesNotContain("待保护的登记文字");
+        }
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM metadata_suggestion WHERE workspace_id=? AND status='FAILED' AND evidence IS NULL",
+                        Integer.class,
+                        UUID.fromString(ws)))
+                .isEqualTo(2);
+    }
+
+    /** 整理必须绑定当前来源、许可与上传人范围，核对采纳时的重放和撤权回滚。 */
+    @Test
+    void suggestionsNeedVerifiedPurposeReadyTextAndSameAuthor(
+            @Autowired com.contentaiops.platform.application.processing.DocumentIndexService worker) throws Exception {
+        String owner = registerAndLogin("advice-author"),
+                other = registerAndLogin("advice-peer"),
+                viewer = registerAndLogin("advice-view");
+        String ws = createWorkspace(owner, "辅助整理"), asset = createAsset(owner, ws, "设备保养");
+        addMember(owner, ws, other, List.of("OPERATOR"));
+        addMember(owner, ws, viewer, List.of("VIEWER"));
+        String file = dataValue(
+                uploadFile(
+                                owner,
+                                ws,
+                                asset,
+                                "training.txt",
+                                "text/plain",
+                                "培训资料。检修设备之前请断开电源。".getBytes(StandardCharsets.UTF_8))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "fileId");
+        String root = "/api/v1/workspaces/" + ws + "/assets/" + asset + "/versions";
+        String url = "";
+        String parent = "";
+        for (boolean allowed : List.of(false, true)) {
+            var now = OffsetDateTime.now(clock);
+            var source = new com.contentaiops.platform.domain.asset.SourceLicense(
+                    "自制",
+                    "手册",
+                    "团队",
+                    "自制",
+                    now,
+                    "内部",
+                    "测试凭证",
+                    allowed ? Set.of("AI_METADATA", "INTERNAL") : Set.of("INTERNAL"),
+                    Set.of("所有"),
+                    Set.of("LOCAL"),
+                    Set.of("CN"),
+                    now.minusDays(1),
+                    now.plusDays(2));
+            var body = Map.of(
+                    "content",
+                    Map.of("title", "记录", "typeCode", "document", "fileIds", List.of(file), "sourceLicense", source));
+            parent = dataValue(
+                    mockMvc.perform(post(root)
+                                    .header("satoken", owner)
+                                    .header("Idempotency-Key", UUID.randomUUID())
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(objectMapper.writeValueAsBytes(body)))
+                            .andExpect(status().isCreated())
+                            .andReturn(),
+                    "id");
+            url = root + "/" + parent + "/files/" + file + "/metadata-suggestions";
+            mockMvc.perform(post(url).header("satoken", owner)).andExpect(status().isConflict());
+            mockMvc.perform(post(root + "/" + parent + "/license")
+                            .header("satoken", owner)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsBytes(
+                                    Map.of("lockVersion", 0, "decision", "VERIFIED", "reason", "已核验"))))
+                    .andExpect(status().isOk());
+            if (!allowed) mockMvc.perform(post(url).header("satoken", owner)).andExpect(status().isConflict());
+        }
+        processing.runBatch(100);
+        mockMvc.perform(post(url).header("satoken", owner)).andExpect(status().isConflict());
+        worker.runBatch(1000);
+        mockMvc.perform(post(url).header("satoken", viewer)).andExpect(status().isForbidden());
+        mockMvc.perform(post(url.replace(ws, createWorkspace(owner, "独立空间"))).header("satoken", owner))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post(url.replace(file, UUID.randomUUID().toString())).header("satoken", owner))
+                .andExpect(status().isNotFound());
+        String suggestion = dataValue(
+                mockMvc.perform(post(url).header("satoken", owner))
+                        .andExpect(status().isOk())
+                        .andExpect(header().string("Cache-Control", "no-store"))
+                        .andExpect(jsonPath("$.data.engine").value("RULES"))
+                        .andExpect(jsonPath("$.data.advice.summary").value("检修设备之前请断开电源。"))
+                        .andExpect(jsonPath("$.data.advice.typeCode").value("training"))
+                        .andExpect(jsonPath("$.data.advice.evidence[0].start").value(6))
+                        .andExpect(
+                                jsonPath("$.data.advice.evidence[0].confidence").doesNotExist())
+                        .andReturn(),
+                "id");
+        var content = new java.util.HashMap<String, Object>(Map.of(
+                "title",
+                "手工填写",
+                "typeCode",
+                "training",
+                "fileIds",
+                List.of(file),
+                "sourceLicense",
+                Map.of(),
+                "summary",
+                "人工改写的摘要",
+                "suggestionId",
+                suggestion));
+        var draft = Map.of("previousVersionId", parent, "content", content);
+        UUID key = UUID.randomUUID();
+        mockMvc.perform(post(root)
+                        .header("satoken", other)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(draft)))
+                .andExpect(status().isConflict());
+        for (int i = 0; i < 2; i++)
+            mockMvc.perform(post(root)
+                            .header("satoken", owner)
+                            .header("Idempotency-Key", key)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsBytes(draft)))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.data.status").value("DRAFT"))
+                    .andExpect(jsonPath("$.data.licenseStatus").value("UNKNOWN"))
+                    .andExpect(jsonPath("$.data.content.summary").value("人工改写的摘要"))
+                    .andExpect(jsonPath("$.data.content.suggestionId").value(suggestion));
+        content.put("summary", "不同摘要");
+        mockMvc.perform(post(root)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(draft)))
+                .andExpect(status().isConflict());
+        mockMvc.perform(post(root)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(draft)))
+                .andExpect(status().isConflict());
+        content.put(
+                "suggestionId",
+                dataValue(
+                        mockMvc.perform(post(url).header("satoken", owner))
+                                .andExpect(status().isOk())
+                                .andReturn(),
+                        "id"));
+        mockMvc.perform(post(url).header("satoken", owner)).andExpect(status().isTooManyRequests());
+        mockMvc.perform(post(root + "/" + parent + "/license")
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(
+                                Map.of("lockVersion", 1, "decision", "REVOKED", "reason", "不再许可"))))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(root)
+                        .header("satoken", owner)
+                        .header("Idempotency-Key", UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(draft)))
+                .andExpect(status().isConflict());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM asset_version WHERE workspace_id=?", Integer.class, UUID.fromString(ws)))
+                .isEqualTo(3);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM metadata_suggestion WHERE workspace_id=? AND adopted_version_id IS NOT NULL AND evidence::text NOT LIKE '%电源%'",
+                        Integer.class, UUID.fromString(ws)))
+                .isOne();
+    }
+
+    /** 仅在请求体传入用户原始问题，使用真实身份和工作空间。 */
+    private org.springframework.test.web.servlet.ResultActions ask(
+            String ws, String token, String question, boolean model) throws Exception {
+        return mockMvc.perform(post("/api/v1/workspaces/" + ws + "/library/answers")
+                .header("satoken", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsBytes(Map.of("question", question, "useModel", model))));
+    }
+
+    /** 追问只携带原件坐标和新问题，旧答案不能作为新证据。 */
+    private org.springframework.test.web.servlet.ResultActions followUp(
+            String ws, String actor, Map<String, Object> source) throws Exception {
+        return mockMvc.perform(post("/api/v1/workspaces/" + ws + "/library/answers")
+                .header("satoken", actor)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsBytes(Map.of("question", "source", "source", source))));
+    }
+
+    /** 用固定向量模拟模型中断、重建和等待中许可变化，所有资格与排名均使用真实 PostgreSQL。 */
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    private com.contentaiops.platform.infrastructure.ai.LocalEmbeddings embeddingModel;
+    /** 索引调度关闭，按批显式推进，避免并发调度改变断言时序。 */
+    @Autowired
+    private com.contentaiops.platform.application.processing.SemanticIndexService semanticWorker;
+    /** 每次都提交新的问题并明确启用混合检索。 */
+    private org.springframework.test.web.servlet.ResultActions hybrid(UUID ws, String token, String text)
+            throws Exception {
+        return mockMvc.perform(post("/api/v1/workspaces/" + ws + "/library/answers")
+                .header("satoken", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsBytes(Map.of("question", text, "hybrid", true))));
+    }
+    /** 用合成许可与新代次复核限流、断点、受限用户和迟到的向量。 */
+    private void verifySemanticIndex(UUID ws, String owner, String peer, String version) throws Exception {
+        var first = new com.contentaiops.platform.application.port.out.file.EmbeddingModel.Settings(
+                true, "fixture-1", 0.55, 3);
+        var second = new com.contentaiops.platform.application.port.out.file.EmbeddingModel.Settings(
+                true, "fixture-2", 0.55, 10);
+        var id = UUID.fromString(version);
+        hybrid(ws, owner, "version source")
+                .andExpect(jsonPath("$.data.retrieval").value("UNAVAILABLE"));
+        org.mockito.Mockito.doReturn(first).when(embeddingModel).settings();
+        semanticWorker.runBatch();
+        hybrid(ws, owner, "version source")
+                .andExpect(jsonPath("$.data.retrieval").value("NOT_READY"));
+        org.mockito.Mockito.verify(embeddingModel, org.mockito.Mockito.never())
+                .encode(org.mockito.ArgumentMatchers.anyList());
+        jdbcTemplate.update(
+                "UPDATE asset_version SET content=jsonb_set(content,'{sourceLicense,purposes}', '[\"EXTERNAL\",\"AI_EMBEDDING\"]'::jsonb) WHERE workspace_id=? AND id=?",
+                ws,
+                id);
+        org.mockito.Mockito.doThrow(new IllegalStateException("断线"))
+                .doReturn(List.of(new float[] {1, 0}))
+                .when(embeddingModel)
+                .encode(List.of("version source"));
+        semanticWorker.runBatch();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM semantic_index WHERE workspace_id=? AND NOT ready AND failures=1 AND retry_at>now()",
+                        Integer.class,
+                        ws))
+                .isOne();
+        semanticWorker.runBatch();
+        jdbcTemplate.update("UPDATE semantic_index SET retry_at=now() WHERE workspace_id=?", ws);
+        semanticWorker.runBatch();
+        semanticWorker.runBatch();
+        org.mockito.Mockito.verify(embeddingModel, org.mockito.Mockito.times(2)).encode(List.of("version source"));
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM semantic_chunk WHERE workspace_id=?", Integer.class, ws))
+                .isOne();
+        hybrid(ws, peer, "同义问题")
+                .andExpect(jsonPath("$.data.retrieval").value("NOT_READY"))
+                .andExpect(jsonPath("$.data.citations").isEmpty());
+        org.mockito.Mockito.doReturn(new float[] {1, 0})
+                .doThrow(new IllegalStateException("推理失败"))
+                .doReturn(new float[] {1, 0})
+                .when(embeddingModel)
+                .question(org.mockito.ArgumentMatchers.anyString());
+        hybrid(ws, owner, "同义问题")
+                .andExpect(jsonPath("$.data.retrieval").value("HYBRID"))
+                .andExpect(jsonPath("$.data.citations[0].versionId").value(version))
+                .andExpect(jsonPath("$.data.citations[0].modelAllowed").value(false));
+        hybrid(ws, owner, "version source")
+                .andExpect(jsonPath("$.data.retrieval").value("UNAVAILABLE"))
+                .andExpect(jsonPath("$.data.citations[0].quote").value("version source"));
+        hybrid(ws, owner, "version source")
+                .andExpect(jsonPath("$.data.citations.length()").value(1));
+        hybrid(ws, owner, "version source")
+                .andExpect(jsonPath("$.data.retrieval").value("LIMIT"))
+                .andExpect(jsonPath("$.data.citations.length()").value(1));
+        org.mockito.Mockito.doReturn(second).when(embeddingModel).settings();
+        hybrid(ws, owner, "同义问题")
+                .andExpect(jsonPath("$.data.retrieval").value("NOT_READY"))
+                .andExpect(jsonPath("$.data.citations").isEmpty());
+        semanticWorker.runBatch();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT profile FROM semantic_index WHERE workspace_id=? AND ready", String.class, ws))
+                .isEqualTo("fixture-2");
+        org.mockito.Mockito.doAnswer(call -> {
+                    assertThat(org.springframework.transaction.support.TransactionSynchronizationManager
+                                    .isActualTransactionActive())
+                            .isFalse();
+                    jdbcTemplate.update(
+                            "UPDATE asset_version SET license_status='REVOKED' WHERE workspace_id=? AND id=?", ws, id);
+                    return new float[] {1, 0};
+                })
+                .when(embeddingModel)
+                .question("同义问题");
+        hybrid(ws, owner, "同义问题").andExpect(jsonPath("$.data.citations").isEmpty());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM semantic_chunk WHERE workspace_id=?", Integer.class, ws))
+                .isZero();
+        jdbcTemplate.update("UPDATE asset_version SET license_status='VERIFIED' WHERE workspace_id=? AND id=?", ws, id);
+        org.mockito.Mockito.doAnswer(call -> {
+                    assertThat(org.springframework.transaction.support.TransactionSynchronizationManager
+                                    .isActualTransactionActive())
+                            .isFalse();
+                    jdbcTemplate.update(
+                            "UPDATE asset_version SET content=jsonb_set(content,'{sourceLicense,purposes}','[\"EXTERNAL\"]'::jsonb) WHERE workspace_id=? AND id=?",
+                            ws,
+                            id);
+                    return List.of(new float[] {1, 0});
+                })
+                .when(embeddingModel)
+                .encode(List.of("version source"));
+        semanticWorker.runBatch();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM semantic_index WHERE workspace_id=?", Integer.class, ws))
+                .isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM semantic_chunk WHERE workspace_id=?", Integer.class, ws))
+                .isZero();
+    }
+
+    /** 使用真实运行表验证模型等待中许可截止、失败回退与主动拒答。 */
+    private void checkAnswerRevocation(UUID ws, String owner, String versionId) throws Exception {
+        var model = new com.contentaiops.platform.application.port.out.asset.MetadataGenerator.Settings(
+                "MODEL", "local", "http://127.0.0.1:8801/v1/chat/completions", 5, 256);
+        org.mockito.Mockito.doReturn(model).when(adviceGenerator).settings();
+        var question = "version source";
+        ask(ws.toString(), owner, question, true)
+                .andExpect(jsonPath("$.data.mode").value("NO_PERMISSION"));
+        jdbcTemplate.update(
+                "UPDATE asset_version SET content=jsonb_set(content,'{sourceLicense,purposes}', '[\"EXTERNAL\",\"AI_QA\"]'::jsonb) WHERE workspace_id=? AND id=?",
+                ws,
+                UUID.fromString(versionId));
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        org.mockito.Mockito.doThrow(new IllegalStateException("私有模型错误"))
+                .doReturn(0)
+                .doAnswer(call -> {
+                    assertThat(org.springframework.transaction.support.TransactionSynchronizationManager
+                                    .isActualTransactionActive())
+                            .isFalse();
+                    started.countDown();
+                    if (!release.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("等待撤权超时");
+                    return 1;
+                })
+                .when(adviceGenerator)
+                .selectQuote(question, List.of(question));
+        ask(ws.toString(), owner, question, true)
+                .andExpect(jsonPath("$.data.mode").value("FALLBACK"))
+                .andExpect(jsonPath("$.data.citations[0].quote").value(question));
+        ask(ws.toString(), owner, question, true)
+                .andExpect(jsonPath("$.data.mode").value("NO_ANSWER"))
+                .andExpect(jsonPath("$.data.citations").isEmpty());
+        try (var pool = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var response = pool.submit(() -> ask(ws.toString(), owner, question, true));
+            try {
+                assertThat(started.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                        .isTrue();
+                jdbcTemplate.update(
+                        "UPDATE asset_version SET content=jsonb_set(content,'{sourceLicense,validUntil}',to_jsonb(now())) WHERE workspace_id=? AND id=?",
+                        ws,
+                        UUID.fromString(versionId));
+            } finally {
+                release.countDown();
+            }
+            response.get(12, java.util.concurrent.TimeUnit.SECONDS)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.mode").value("NO_ANSWER"))
+                    .andExpect(jsonPath("$.data.citations").isEmpty());
+        }
+        assertThat(jdbcTemplate.queryForList(
+                        "SELECT status FROM knowledge_answer WHERE workspace_id=? AND sources::text NOT LIKE '%version source%' AND sources #>> '{0,length}'='14'",
+                        String.class, ws))
+                .containsExactlyInAnyOrder("FAILED", "NO_ANSWER", "INVALIDATED");
+    }
+
+    /** 用真实授权、持久化和固定时钟验证同一版本的提醒阶段切换。 */
+    @Test
+    void versionReviewPublicationAndWithdrawalPreserveOldSnapshotAndCurrentPointer(
+            @Autowired com.contentaiops.platform.application.workspace.WorkspaceAccessService inboxAccess,
+            @Autowired com.contentaiops.platform.application.port.out.inbox.InboxRepository inboxRepository,
+            @Autowired com.contentaiops.platform.application.audit.AuditService inboxAudit,
+            @Autowired com.contentaiops.platform.application.processing.DocumentIndexService indexer)
+            throws Exception {
         String owner = registerAndLogin("version-owner");
         String reviewer = registerAndLogin("version-reviewer");
         String workspaceId = createWorkspace(owner, "Version workflow");
@@ -4382,6 +5547,22 @@ class PlatformFlowIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("lockVersion", 0, "reviewerId", reviewerId))))
                 .andExpect(status().isOk());
+        String inbox = "/api/v1/workspaces/" + workspaceId + "/inbox";
+        String otherReviewer = registerAndLogin("inbox-other");
+        addMember(owner, workspaceId, otherReviewer, List.of("REVIEWER"));
+        mockMvc.perform(get(inbox).header("satoken", otherReviewer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(get(root + "/" + versionId).header("satoken", otherReviewer))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get(root + "/" + versionId).header("satoken", reviewer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(versionId));
+        mockMvc.perform(get(inbox).header("satoken", reviewer))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.items[0].kind").value("VERSION_REVIEW"))
+                .andExpect(jsonPath("$.data.items[0].detailId").value(versionId));
         var passed = Map.of("CONTENT_CORRECT", true, "FORMAT_READABLE", true, "PURPOSE_MATCH", true);
         mockMvc.perform(post(root + "/" + versionId + "/review")
                         .header("satoken", reviewer)
@@ -4395,6 +5576,10 @@ class PlatformFlowIT {
                         .content(objectMapper.writeValueAsString(
                                 Map.of("lockVersion", 2, "decision", "VERIFIED", "reason", "Evidence checked"))))
                 .andExpect(status().isOk());
+        mockMvc.perform(get(inbox + "/unread").header("satoken", reviewer))
+                .andExpect(jsonPath("$.data").value(0));
+        mockMvc.perform(get(inbox).header("satoken", owner))
+                .andExpect(jsonPath("$.data.items[0].kind").value("VERSION_PUBLISH"));
         var scope = new com.contentaiops.platform.domain.asset.PublicationScope(
                 "EXTERNAL", "advisors", "LOCAL", "CN", now, now.plusDays(10));
         mockMvc.perform(post(root + "/" + versionId + "/publish")
@@ -4402,6 +5587,149 @@ class PlatformFlowIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("lockVersion", 3, "scope", scope))))
                 .andExpect(status().isOk());
+        // 使用 PostgreSQL 读回的时间边界，避免 Java 纳秒精度和数据库微秒精度差异。
+        UUID ws = UUID.fromString(workspaceId);
+        UUID recipient = UUID.fromString(
+                currentMembership(owner, workspaceId).path("userId").asText());
+        indexer.runBatch(1000);
+        bodySearch(reviewer, workspaceId, "version source", 0)
+                .andExpect(jsonPath("$.data.hits.items[0].file.fileId").value(fileId))
+                .andExpect(jsonPath("$.data.hits.items[0].currentVersion").value(1));
+        mockMvc.perform(post("/api/v1/workspaces/" + workspaceId + "/library/text-search")
+                        .header("satoken", reviewer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(Map.of("keyword", "source", "currentOnly", true))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hits.items[0].currentVersion").value(1))
+                .andExpect(jsonPath("$.data.coverage.searchable").value(1));
+        ask(workspaceId, reviewer, "version source", false)
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.mode").value("MATCH"))
+                .andExpect(jsonPath("$.data.citations[0].versionId").value(versionId))
+                .andExpect(jsonPath("$.data.citations[0].fileId").value(fileId))
+                .andExpect(jsonPath("$.data.citations[0].versionNumber").value(1))
+                .andExpect(jsonPath("$.data.citations[0].quote").value("version source"))
+                .andExpect(jsonPath("$.data.citations[0].modelAllowed").value(false))
+                .andExpect(jsonPath("$.data.citations[0].objectKey").doesNotExist());
+        Map<String, Object> reference =
+                Map.of("assetId", assetId, "versionId", versionId, "fileId", fileId, "revision", 1);
+        followUp(workspaceId, reviewer, reference)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.citations.length()").value(1))
+                .andExpect(jsonPath("$.data.citations[0].quote").value("version source"));
+        followUp(workspaceId, otherReviewer, reference)
+                .andExpect(jsonPath("$.data.mode").value("NO_ANSWER"));
+        for (String field : reference.keySet()) {
+            var changed = new java.util.HashMap<>(reference);
+            changed.remove(field);
+            followUp(workspaceId, owner, changed).andExpect(status().isBadRequest());
+            changed.put(field, field.equals("revision") ? 2 : UUID.randomUUID());
+            followUp(workspaceId, owner, changed)
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.mode").value("NO_ANSWER"))
+                    .andExpect(jsonPath("$.data.citations").isEmpty());
+        }
+        ask(workspaceId, owner, "version source", true)
+                .andExpect(jsonPath("$.data.mode").value("FALLBACK"));
+        ask(workspaceId, otherReviewer, "version source", false)
+                .andExpect(jsonPath("$.data.citations").isEmpty());
+        ask(workspaceId, owner, "无关的操作手册", false)
+                .andExpect(jsonPath("$.data.mode").value("NO_ANSWER"));
+        ask(workspaceId, owner, " ", false).andExpect(status().isBadRequest());
+        ask(workspaceId, owner, "字".repeat(129), false).andExpect(status().isBadRequest());
+        bodySearch(otherReviewer, workspaceId, "version source", 0)
+                .andExpect(jsonPath("$.data.hits.items").isEmpty());
+        // 模拟时钟跨过原始声明的右端，使用相同正文索引比对检索、预览和下载三条路径。
+        var original = jdbcTemplate.queryForObject(
+                "SELECT content::text FROM asset_version WHERE workspace_id=? AND id=?",
+                String.class,
+                ws,
+                UUID.fromString(versionId));
+        verifySemanticIndex(ws, owner, otherReviewer, versionId);
+        checkAnswerRevocation(ws, owner, versionId);
+        followUp(workspaceId, owner, reference)
+                .andExpect(jsonPath("$.data.citations").isEmpty());
+        ask(workspaceId, owner, "version source", false)
+                .andExpect(jsonPath("$.data.citations").isEmpty());
+        bodySearch(owner, workspaceId, "version source", 0)
+                .andExpect(jsonPath("$.data.hits.items").isEmpty())
+                .andExpect(jsonPath("$.data.coverage.searchable").value(0));
+        mockMvc.perform(get("/api/v1/workspaces/" + workspaceId + "/assets/" + assetId + "/files/" + fileId
+                                + "/preview")
+                        .header("satoken", owner))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/workspaces/" + workspaceId + "/files/" + fileId + "/content")
+                        .header("satoken", owner))
+                .andExpect(status().isForbidden());
+        jdbcTemplate.update(
+                "UPDATE asset_version SET content=CAST(? AS jsonb) WHERE workspace_id=? AND id=?",
+                original,
+                ws,
+                UUID.fromString(versionId));
+        bodySearch(owner, workspaceId, "version source", 0)
+                .andExpect(jsonPath("$.data.hits.items[0].file.fileId").value(fileId));
+        var expiry = jdbcTemplate.queryForObject(
+                "SELECT CAST(publication->>'until' AS timestamptz) FROM asset_version WHERE workspace_id=? AND id=?",
+                OffsetDateTime.class,
+                ws,
+                UUID.fromString(versionId));
+        var metadata = new com.contentaiops.platform.application.context.RequestMetadata("expiry", "expiry");
+        var all = com.contentaiops.platform.application.port.out.inbox.InboxRepository.Filter.ALL;
+        var urgent = com.contentaiops.platform.application.port.out.inbox.InboxRepository.Filter.URGENT;
+        var page = new com.contentaiops.platform.application.pagination.PageRequest(0, 10);
+        java.util.function.Function<OffsetDateTime, com.contentaiops.platform.application.inbox.InboxService> asOf =
+                point -> new com.contentaiops.platform.application.inbox.InboxService(
+                        inboxAccess,
+                        inboxRepository,
+                        inboxAudit,
+                        Clock.fixed(point.toInstant(), java.time.ZoneOffset.UTC));
+        assertThat(asOf.apply(expiry.minusDays(7).minusSeconds(1)).unread(ws, recipient, metadata))
+                .isZero();
+        var early = asOf.apply(expiry.minusDays(7));
+        var normal = early.list(ws, recipient, all, page, metadata).items().getFirst();
+        assertThat(normal.kind().name()).isEqualTo("VERSION_EXPIRY");
+        assertThat(normal.urgency().name()).isEqualTo("NORMAL");
+        assertThat(early.list(ws, recipient, urgent, page, metadata).items()).isEmpty();
+        early.markRead(ws, recipient, List.of(normal.key()), metadata);
+        assertThat(early.unread(ws, recipient, metadata)).isZero();
+        var soon = asOf.apply(expiry.minusHours(48));
+        var imminent = soon.list(ws, recipient, urgent, page, metadata).items().getFirst();
+        assertThat(imminent.urgency().name()).isEqualTo("SOON");
+        assertThat(imminent.read()).isFalse();
+        soon.markRead(ws, recipient, List.of(imminent.key()), metadata);
+        assertThat(soon.unread(ws, recipient, metadata)).isZero();
+        var expired = asOf.apply(expiry)
+                .list(ws, recipient, urgent, page, metadata)
+                .items()
+                .getFirst();
+        var expiring = com.contentaiops.platform.application.port.out.inbox.InboxRepository.Filter.EXPIRING;
+        var ended = com.contentaiops.platform.application.port.out.inbox.InboxRepository.Filter.EXPIRED;
+        var within48h = com.contentaiops.platform.application.port.out.inbox.InboxRepository.Filter.EXPIRING_SOON;
+        assertThat(asOf.apply(expiry.minusHours(48).minusSeconds(1))
+                        .list(ws, recipient, within48h, page, metadata)
+                        .items())
+                .isEmpty();
+        assertThat(soon.list(ws, recipient, within48h, page, metadata).items())
+                .singleElement()
+                .satisfies(row -> {
+                    assertThat(row.read()).isTrue();
+                    assertThat(row.detailId()).isEqualTo(UUID.fromString(versionId));
+                });
+        assertThat(asOf.apply(expiry)
+                        .list(ws, recipient, within48h, page, metadata)
+                        .items())
+                .isEmpty();
+        assertThat(early.list(ws, recipient, expiring, page, metadata).items()).hasSize(1);
+        assertThat(early.list(ws, recipient, ended, page, metadata).items()).isEmpty();
+        assertThat(asOf.apply(expiry)
+                        .list(ws, recipient, expiring, page, metadata)
+                        .items())
+                .isEmpty();
+        assertThat(asOf.apply(expiry).list(ws, recipient, ended, page, metadata).items())
+                .hasSize(1);
+        assertThat(expired.urgency().name()).isEqualTo("LATE");
+        assertThat(expired.read()).isFalse();
         UUID secondKey = UUID.randomUUID();
         MvcResult second = mockMvc.perform(post(root)
                         .header("satoken", owner)
@@ -4450,6 +5778,8 @@ class PlatformFlowIT {
                                 .content(objectMapper.writeValueAsString(
                                         Map.of("lockVersion", 4, "reason", "Outdated"))))
                         .andExpect(status().isOk()));
+        ask(workspaceId, owner, "version source", false)
+                .andExpect(jsonPath("$.data.citations").isEmpty());
         mockMvc.perform(get(root + "/" + versionId + "/files/" + fileId + "/content")
                         .header("satoken", owner))
                 .andExpect(status().isForbidden());
@@ -4457,6 +5787,100 @@ class PlatformFlowIT {
                         .header("satoken", owner))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.currentVersionId").doesNotExist());
+    }
+
+    /** 单位管理不能替换其他空间或已被调动的成员，失败必须保留整批原配置。 */
+    @Test
+    void unitAssignmentsRequireFreshMemberAndUnitVersionsInThisWorkspace() throws Exception {
+        String admin = registerAndLogin("unit-admin");
+        String ws = createAdministrativeWorkspace(admin, "单位管理");
+        String other = createAdministrativeWorkspace(admin, "其他单位空间");
+        String first = registerAndLogin("unit-first");
+        String second = registerAndLogin("unit-second");
+        String one =
+                addMember(admin, ws, first, List.of("CONSUMER")).path("userId").asText();
+        String two =
+                addMember(admin, ws, second, List.of("VIEWER")).path("userId").asText();
+        String root = "/api/v1/workspaces/" + ws + "/units";
+        String otherRoot = "/api/v1/workspaces/" + other + "/units";
+        mockMvc.perform(get(root).header("satoken", first)).andExpect(status().isForbidden());
+        mockMvc.perform(post(root)
+                        .header("satoken", second)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"校区\"}"))
+                .andExpect(status().isForbidden());
+        String id = createUnit(root, admin, "  校区 A  ");
+        String next = createUnit(root, admin, "校区 B");
+        mockMvc.perform(post(root)
+                        .header("satoken", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(Map.of("name", "校区 a"))))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(root + "?size=1").header("satoken", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasMore").value(true));
+        mockMvc.perform(get(otherRoot).header("satoken", admin))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        var a = Map.<String, Object>of("userId", one, "lockVersion", 0);
+        var b = Map.<String, Object>of("userId", two, "lockVersion", 0);
+        changeUnit(otherRoot, id, admin, 0, true, List.of(a)).andExpect(status().isNotFound());
+        changeUnit(root, id, first, 0, true, List.of(a)).andExpect(status().isForbidden());
+        changeUnit(root, id, admin, 0, true, List.of(a, a)).andExpect(status().isBadRequest());
+        changeUnit(root, id, admin, 0, true, List.of(a, Map.of("userId", two, "lockVersion", 1)))
+                .andExpect(status().isConflict());
+        assertThat(currentMembership(first, ws).path("lockVersion").asLong()).isZero();
+        changeUnit(root, id, admin, 0, true, List.of(a, b)).andExpect(status().isOk());
+        var assigned = currentMembership(first, ws);
+        assertThat(assigned.path("unitId").asText()).isEqualTo(id);
+        assertThat(assigned.path("audienceGroups").size()).isZero();
+        assertThat(assigned.path("lockVersion").asLong()).isEqualTo(1);
+        var fresh = Map.<String, Object>of("userId", one, "lockVersion", 1);
+        changeUnit(root, next, admin, 0, true, List.of(fresh)).andExpect(status().isConflict());
+        changeUnit(root, next, admin, 0, false, List.of(fresh)).andExpect(status().isConflict());
+        editUnit(root, id, admin, 0, "旧校区", false).andExpect(status().isConflict());
+        editUnit(root, id, admin, 0, "东校区", true)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.lockVersion").value(1));
+        changeUnit(root, id, admin, 0, false, List.of(fresh)).andExpect(status().isConflict());
+        changeUnit(root, id, admin, 1, false, List.of(fresh, Map.of("userId", two, "lockVersion", 1)))
+                .andExpect(status().isOk());
+        editUnit(root, id, admin, 1, "东校区", false).andExpect(status().isOk());
+        changeUnit(root, id, admin, 2, true, List.of(Map.of("userId", one, "lockVersion", 2)))
+                .andExpect(status().isConflict());
+        editUnit(root, id, admin, 2, "东校区", true).andExpect(status().isOk());
+        assertThat(currentMembership(first, ws).path("unitId").asText("")).isEmpty();
+        assertThat(currentMembership(first, ws).path("lockVersion").asLong()).isEqualTo(2);
+    }
+
+    /** 通过管理员入口新建单位，返回由服务端生成的标识。 */
+    private String createUnit(String root, String actor, String name) throws Exception {
+        return dataValue(
+                mockMvc.perform(post(root)
+                                .header("satoken", actor)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsBytes(Map.of("name", name))))
+                        .andExpect(status().isCreated())
+                        .andReturn(),
+                "id");
+    }
+    /** 用显式版本修改配置。 */
+    private org.springframework.test.web.servlet.ResultActions editUnit(
+            String root, String id, String actor, long version, String name, boolean enabled) throws Exception {
+        return mockMvc.perform(put(root + "/" + id)
+                .header("satoken", actor)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsBytes(
+                        Map.of("name", name, "enabled", enabled, "lockVersion", version))));
+    }
+    /** 批量成员操作不复用响应中的最新版本。 */
+    private org.springframework.test.web.servlet.ResultActions changeUnit(
+            String root, String id, String actor, long version, boolean assign, List<Map<String, Object>> members)
+            throws Exception {
+        return mockMvc.perform(post(root + "/" + id + "/members")
+                .header("satoken", actor)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsBytes(
+                        Map.of("members", members, "assign", assign, "lockVersion", version))));
     }
 
     @Test
@@ -4499,6 +5923,38 @@ class PlatformFlowIT {
                 .andExpect(status().isCreated())
                 .andReturn();
         String planId = dataValue(planCreated, "id");
+        String typesRoot = "/api/v1/workspaces/" + workspaceId + "/content-types";
+        String rule =
+                """
+            {"code":"case","name":"课程案例","revision":0,"enabled":true,
+            "fields":[{"name":"教材版次","kind":"TEXT","required":true,"options":[]}],
+            "checks":[{"code":"BOOK","label":"核对教材"}]}
+            """;
+        mockMvc.perform(post(typesRoot)
+                        .header("satoken", producer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(rule))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post(typesRoot)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(rule))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.revision").value(1));
+        mockMvc.perform(post(typesRoot)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(rule))
+                .andExpect(status().isConflict());
+        mockMvc.perform(get(typesRoot).header("satoken", producer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].checks[0].label").value("核对教材"));
+        String other = createAdministrativeWorkspace(owner, "独立的资料类型");
+        mockMvc.perform(get("/api/v1/workspaces/" + other + "/content-types").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        mockMvc.perform(get("/api/v1/workspaces/" + other + "/content-types").header("satoken", producer))
+                .andExpect(status().isForbidden());
         mockMvc.perform(post(plansRoot + "/" + planId + "/requirements")
                         .header("satoken", owner)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -4509,6 +5965,10 @@ class PlatformFlowIT {
                                 "期中案例",
                                 "typeCode",
                                 "case",
+                                "matchFields",
+                                Map.of("教材版次", "2026-A"),
+                                "exclusive",
+                                true,
                                 "quantity",
                                 1,
                                 "required",
@@ -4520,6 +5980,18 @@ class PlatformFlowIT {
                                 "changeReason",
                                 "首次创建"))))
                 .andExpect(status().isCreated());
+        // 改名后原有需求、后续派单、返工、入库必须保留登记时的审核模板。
+        mockMvc.perform(post(typesRoot)
+                        .header("satoken", owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                rule.replace("\"revision\":0", "\"revision\":1").replace("核对教材", "核对新版教材")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.revision").value(2));
+        mockMvc.perform(get(plansRoot + "/" + planId + "/requirements").header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].typeRule.revision").value(1))
+                .andExpect(jsonPath("$.data.items[0].acceptanceItems[2]").value("BOOK"));
         MvcResult planAfterRequirement = mockMvc.perform(
                         get(plansRoot + "/" + planId).header("satoken", owner))
                 .andExpect(status().isOk())
@@ -4578,8 +6050,56 @@ class PlatformFlowIT {
         JsonNode createdOrder = objectMapper
                 .readTree(orderCreated.getResponse().getContentAsString(StandardCharsets.UTF_8))
                 .path("data");
+        assertThat(createdOrder.path("businessFields").path("教材版次").asText()).isEqualTo("2026-A");
+        assertThat(createdOrder.path("typeRule").path("revision").asInt()).isEqualTo(1);
         String orderId = createdOrder.path("id").asText();
         String stagingAssetId = createdOrder.path("stagingAssetId").asText();
+        String inbox = "/api/v1/workspaces/" + workspaceId + "/inbox";
+        var pending = mockMvc.perform(get(inbox + "?filter=URGENT&size=1").header("satoken", producer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].kind").value("ORDER_ACCEPT"))
+                .andExpect(jsonPath("$.data.items[0].urgency").value("SOON"))
+                .andExpect(jsonPath("$.data.items[0].targetId").value(orderId))
+                .andReturn();
+        String notice = objectMapper
+                .readTree(pending.getResponse().getContentAsByteArray())
+                .at("/data/items/0/key")
+                .asText();
+        var receipt = objectMapper.writeValueAsBytes(Map.of("keys", List.of(notice, "unavailable")));
+        mockMvc.perform(get("/api/v1/workspaces/" + other + "/inbox").header("satoken", producer))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post(inbox + "/read")
+                        .header("satoken", reviewer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(receipt))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(inbox + "/unread").header("satoken", producer))
+                .andExpect(jsonPath("$.data").value(1));
+        for (int i = 0; i < 2; i++)
+            mockMvc.perform(post(inbox + "/read")
+                            .header("satoken", producer)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(receipt))
+                    .andExpect(status().isOk());
+        mockMvc.perform(get(inbox + "?filter=UNREAD").header("satoken", producer))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        mockMvc.perform(get(inbox).header("satoken", producer))
+                .andExpect(jsonPath("$.data.items[0].read").value(true));
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM inbox_read WHERE workspace_id=?",
+                        Integer.class,
+                        UUID.fromString(workspaceId)))
+                .isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM audit_event WHERE workspace_id=? AND action='INBOX_READ'",
+                        Integer.class,
+                        UUID.fromString(workspaceId)))
+                .isEqualTo(1);
+        mockMvc.perform(post(inbox + "/read")
+                        .header("satoken", producer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"keys\":[]}"))
+                .andExpect(status().isBadRequest());
         mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/accept")
                         .header("satoken", producer)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -4618,7 +6138,7 @@ class PlatformFlowIT {
                 java.util.Set.of("CN"),
                 now.minusDays(1),
                 now.plusDays(30));
-        Map<String, String> evidence = Map.of("CONTENT_CORRECT", "内容已核对", "FORMAT_READABLE", "版式已核对");
+        Map<String, String> evidence = Map.of("CONTENT_CORRECT", "内容已核对", "FORMAT_READABLE", "版式已核对", "BOOK", "符合教材版次");
         MvcResult firstDeliverable = mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/deliverables")
                         .header("satoken", producer)
                         .header("Idempotency-Key", UUID.randomUUID())
@@ -4639,6 +6159,10 @@ class PlatformFlowIT {
                 .andExpect(status().isCreated())
                 .andReturn();
         String firstDeliverableId = dataValue(firstDeliverable, "id");
+        mockMvc.perform(get(inbox).header("satoken", reviewer))
+                .andExpect(jsonPath("$.data.items[0].kind").value("ORDER_REVIEW"));
+        mockMvc.perform(get(inbox).header("satoken", producer))
+                .andExpect(jsonPath("$.data.items").isEmpty());
         String download = workOrdersRoot + "/" + orderId + "/deliverables/" + firstDeliverableId + "/files/" + fileId
                 + "/content";
         mockMvc.perform(get(download).header("satoken", producer))
@@ -4669,9 +6193,16 @@ class PlatformFlowIT {
                                 "reason",
                                 "案例依据不足",
                                 "checks",
-                                Map.of("CONTENT_CORRECT", "ISSUE", "FORMAT_READABLE", "PASS")))))
+                                Map.of("CONTENT_CORRECT", "ISSUE", "FORMAT_READABLE", "PASS", "BOOK", "PASS")))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.approved").value(false));
+        mockMvc.perform(get(inbox + "?filter=UNREAD").header("satoken", producer))
+                .andExpect(jsonPath("$.data.items[0].kind").value("ORDER_REVISE"));
+        mockMvc.perform(get(workOrdersRoot + "/report?period=ALL&focus=REWORK").header("satoken", producer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.firstPass.value").value(0.0))
+                .andExpect(jsonPath("$.data.inProgress").value(1))
+                .andExpect(jsonPath("$.data.rework.value").value(1.0));
         MvcResult secondDeliverable = mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/deliverables")
                         .header("satoken", producer)
                         .header("Idempotency-Key", UUID.randomUUID())
@@ -4686,7 +6217,7 @@ class PlatformFlowIT {
                                 "sourceLicense",
                                 sourceLicense,
                                 "evidence",
-                                Map.of("CONTENT_CORRECT", "已补充案例依据", "FORMAT_READABLE", "版式已核对"),
+                                Map.of("CONTENT_CORRECT", "已补充案例依据", "FORMAT_READABLE", "版式已核对", "BOOK", "符合教材版次"),
                                 "notes",
                                 "按退回意见修订"))))
                 .andExpect(status().isCreated())
@@ -4703,7 +6234,7 @@ class PlatformFlowIT {
                                 "reason",
                                 "逐项复核通过",
                                 "checks",
-                                Map.of("CONTENT_CORRECT", "PASS", "FORMAT_READABLE", "PASS")))))
+                                Map.of("CONTENT_CORRECT", "PASS", "FORMAT_READABLE", "PASS", "BOOK", "PASS")))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.approved").value(true));
         MvcResult published = mockMvc.perform(post(workOrdersRoot + "/" + orderId + "/publish")
@@ -4714,11 +6245,78 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.data.status").value("PUBLISHED"))
                 .andReturn();
         String publishedVersionId = dataValue(published, "publishedVersionId");
+        mockMvc.perform(get(workOrdersRoot + "/report?period=ALL&focus=FIRST_REVIEW")
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.firstPass.denominator").value(1))
+                .andExpect(jsonPath("$.data.firstPass.numerator").value(0))
+                .andExpect(jsonPath("$.data.rework.numerator").value(1))
+                .andExpect(jsonPath("$.data.inProgress").value(0))
+                .andExpect(jsonPath("$.data.delivery.value").value(100.0))
+                .andExpect(jsonPath("$.data.evidence.items[0].firstPassed").value(false));
+        // 仅在隔离事务调整合成时间，精确覆盖截止同刻、跨周复审和审核后取消。
+        var metricsTx = lifecycleTransactions.getTransaction(null);
+        try {
+            var wsId = UUID.fromString(workspaceId);
+            var orderKey = UUID.fromString(orderId);
+            jdbcTemplate.update(
+                    "UPDATE work_order SET due_at=(SELECT submitted_at FROM deliverable_version WHERE workspace_id=? AND id=?) WHERE workspace_id=? AND id=?",
+                    wsId,
+                    UUID.fromString(secondDeliverableId),
+                    wsId,
+                    orderKey);
+            mockMvc.perform(get(workOrdersRoot + "/report?period=ALL&focus=LATE")
+                            .header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.delivery.value").value(0.0))
+                    .andExpect(jsonPath("$.data.late").value(1))
+                    .andExpect(jsonPath("$.data.overdue").value(0))
+                    .andExpect(jsonPath("$.data.evidence.items[0].id").value(orderId));
+            jdbcTemplate.update(
+                    "UPDATE deliverable_review SET created_at=date_trunc('week',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' - interval '3 days' WHERE workspace_id=? AND deliverable_id=?",
+                    wsId,
+                    UUID.fromString(firstDeliverableId));
+            mockMvc.perform(get(workOrdersRoot + "/report?period=THIS_WEEK&focus=FIRST_REVIEW")
+                            .header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.firstPass.reason").value("NO_SAMPLE"))
+                    .andExpect(jsonPath("$.data.evidence.items").isEmpty());
+            jdbcTemplate.update(
+                    "UPDATE work_order SET status='CANCELLED' WHERE workspace_id=? AND id=?", wsId, orderKey);
+            mockMvc.perform(get(workOrdersRoot + "/report?period=LAST_WEEK&focus=REWORK")
+                            .header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.firstPass.denominator").value(1))
+                    .andExpect(jsonPath("$.data.rework.numerator").value(1))
+                    .andExpect(jsonPath("$.data.evidence.items[0].id").value(orderId));
+        } finally {
+            lifecycleTransactions.rollback(metricsTx);
+        }
         mockMvc.perform(get(workOrdersRoot + "/" + orderId).header("satoken", owner))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.deliverables.length()").value(2))
                 .andExpect(jsonPath("$.data.reviews[0].reason").value("案例依据不足"))
+                .andExpect(jsonPath("$.data.order.businessFields['教材版次']").value("2026-A"))
                 .andExpect(jsonPath("$.data.order.publishedVersionId").value(publishedVersionId));
+        mockMvc.perform(get("/api/v1/workspaces/" + workspaceId + "/assets/" + stagingAssetId + "/versions")
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].content.typeRule.checks[0].label")
+                        .value("核对教材"))
+                .andExpect(jsonPath("$.data.items[0].content.businessFields['教材版次']")
+                        .value("2026-A"));
+        mockMvc.perform(get("/api/v1/workspaces/" + workspaceId + "/assets")
+                        .param("keyword", "2026-a")
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(stagingAssetId));
+        // 已修改的当前类型不能覆盖导出中的版本、需求或制作单快照。
+        mockMvc.perform(get("/api/v1/workspaces/" + workspaceId + "/exports/business/details")
+                        .header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assetVersions[0].type_rule.revision").value(1))
+                .andExpect(jsonPath("$.requirements[0].type_rule.revision").value(1))
+                .andExpect(jsonPath("$.workOrders[0].type_rule.revision").value(1));
         mockMvc.perform(get(plansRoot + "/" + planId + "/coverage").header("satoken", owner))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.gaps[0].reservedQuantity").value(0))
@@ -4730,6 +6328,10 @@ class PlatformFlowIT {
         updateMemberAudiences(owner, workspaceId, consumerId, List.of("consultants"), 0)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.audienceGroups[0]").value("consultants"));
+        String unitsRoot = "/api/v1/workspaces/" + workspaceId + "/units";
+        String campus = createUnit(unitsRoot, owner, "东校区");
+        changeUnit(unitsRoot, campus, owner, 0, true, List.of(Map.of("userId", consumerId, "lockVersion", 1)))
+                .andExpect(status().isOk());
         String releasesRoot = "/api/v1/workspaces/" + workspaceId + "/releases";
         MvcResult releaseCreated = mockMvc.perform(post(releasesRoot)
                         .header("satoken", owner)
@@ -4775,6 +6377,10 @@ class PlatformFlowIT {
                                 "status", "VERIFIED",
                                 "note", "人工核验通过"))))
                 .andExpect(status().isCreated());
+        String unitUrl = "/api/v1/workspaces/" + workspaceId + "/claims/unit-targets?releaseId=" + releaseId;
+        mockMvc.perform(get(unitUrl).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.counts").doesNotExist());
         mockMvc.perform(post(releasesRoot + "/" + releaseId + "/open")
                         .header("satoken", owner)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -4799,8 +6405,49 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.data.downloadable").value(true))
                 .andReturn();
         String claimId = dataValue(claimed, "id");
+        mockMvc.perform(get(inbox).header("satoken", consumer))
+                .andExpect(jsonPath("$.data.items[0].kind").value("CLAIM_CONFIRM"));
         String claimsRoot = "/api/v1/workspaces/" + workspaceId + "/claims";
         String reportUrl = claimsRoot + "/report?releaseId=" + releaseId;
+        String targetsUrl = claimsRoot + "/targets?releaseId=" + releaseId;
+        String usageUrl = claimsRoot + "/usage?releaseId=" + releaseId;
+        mockMvc.perform(get(usageUrl).header("satoken", consumer)).andExpect(status().isForbidden());
+        mockMvc.perform(get(usageUrl).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.claimRate.value").value(100.0))
+                .andExpect(jsonPath("$.data.useRate.value").value(0.0))
+                .andExpect(jsonPath("$.data.downloaded").value(0));
+        editUnit(unitsRoot, campus, owner, 0, "新区", true).andExpect(status().isOk());
+        changeUnit(unitsRoot, campus, owner, 1, false, List.of(Map.of("userId", consumerId, "lockVersion", 2)))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(unitUrl).header("satoken", consumer)).andExpect(status().isForbidden());
+        for (String filter : List.of("NO_CONFIRMATION", "NOT_ALL_CONFIRMED")) {
+            mockMvc.perform(get(unitUrl + "&filter=" + filter).header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.counts.complete").value(1))
+                    .andExpect(jsonPath("$.data.units.items[0].name").value("东校区"))
+                    .andExpect(jsonPath("$.data.units.items[0].confirmed").value(0));
+        }
+        for (String filter : List.of("NO_RECIPIENT", "INCOMPLETE")) {
+            mockMvc.perform(get(unitUrl + "&filter=" + filter).header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.counts.expected").value(1))
+                    .andExpect(jsonPath("$.data.units.items").isEmpty());
+        }
+        mockMvc.perform(get(unitUrl).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.counts.expected").value(1))
+                .andExpect(jsonPath("$.data.counts.unassigned").value(0))
+                .andExpect(jsonPath("$.data.counts.complete").value(1))
+                .andExpect(jsonPath("$.data.counts.confirmed").value(0))
+                .andExpect(jsonPath("$.data.units.items[0].name").value("东校区"));
+        mockMvc.perform(get(targetsUrl).header("satoken", consumer)).andExpect(status().isForbidden());
+        mockMvc.perform(get(targetsUrl).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.expected").value(1))
+                .andExpect(jsonPath("$.data.complete").value(1))
+                .andExpect(jsonPath("$.data.confirmed").value(0))
+                .andExpect(jsonPath("$.data.missing.items").isEmpty());
         mockMvc.perform(get("/api/v1/workspaces/" + workspaceId + "/claim-catalog")
                         .header("satoken", consumer))
                 .andExpect(status().isOk())
@@ -4843,12 +6490,30 @@ class PlatformFlowIT {
                 .andExpect(jsonPath("$.data[0].claimed").value(1))
                 .andExpect(jsonPath("$.data[0].confirmed").value(1))
                 .andExpect(jsonPath("$.data[0].invalidated").value(0));
+        mockMvc.perform(get(targetsUrl).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.confirmed").value(1));
+        mockMvc.perform(get(unitUrl).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.counts.allConfirmed").value(1));
+        for (String filter : List.of("NO_CONFIRMATION", "NOT_ALL_CONFIRMED")) {
+            mockMvc.perform(get(unitUrl + "&filter=" + filter).header("satoken", owner))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.counts.allConfirmed").value(1))
+                    .andExpect(jsonPath("$.data.units.items").isEmpty());
+        }
         mockMvc.perform(get(claimsRoot + "?confirmed=true&mine=true&size=1")
                         .param("keyword", "期中案例")
                         .header("satoken", consumer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].id").value(claimId))
                 .andExpect(jsonPath("$.data.hasMore").value(false));
+        mockMvc.perform(get(usageUrl).header("satoken", owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.downloaded").value(1))
+                .andExpect(jsonPath("$.data.useRate.value").value(100.0))
+                .andExpect(jsonPath("$.data.items[0].confirmed").value(1))
+                .andExpect(jsonPath("$.data.items[0].downloaded").value(1));
         MvcResult feedback = mockMvc.perform(post("/api/v1/workspaces/" + workspaceId + "/feedback")
                         .header("satoken", consumer)
                         .header("Idempotency-Key", UUID.randomUUID())
@@ -4904,6 +6569,8 @@ class PlatformFlowIT {
                                 "英文案例",
                                 "requirementType",
                                 "case",
+                                "matchFields",
+                                Map.of("教材版次", "2027-A"),
                                 "quantity",
                                 1,
                                 "deadlineAt",
@@ -4925,6 +6592,8 @@ class PlatformFlowIT {
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.data.status").value("INVALIDATED"))
                         .andExpect(jsonPath("$.data.dispositions[0].status").value("PENDING_DISPOSITION")));
+        mockMvc.perform(get(inbox + "?filter=URGENT").header("satoken", consumer))
+                .andExpect(jsonPath("$.data.items[0].kind").value("CLAIM_WITHDRAWN"));
         // 失效前的一次下载是唯一有效证据，被中断的取用不能再登记。
         assertThat(jdbcTemplate.queryForObject(
                         "SELECT count(*) FROM claim_access_event WHERE workspace_id=? AND claim_id=? AND event_type='DOWNLOADED'",
@@ -5011,6 +6680,8 @@ class PlatformFlowIT {
                     .andExpect(jsonPath("$.data.days['2026-03-08']").value(3))
                     .andExpect(jsonPath("$.data.days['2026-03-09']").value(1))
                     .andExpect(jsonPath("$.data.counts.ACTIONED").value(2))
+                    .andExpect(jsonPath("$.data.closedRate.value").value(25.0))
+                    .andExpect(jsonPath("$.data.personal").value(false))
                     .andExpect(jsonPath("$.data.counts.CLOSED").value(1))
                     .andExpect(jsonPath("$.data.scenarios.length()").value(2))
                     .andExpect(jsonPath("$.data.scenarios[0].count").value(2));

@@ -1,6 +1,7 @@
 package com.contentaiops.platform.interfaces.rest.asset;
 
 import com.contentaiops.platform.application.asset.AssetVersionApplicationService;
+import com.contentaiops.platform.application.extension.IndustryQuality.History;
 import com.contentaiops.platform.application.pagination.PageRequest;
 import com.contentaiops.platform.application.port.in.CurrentUser;
 import com.contentaiops.platform.domain.asset.VersionDecision;
@@ -9,6 +10,7 @@ import com.contentaiops.platform.interfaces.rest.common.*;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.*;
@@ -44,6 +46,24 @@ public class AssetVersionController {
                         user.requireId(),
                         RequestMetadataFactory.current()),
                 AssetVersionResponse::from));
+    }
+
+    /** 直接读取指定版本，避免为定位早期稿件遍历历史列表。 */
+    @GetMapping("/{versionId}")
+    public ApiResponse<AssetVersionResponse> detail(
+            @PathVariable UUID workspaceId, @PathVariable UUID assetId, @PathVariable UUID versionId) {
+        return result(
+                versions.detail(workspaceId, assetId, versionId, user.requireId(), RequestMetadataFactory.current()));
+    }
+
+    /** 在原版本读权限内查询已提交的专业检查记录。 */
+    @GetMapping("/{versionId}/quality-checks")
+    public ResponseEntity<ApiResponse<List<History>>> checks(
+            @PathVariable UUID workspaceId, @PathVariable UUID assetId, @PathVariable UUID versionId) {
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(ApiResponse.success(versions.qualityHistory(
+                        workspaceId, assetId, versionId, user.requireId(), RequestMetadataFactory.current())));
     }
 
     /** 创建资产版本，要求通过 Idempotency-Key 请求头提供幂等键。 */

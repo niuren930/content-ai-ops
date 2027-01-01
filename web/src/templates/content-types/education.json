@@ -1,0 +1,35 @@
+{
+  "format": "content-ai-ops.content-type.v1",
+  "code": "course_guide",
+  "name": "课程讲义",
+  "fields": [
+    {
+      "name": "课程编号",
+      "kind": "TEXT",
+      "required": true,
+      "options": []
+    },
+    {
+      "name": "教材版次",
+      "kind": "TEXT",
+      "required": true,
+      "options": []
+    },
+    {
+      "name": "学科",
+      "kind": "SINGLE",
+      "required": false,
+      "options": [
+        "语文",
+        "数学",
+        "英语"
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "code": "EDITION",
+      "label": "教材版次与课程一致"
+    }
+  ]
+}

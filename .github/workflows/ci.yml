@@ -13,6 +13,32 @@ permissions:
   contents: read
 
 jobs:
+  # 独立验证行业制品，防止两套应用的构建、启动和回切占用既有验收任务的时间预算。
+  industry:
+    # 使用自带 Python、Docker 的 Linux 执行器，固定 JDK 21 和 Node.js 22，无业务环境变量覆盖。
+    runs-on: ubuntu-latest
+    # 含构建、两套临时应用与故障恢复，最长十五分钟，不连接业务服务。
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 构建社区制品与静态网页，复核独立行业工程
+        # 仅使用本轮构建的包和临时目录，结束时清理合成文件与临时 PostgreSQL。
+        run: |
+          mvn -B -f server/pom.xml package
+          npm --prefix web ci
+          npm --prefix web run build
+          python3 scripts/run_extension_acceptance.py --with-web
+
   # 后端格式、架构、单测及 PostgreSQL 容器集成测试。
   backend:
     # 使用 GitHub 托管的 Ubuntu 执行环境。
@@ -57,6 +83,19 @@ jobs:
         working-directory: .
         run: python3 scripts/run_acceptance.py --artifacts "$RUNNER_TEMP/content-ai-ops-acceptance"
 
+      - name: 复核报告版本、三种导出和定向分享
+        # 复用已验证的服务端包，在临时 PostgreSQL 内独立跑两空间和门店合成场景，最长五分钟，无外部服务或环境覆盖。
+        working-directory: .
+        timeout-minutes: 5
+        run: python3 scripts/run_report_acceptance.py
+
+      - name: 验证门店换版、消息中心、单位与个人应领进度及行业字段模板
+        # 仅访问本轮隔离服务，默认只检查合成数据，不启动演示网页，不使用外部环境变量指定业务地址。
+        # 最长等待 3 分钟，执行器需已构建 API，并能使用本机 Docker 启动 PostgreSQL。
+        working-directory: .
+        timeout-minutes: 3
+        run: python3 scripts/run_retail_demo.py --check
+
       - name: 取出固定的 V28 基线
         # 从同一仓库读取旧版服务端，固定提交避免分支变动，不将令牌留给旧版构建。
         uses: actions/checkout@v4
@@ -65,7 +104,7 @@ jobs:
           path: .upgrade-v28
           sparse-checkout: server
           persist-credentials: false
-      - name: 验证 V28 升级与隔离回切
+      - name: 验证 V28 升级到 V44 与隔离回切
         working-directory: .
         # 最长 8 分钟，追加 16 MiB 合成文本。两份包分别构建，严禁使用业务库、外部生产凭据或复用原件卷。
         timeout-minutes: 8

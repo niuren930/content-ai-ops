@@ -13,7 +13,9 @@ public record CoverageView(
         List<CoverageLine> lines,
         List<Gap> gaps,
         boolean stale,
-        List<com.contentaiops.platform.domain.planning.DeadlineSnapshot> deadlines) {
+        List<com.contentaiops.platform.domain.planning.DeadlineSnapshot> deadlines,
+        /** 同一事务内依据本次批次与冻结台账计算的指标。 */
+        com.contentaiops.platform.domain.planning.ReadinessMetrics metrics) {
     /** 规范化需求结果行与缺口列表，将空值转为不可变空集合。 */
     public CoverageView {
         lines = lines == null ? List.of() : List.copyOf(lines);

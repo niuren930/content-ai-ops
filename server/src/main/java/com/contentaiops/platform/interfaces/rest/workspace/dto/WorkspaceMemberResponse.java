@@ -21,6 +21,10 @@ public record WorkspaceMemberResponse(
         List<String> deniedPermissions,
         /** 是否可跨归属处理资产，保持内置运营角色的原有范围。 */
         boolean workspaceAssetWrite,
+        /** 是否同时具有空间级清单与领取读取范围，待领名单另查成员管理权限。 */
+        boolean canReadTargetProgress,
+        /** 成员在该空间的组织归属，未分配时为空。 */
+        UUID unitId,
         long lockVersion) {
     /** 将领域成员关系转换为 REST 响应 DTO。 */
     public static WorkspaceMemberResponse from(WorkspaceMembership membership) {
@@ -41,6 +45,9 @@ public record WorkspaceMemberResponse(
                 membership.deniedPermissions().stream().map(Enum::name).sorted().toList(),
                 membership.allows(WorkspacePermission.ASSET_WRITE)
                         && membership.broadWrite(WorkspacePermission.ASSET_WRITE),
+                membership.broadRead(WorkspacePermission.CLAIM_READ)
+                        && membership.broadRead(WorkspacePermission.RELEASE_READ),
+                membership.unitId(),
                 membership.lockVersion());
     }
 }

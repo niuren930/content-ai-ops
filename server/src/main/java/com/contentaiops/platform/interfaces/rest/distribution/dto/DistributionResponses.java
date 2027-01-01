@@ -1,6 +1,7 @@
 package com.contentaiops.platform.interfaces.rest.distribution.dto;
 
 import com.contentaiops.platform.application.distribution.AvailableReleaseView;
+import com.contentaiops.platform.application.distribution.ClaimApplicationService;
 import com.contentaiops.platform.application.distribution.ClaimView;
 import com.contentaiops.platform.application.distribution.ReleaseDetail;
 import com.contentaiops.platform.domain.distribution.ChannelReceipt;
@@ -8,6 +9,7 @@ import com.contentaiops.platform.domain.distribution.ClaimAccessEvent;
 import com.contentaiops.platform.domain.distribution.ExternalCopyDisposition;
 import com.contentaiops.platform.domain.distribution.ReleaseItem;
 import com.contentaiops.platform.domain.distribution.ReleaseRevision;
+import com.contentaiops.platform.interfaces.rest.common.PageResponse;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +28,45 @@ public final class DistributionResponses {
      * @param invalidated 已失效的领取数
      */
     public record ClaimCount(UUID releaseItemId, long claimed, long confirmed, long invalidated) {}
+
+    /**
+     * 未领齐成员，只向兼具成员管理权的负责人提供。
+     * @param userId 应领成员账号标识
+     * @param displayName 当前展示名
+     * @param missing 尚未领取的内容项数
+     */
+    public record MissingRecipient(UUID userId, String displayName, long missing) {}
+
+    /**
+     * 发布清单开放时应领成员的实际进度。
+     * @param capturedAt 冻结时刻，无快照时为空
+     * @param expected 应领人数，历史未知时为空
+     * @param complete 全部领齐人数，历史未知时为空
+     * @param confirmed 全部确认使用人数，历史未知时为空
+     * @param missing 仅有权查看成员时返回待跟进分页
+     */
+    public record TargetProgress(
+            OffsetDateTime capturedAt,
+            Long expected,
+            Long complete,
+            Long confirmed,
+            PageResponse<MissingRecipient> missing) {
+        /** 无历史基线时不以零代替，避免误报全部完成。 */
+        public static TargetProgress from(ClaimApplicationService.TargetProgress progress) {
+            var counts = progress.counts();
+            if (counts == null) return new TargetProgress(null, null, null, null, null);
+            return new TargetProgress(
+                    counts.capturedAt(),
+                    counts.expected(),
+                    counts.complete(),
+                    counts.confirmed(),
+                    progress.missing() == null
+                            ? null
+                            : PageResponse.from(
+                                    progress.missing(),
+                                    row -> new MissingRecipient(row.userId(), row.displayName(), row.missing())));
+        }
+    }
 
     public record RevisionView(
             UUID id,

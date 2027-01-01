@@ -47,7 +47,9 @@ public final class WorkOrderRequests {
             @NotNull @Size(min = 1, max = 20) List<@NotNull UUID> fileIds,
             @NotNull SourceLicense sourceLicense,
             @NotNull @Size(min = 1, max = 10) Map<@NotBlank String, @NotBlank String> evidence,
-            @Size(max = 2000) String notes) {}
+            @Size(max = 2000) String notes,
+            /** 行业制作人补充的字段，不能更改冻结条件。 */
+            @Size(max = 20) Map<String, String> businessFields) {}
 
     /** 审核稿件并记录逐项检查结果。 */
     public record Review(

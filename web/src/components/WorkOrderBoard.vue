@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { typeLabel } from '../constants/contentDictionary'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { actionable, workOrderLabels } from '../constants/workOrderLabels'
 import { localInWorkspace } from '../api/time'
@@ -59,7 +60,7 @@ const matches = computed(() => {
     if (filter.value === 'mine' && !mine) return false
     if (filter.value === 'review' && order.status !== 'IN_REVIEW') return false
     if ((filter.value === 'soon' || filter.value === 'late') && due !== filter.value) return false
-    return !keyword || [order.title, order.assigneeDisplayName, order.reviewerDisplayName, order.typeCode]
+    return !keyword || [order.title, order.assigneeDisplayName, order.reviewerDisplayName, typeLabel(order.typeCode, order.typeRule)]
       .some(value => value?.toLocaleLowerCase().includes(keyword))
   })
 })
@@ -127,7 +128,7 @@ function reset() {
       <div class="cards">
         <button v-for="{ order, date, due, mine } in group.items" :key="order.id" type="button" class="board-card"
           @click="emit('open', order.id)">
-          <span class="kind">{{ order.typeCode }} · {{ order.quantity }} 份 <b v-if="mine">我的待办</b></span>
+          <span class="kind">{{ typeLabel(order.typeCode, order.typeRule) }} · {{ order.quantity }} 份 <b v-if="mine">我的待办</b></span>
           <strong>{{ order.title }}</strong>
           <span>制作&emsp;{{ order.assigneeDisplayName || '待分派' }}</span>
           <span>审核&emsp;{{ order.reviewerDisplayName || '未命名' }}</span>
